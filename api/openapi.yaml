@@ -1,0 +1,28 @@
+# Documentation only — no code is generated from this file.
+# Go handlers and frontend RTK Query endpoints are hand-written; keep this in sync with them.
+openapi: 3.1.0
+info:
+  title: bidding.md API
+  version: 0.1.0
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      description: Returns 200 while the process is running. Does not check the database yet.
+      operationId: getHealth
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
