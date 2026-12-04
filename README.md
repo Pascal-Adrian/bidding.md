@@ -3,21 +3,40 @@
 Online auction platform for the Moldovan market (cars first: `auto.bidding.md`).
 See `CLAUDE.md` for architecture and conventions.
 
-## Backend
+## Requirements
 
-Requirements: Go 1.27+.
+Go 1.27+, Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
+
+## Development
+
+```sh
+make dev       # postgres + mailpit, apply migrations, run backend (Ctrl-C to stop)
+make down      # stop containers (DB data is kept in the pgdata volume)
+make test      # go test -race ./...
+make gen       # regenerate sqlc code (backend/db/queries -> internal/platform/db/dbgen)
+make migrate   # apply goose migrations to $(DATABASE_URL)
+```
+
+| Service | URL |
+|---|---|
+| Backend health | http://localhost:8080/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
+| Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
+| PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
+
+New migration: `goose -dir backend/db/migrations create <name> sql`.
+
+To run the backend outside Docker (DB from `make dev` still running):
 
 ```sh
 cd backend
-go run ./cmd/api          # starts on :8080
-curl localhost:8080/health   # {"status":"ok"}
-go test -race ./...
+DATABASE_URL='postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable' go run ./cmd/api
 ```
 
-Configuration (environment variables):
+## Backend configuration (environment variables)
 
 | Variable | Default | Values |
 |---|---|---|
+| `DATABASE_URL` | — (required) | PostgreSQL connection URL |
 | `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs) |
 | `HTTP_ADDR` | `:8080` | listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,42 +9,32 @@ import (
 	"testing"
 )
 
-func TestHealth(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	router := newRouter(logger)
+type okPinger struct{}
+
+func (okPinger) Ping(context.Context) error { return nil }
+
+// TestRoutes checks that routes are wired to the router; handler behaviour
+// (DB up/down/timeout) is tested in internal/platform/httpx/health_test.go.
+func TestRoutes(t *testing.T) {
+	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), okPinger{})
 
 	tests := []struct {
 		name       string
 		method     string
+		path       string
 		wantStatus int
-		wantBody   *healthResponse // nil: don't check the body
 	}{
-		{name: "GET returns ok", method: http.MethodGet, wantStatus: http.StatusOK, wantBody: &healthResponse{Status: "ok"}},
-		{name: "POST not allowed", method: http.MethodPost, wantStatus: http.StatusMethodNotAllowed},
+		{name: "GET /health", method: http.MethodGet, path: "/health", wantStatus: http.StatusOK},
+		{name: "POST /health not allowed", method: http.MethodPost, path: "/health", wantStatus: http.StatusMethodNotAllowed},
+		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, "/health", nil)
 			rec := httptest.NewRecorder()
-
-			router.ServeHTTP(rec, req)
-
+			router.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
 			if rec.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
-			}
-			if tt.wantBody == nil {
-				return
-			}
-			if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
-				t.Errorf("Content-Type = %q, want application/json; charset=utf-8", ct)
-			}
-			var got healthResponse
-			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
-				t.Fatalf("decode body: %v", err)
-			}
-			if got != *tt.wantBody {
-				t.Errorf("body = %+v, want %+v", got, *tt.wantBody)
+				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
 		})
 	}

@@ -19,6 +19,7 @@ const (
 type Config struct {
 	Env             string        // APP_ENV: "development" or "production"
 	HTTPAddr        string        // HTTP_ADDR: listen address, e.g. ":8080"
+	DatabaseURL     string        // DATABASE_URL: postgres://user:pass@host:5432/db?sslmode=disable
 	LogLevel        slog.Level    // LOG_LEVEL: debug, info, warn, error
 	ShutdownTimeout time.Duration // SHUTDOWN_TIMEOUT: e.g. "10s"
 }
@@ -34,6 +35,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Env:             valueOr(getenv("APP_ENV"), EnvDevelopment),
 		HTTPAddr:        valueOr(getenv("HTTP_ADDR"), ":8080"),
+		DatabaseURL:     getenv("DATABASE_URL"),
 		LogLevel:        slog.LevelInfo,
 		ShutdownTimeout: 10 * time.Second,
 	}
@@ -67,6 +69,9 @@ func (c Config) Validate() error {
 	}
 	if c.HTTPAddr == "" {
 		errs = append(errs, errors.New("HTTP_ADDR must not be empty"))
+	}
+	if c.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT must be positive, got %s", c.ShutdownTimeout))
