@@ -12,7 +12,9 @@ Go 1.27+, Node 24 + pnpm 10, Docker with Compose, and on your `PATH`: `sqlc` (v1
 ```sh
 make dev       # postgres + mailpit, apply migrations, run backend (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
-make test      # go test -race ./...
+make test      # go test -race ./... + web unit tests (Vitest)
+make test-e2e  # Playwright smoke tests (web)
+make lint      # go vet + ESLint
 make gen       # regenerate sqlc code (backend/db/queries -> internal/platform/db/dbgen)
 make migrate   # apply goose migrations to $(DATABASE_URL)
 ```
@@ -39,10 +41,23 @@ cd web
 pnpm install --frozen-lockfile
 pnpm run dev:auto   # auto.bidding.md SPA on http://localhost:5173 (/api and /ws proxied to :8080)
 pnpm run build      # build every app
-pnpm run lint       # lint every app
+pnpm run lint       # ESLint over apps/ and packages/ (one config: web/eslint.config.js)
+pnpm run test       # Vitest + Testing Library + MSW
+pnpm run test:e2e   # Playwright (phone + desktop), starts the dev server itself
 ```
 
 The `auto` app uses the React Compiler (Babel preset in `web/apps/auto/vite.config.ts`).
+Vitest reuses that file, so unit tests run through the compiler too.
+
+- **Unit tests** sit next to the code (`*.test.tsx`). Use `renderWithProviders` from
+  `src/testing/test-utils.tsx` for anything that needs the store. API calls are mocked with MSW:
+  default handlers are in `src/testing/mocks/handlers.ts`, overrides go in a test with
+  `server.use(...)`. A request without a handler fails the test.
+- **e2e tests** live in `apps/auto/e2e/` and mock `/api` with `page.route`, so no backend is
+  needed. First time only: `pnpm --filter auto exec playwright install chromium`.
+- **Lint rules:** features can't import each other or `app/`; shared folders (`components`,
+  `config`, `hooks`, `lib`, `types`, `utils`) and `packages/*` can't import features, `app/` or
+  apps; kebab-case file and folder names; no `index.ts` barrel files.
 
 ## Backend configuration (environment variables)
 

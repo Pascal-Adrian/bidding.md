@@ -8,7 +8,12 @@ export const tagTypes = ['Health'] as const
 // Types and endpoints are hand-written; api/openapi.yaml is documentation only.
 export const baseApi = createApi({
   reducerPath: 'api',
-  baseQuery: fetchBaseQuery({ baseUrl: '/api', credentials: 'include' }),
+  // Same origin as the page. Resolved to an absolute URL because Node's fetch (used
+  // by Vitest + MSW) rejects relative URLs; in the browser it is the same as '/api'.
+  baseQuery: fetchBaseQuery({
+    baseUrl: new URL('/api', window.location.origin).href,
+    credentials: 'include',
+  }),
   tagTypes,
   endpoints: () => ({}),
 })

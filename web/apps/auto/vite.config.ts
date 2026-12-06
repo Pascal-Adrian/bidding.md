@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { fileURLToPath, URL } from 'node:url'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import babel from '@rolldown/plugin-babel'
@@ -28,5 +29,12 @@ export default defineConfig({
       '/api': { target: backend, changeOrigin: true },
       '/ws': { target: backend, ws: true, changeOrigin: true },
     },
+  },
+  // Vitest reuses this file, so tests run through the same plugins as the app
+  // (React Compiler, Tailwind) and resolve the same @/ alias.
+  test: {
+    environment: 'jsdom',
+    include: ['src/**/*.test.{ts,tsx}'],
+    setupFiles: ['./src/testing/setup-tests.ts'],
   },
 })
