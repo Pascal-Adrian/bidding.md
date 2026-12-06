@@ -25,6 +25,9 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 | Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
 
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request: `go vet` +
+`go test -race` (with a Postgres 16 service, `DATABASE_URL` set) and `pnpm run lint` + `pnpm run test`.
+
 New migration: `goose -dir backend/db/migrations create <name> sql`.
 
 To run the backend outside Docker (DB from `make dev` still running):
