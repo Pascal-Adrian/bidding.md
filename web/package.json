@@ -1,0 +1,10 @@
+{
+  "name": "bidding-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:auto": "pnpm --filter auto run dev",
+    "build": "pnpm -r run build",
+    "lint": "pnpm -r run lint"
+  }
+}

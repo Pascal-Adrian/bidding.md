@@ -5,7 +5,7 @@ See `CLAUDE.md` for architecture and conventions.
 
 ## Requirements
 
-Go 1.27+, Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
+Go 1.27+, Node 24 + pnpm 10, Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
 
 ## Development
 
@@ -31,6 +31,18 @@ To run the backend outside Docker (DB from `make dev` still running):
 cd backend
 DATABASE_URL='postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable' go run ./cmd/api
 ```
+
+## Frontend (`web/`, pnpm workspaces)
+
+```sh
+cd web
+pnpm install --frozen-lockfile
+pnpm run dev:auto   # auto.bidding.md SPA on http://localhost:5173 (/api and /ws proxied to :8080)
+pnpm run build      # build every app
+pnpm run lint       # lint every app
+```
+
+The `auto` app uses the React Compiler (Babel preset in `web/apps/auto/vite.config.ts`).
 
 ## Backend configuration (environment variables)
 
