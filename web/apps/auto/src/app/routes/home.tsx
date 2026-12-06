@@ -1,3 +1,4 @@
+import { HealthStatus } from '@/features/health/components/health-status'
 import { t } from '@/lib/i18n'
 
 export function HomeRoute() {
@@ -8,6 +9,7 @@ export function HomeRoute() {
       </p>
       <h1 className="mt-6 text-2xl font-bold md:text-[28px] lg:text-[34px]">{t('home.title')}</h1>
       <p className="mt-2 text-[15px] text-ink-2">{t('home.subtitle')}</p>
+      <HealthStatus />
     </main>
   )
 }

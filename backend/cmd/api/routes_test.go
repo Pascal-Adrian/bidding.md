@@ -24,9 +24,10 @@ func TestRoutes(t *testing.T) {
 		path       string
 		wantStatus int
 	}{
-		{name: "GET /health", method: http.MethodGet, path: "/health", wantStatus: http.StatusOK},
-		{name: "POST /health not allowed", method: http.MethodPost, path: "/health", wantStatus: http.StatusMethodNotAllowed},
+		{name: "GET /api/health", method: http.MethodGet, path: "/api/health", wantStatus: http.StatusOK},
+		{name: "POST /api/health not allowed", method: http.MethodPost, path: "/api/health", wantStatus: http.StatusMethodNotAllowed},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
+		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
 	}
 
 	for _, tt := range tests {

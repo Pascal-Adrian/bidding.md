@@ -1,9 +1,12 @@
 import { configureStore } from '@reduxjs/toolkit'
+import { baseApi } from '@bidding/api/base-api'
 
-// Feature reducers and the RTK Query base API (web/packages/api) are added here
-// as they are built. Until then the root reducer is a no-op so the store is valid.
+// One RTK Query API (web/packages/api); features inject their endpoints into it.
 export const store = configureStore({
-  reducer: (state: Record<string, never> = {}) => state,
+  reducer: {
+    [baseApi.reducerPath]: baseApi.reducer,
+  },
+  middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(baseApi.middleware),
 })
 
 export type RootState = ReturnType<typeof store.getState>

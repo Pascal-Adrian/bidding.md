@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../../packages/ui/src"; /* scan the shared shadcn/ui primitives */
 
 /* Design tokens — keep in sync with docs/design.md §2. */
 @theme {
@@ -8,16 +9,19 @@
   --color-ink-2: #3A3F4A;
   --color-muted: #5B616E;
   --color-line: #E8EAEE;
+  --color-line-strong: #D5D9E0;
   --color-line-soft: #F0F1F4;
   --color-surface: #F2F4F7;
   --color-placeholder: #E6E9EE;
+  --color-bg: #FFFFFF;
   --color-accent: #1847E8;
   --color-accent-soft: #EAF0FF;
   --color-on-dark-muted: #AEB4C0;
+  --color-error: #B42318;
 }
 
 @layer base {
   body {
-    @apply bg-white font-sans text-ink antialiased;
+    @apply bg-bg font-sans text-ink antialiased;
   }
 }

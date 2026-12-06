@@ -19,7 +19,7 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 
 | Service | URL |
 |---|---|
-| Backend health | http://localhost:8080/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
+| Backend health | http://localhost:8080/api/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
 | Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
 

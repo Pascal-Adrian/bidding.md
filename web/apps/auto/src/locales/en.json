@@ -3,5 +3,9 @@
   "error.title": "Something went wrong",
   "error.reload": "Reload page",
   "home.title": "Car auctions in Moldova",
-  "home.subtitle": "Live auctions are coming soon."
+  "home.subtitle": "Live auctions are coming soon.",
+  "health.checking": "Checking the server…",
+  "health.ok": "Server and database are up.",
+  "health.down": "Server or database is unavailable.",
+  "health.recheck": "Check again"
 }
