@@ -1,0 +1,38 @@
+% Title page shared by both reports. Loaded by preamble.tex.
+% Usage: \paginatitlu{<course name>}{<report title>}
+%   \paginatitlu{Arhitectura sistemelor software}{Arhitectura platformei bidding.md}
+\newcommand{\universitate}{[Universitatea]}
+\newcommand{\facultate}{[Facultatea]}
+\newcommand{\departament}{[Departamentul]}
+\newcommand{\autor}{Adrian Pascal}
+\newcommand{\grupa}{[Grupa]}
+\newcommand{\coordonator}{[Coordonator]}
+\newcommand{\orasan}{Chișinău, 2026}
+
+\newcommand{\paginatitlu}[2]{%
+  % No hyperref anchor here: the title page restarts page numbering, so its
+  % anchor would clash with page 1 of the contents.
+  \hypersetup{pageanchor=false}%
+  \begin{titlepage}
+    \centering
+    {\large\scshape \universitate\par}
+    {\scshape \facultate\par}
+    {\scshape \departament\par}
+    \vspace{0.25\textheight}
+    {\Large RAPORT\par}
+    \vspace{0.5em}
+    {\large la disciplina \enquote{#1}\par}
+    \vspace{1.5em}
+    {\LARGE\bfseries #2\par}
+    \vfill
+    \begin{flushright}
+      \begin{tabular}{@{}ll@{}}
+        A realizat: & \autor, gr. \grupa \\
+        A verificat: & \coordonator \\
+      \end{tabular}
+    \end{flushright}
+    \vspace{2em}
+    {\orasan\par}
+  \end{titlepage}
+  \hypersetup{pageanchor=true}%
+}

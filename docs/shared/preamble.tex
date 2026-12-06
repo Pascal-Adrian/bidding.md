@@ -1,0 +1,83 @@
+% Shared preamble for both reports (ASS and TPSS). Compiled with LuaLaTeX
+% (`make report-ass`, `make report-tpss`), so Romanian diacritics (ă â î ș ț)
+% work directly in UTF-8 sources. Paths are relative to docs/report-*/.
+
+% --- Language and fonts ---------------------------------------------------------
+\usepackage{fontspec}                 % Latin Modern (OpenType) by default
+\usepackage[romanian]{babel}          % hyphenation, "Cuprins", "Capitolul", dates
+\usepackage{csquotes}                 % \enquote{...} gives Romanian quotes „...”
+
+% --- Page layout ---------------------------------------------------------------
+\usepackage[a4paper, top=2cm, bottom=2cm, left=2.5cm, right=1.5cm]{geometry}
+\usepackage{enumitem}
+\usepackage{booktabs}                 % \toprule, \midrule, \bottomrule in tables
+
+% --- Figures (rendered diagrams and screenshots, shared by both reports) --------
+\usepackage{graphicx}
+\graphicspath{{../figures/}}          % docs/figures/, filled by `make diagrams`
+\usepackage{caption}
+\captionsetup{font=small, labelfont=bf}
+
+% --- Code listings: Go ----------------------------------------------------------
+% listings has no Go definition, so we declare one (Go 1.2x keywords and builtins).
+% Limitation: listings doesn't style characters above U+00FF (ș ț ă, em dash): they
+% print correctly but upright inside italic comments. Code comments are English, so
+% this only matters if a listing contains Romanian text.
+\usepackage{xcolor}
+\definecolor{codebg}{HTML}{F7F7F8}
+\definecolor{codekw}{HTML}{1847E8}    % accent blue from docs/design.md
+\definecolor{codestr}{HTML}{0A7F3F}
+\definecolor{codecom}{HTML}{6B7280}
+
+\usepackage{listings}
+\lstdefinelanguage{Go}{
+  morekeywords={break, case, chan, const, continue, default, defer, else,
+    fallthrough, for, func, go, goto, if, import, interface, map, package,
+    range, return, select, struct, switch, type, var},
+  morekeywords=[2]{any, bool, byte, comparable, complex64, complex128, error,
+    float32, float64, int, int8, int16, int32, int64, rune, string, uint,
+    uint8, uint16, uint32, uint64, uintptr, true, false, nil, iota,
+    append, cap, clear, close, copy, delete, len, make, max, min, new, panic,
+    print, println, recover},
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]",
+  morestring=[b]',
+  morestring=[b]`,
+}
+\lstdefinestyle{go}{
+  language=Go,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{codekw}\bfseries,
+  keywordstyle=[2]\color{codekw},
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecom}\itshape,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codebg},
+  numbers=left,
+  numberstyle=\tiny\color{codecom},
+  tabsize=4,
+  showstringspaces=false,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  captionpos=b,
+}
+\lstset{style=go}
+\renewcommand{\lstlistingname}{Listingul}
+\renewcommand{\lstlistlistingname}{Lista listingurilor}
+
+% --- Front matter: table of contents and list of figures -----------------------
+% Use \listele right after the title page.
+\newcommand{\listele}{%
+  \tableofcontents\clearpage
+  \listoffigures\clearpage
+}
+
+% --- Links (load last) ---------------------------------------------------------
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdfauthor={Adrian Pascal}}
+
+\input{../shared/titlepage}

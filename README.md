@@ -62,6 +62,28 @@ Vitest reuses that file, so unit tests run through the compiler too.
   `config`, `hooks`, `lib`, `types`, `utils`) and `packages/*` can't import features, `app/` or
   apps; kebab-case file and folder names; no `index.ts` barrel files.
 
+## Documentation and reports (`docs/`)
+
+```sh
+make diagrams     # docs/diagrams/**/*.puml → docs/figures/<dir>/*.png + *.svg (PlantUML Docker image)
+make report-ass   # docs/report-ass/report-ass.pdf   (ASS — software architecture)
+make report-tpss  # docs/report-tpss/report-tpss.pdf (TPSS — design patterns)
+make reports      # both reports
+make slides       # docs/presentation-{ass,tpss}/*.pdf (Beamer)
+make docs-clean   # remove LaTeX build directories
+```
+
+Requirements: Docker with `plantuml/plantuml:1` pulled, and a local TeX Live with
+`latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
+in a container instead, override `LATEXMK`, e.g.
+`make reports LATEXMK='docker run --rm -u $(id -u):$(id -g) -v $(PWD)/docs:/docs -w /docs/report-ass texlive/texlive:TL2025-historic latexmk'`
+(one report at a time, since the working directory differs).
+
+- `docs/architecture.md` + `docs/adr/` → ASS report; `docs/patterns.md` → TPSS report.
+- Chapters 01–02 are shared (`docs/shared/chapters/`); the preamble and title page are in `docs/shared/`.
+- LaTeX build output goes to `docs/*/build/` (git-ignored). Only `report-ass.pdf` and
+  `report-tpss.pdf` are committed.
+
 ## Backend configuration (environment variables)
 
 | Variable | Default | Values |
