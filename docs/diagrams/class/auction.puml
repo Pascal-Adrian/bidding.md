@@ -1,0 +1,62 @@
+@startuml auction
+' Class diagram of backend/internal/auction (lifecycle only; repository and scheduler next).
+' The concrete states are in patterns/state.puml.
+' Go → UML: struct → class, interface → «interface», embedding → composition.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title auction — lifecycle (State pattern)
+
+package auction {
+  class Auction <<Context>> {
+    -details Details
+    -state State
+    -events []eventbus.Event
+    --
+    +NewScheduled(listingID, sellerID, currency, startsAt, endsAt) (*Auction, error)
+    +Start / OnBid / End / Settle / Sell / BackOut
+    +OfferSecondChance / MarkUnsold / Relist / Cancel
+    +State() StateName
+    +Details() Details
+    +TakeEvents() []eventbus.Event
+  }
+  class Details {
+    +ID, ListingID, SellerID string
+    +Currency money.Currency
+    +StartsAt, EndsAt time.Time
+    +BuyerID string
+    +Price money.Money
+    +ReserveMet bool
+  }
+  class Outcome {
+    +HighBidderID string
+    +HighBid money.Money
+    +ReserveMet bool
+  }
+  interface State <<interface>> {
+    +Name() StateName
+  }
+  enum StateName <<string>> {
+    scheduled … cancelled (12)
+  }
+  class Ref {
+    +AuctionID, ListingID, SellerID string
+  }
+  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nBuyerBackedOut, SecondChanceOffered,\nAuctionSold, AuctionUnsold,\nAuctionRelisted, AuctionCancelled" as Events {
+    +EventName() string
+  }
+}
+
+interface "eventbus.Event" as Event <<interface>> {
+  +EventName() string
+}
+
+Auction *-- Details
+Auction o--> State
+Auction ..> Outcome : End(now, o)
+Auction ..> Events : records
+State ..> StateName
+Events *-- Ref
+Events ..|> Event
+@enduml

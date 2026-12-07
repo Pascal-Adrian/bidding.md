@@ -1,0 +1,119 @@
+@startuml state
+' State pattern — auction lifecycle (backend/internal/auction/state.go, domain.go).
+' Roles: Context = Auction, State = State, ConcreteStates = scheduled … cancelled.
+' Go → UML: interface → «interface»; embedding (struct{ refuseAll }) → composition;
+' empty struct types → classes without attributes.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title State — auction lifecycle (auction)
+
+class Auction <<Context>> {
+  -details Details
+  -state State
+  -events []eventbus.Event
+  --
+  +Start(now) error
+  +OnBid(at) error
+  +End(now, o Outcome) error
+  +Settle(now) error
+  +Sell(price money.Money, now) error
+  +BackOut(now) error
+  +OfferSecondChance(bidderID, amount, now) error
+  +MarkUnsold(now) error
+  +Relist(now) error
+  +Cancel(now) error
+  +State() StateName
+  +Details() Details
+  +TakeEvents() []eventbus.Event
+  -moveTo(next State, e eventbus.Event)
+}
+note right of Auction
+  every public method hands the call to the state:
+  func (a *Auction) Start(now time.Time) error {
+      return a.state.start(a, now.UTC())
+  }
+end note
+
+interface State <<interface>> <<State>> {
+  +Name() StateName
+  -start(a, now) error
+  -onBid(a, at) error
+  -end(a, now, o) error
+  -settle(a, now) error
+  -sell(a, price, now) error
+  -backOut(a, now) error
+  -offerSecondChance(a, bidderID, amount, now) error
+  -markUnsold(a, now) error
+  -relist(a, now) error
+  -cancel(a, now) error
+}
+
+class refuseAll {
+  every operation → ErrInvalidTransition
+}
+
+package "ConcreteStates (only the operations each one allows)" {
+  class scheduled {
+    -start()
+    -cancel()
+  }
+  class active {
+    -onBid()
+    -end()
+  }
+  class extended {
+    -onBid()
+    -end()
+  }
+  class ended {
+    -settle()
+  }
+  class awaitingCompletion {
+    -sell()
+    -backOut()
+  }
+  class negotiation {
+    -sell()
+    -markUnsold()
+  }
+  class buyerBackedOut {
+    -offerSecondChance()
+    -markUnsold()
+  }
+  class secondChanceOffer {
+    -sell()
+    -markUnsold()
+  }
+  class unsold {
+    -relist()
+  }
+  class sold
+  class relisted
+  class cancelled
+}
+note bottom of refuseAll
+  embedded in every concrete state; a state's own
+  method shadows the embedded one (method promotion)
+end note
+
+Auction o--> "1" State : state
+State <|.. scheduled
+State <|.. active
+State <|.. extended
+State <|.. ended
+State <|.. awaitingCompletion
+State <|.. negotiation
+State <|.. buyerBackedOut
+State <|.. secondChanceOffer
+State <|.. unsold
+State <|.. sold
+State <|.. relisted
+State <|.. cancelled
+scheduled *-- refuseAll
+sold *-- refuseAll
+cancelled *-- refuseAll
+note "every concrete state embeds refuseAll\n(three edges drawn to keep the diagram readable)" as N1
+N1 .. refuseAll
+@enduml

@@ -21,7 +21,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
-| Behavioral | State | `auction`: lifecycle, one type per state | planned (the review part, draft → pending_review → approved/rejected, is a plain `listings.status` column in `catalog` for now and moves into the State pattern when it is built) |
+| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain; storage and the scheduler that drives them next). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (fees per category); bid increments planned |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
 | Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |
@@ -738,6 +738,131 @@ code email is sent asynchronously.
   doesn't need. Keeping modules behind `Publisher`/`Subscriber` lets us switch later.
 - *Observer interface with `Notify(Event)`* instead of a `Handler` func type — same pattern, but
   Go favours function types for one-method observers and they make `On[E]` straightforward.
+
+## State — Behavioral
+**Problem:** after a listing is approved its auction goes through twelve states: scheduled, live,
+extended by a late bid, ended, then one of several deal outcomes (awaiting completion,
+negotiation when the reserve wasn't met, buyer backed out, second-chance offer to the next
+bidder, sold, unsold, relisted), or cancelled before it starts. Each operation (start, bid, end,
+sell, back out…) is allowed in only a few of them and does something different in each: a bid
+in an active auction may extend it, a bid after the end must be refused, `Sell` takes the
+winning bid in one state and a negotiated price in another. Written as `switch auction.Status`
+in every operation, the rules end up spread over ten functions, and a new state means editing
+all of them.
+
+**Where:** `backend/internal/auction/state.go` (`State`, `refuseAll`, the twelve concrete
+states), `backend/internal/auction/domain.go` (`Auction`, the Context; `Details`, `Outcome`,
+`StateName`), `backend/internal/auction/events.go` (one event per transition),
+`backend/db/migrations/00011_auctions.sql` (`auctions.state`).
+
+**How:**
+
+| State role | Go type | Notes |
+|---|---|---|
+| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MarkUnsold`, `Relist`, `Cancel`) hand the call to the current state |
+| State | `State` interface | `Name()` plus one unexported method per operation, taking the context: `start(a *Auction, now time.Time) error` |
+| ConcreteState | `scheduled`, `active`, `extended`, `ended`, `awaitingCompletion`, `negotiation`, `buyerBackedOut`, `secondChanceOffer`, `unsold`, `sold`, `relisted`, `cancelled` | empty structs; each defines only the operations it allows |
+| default behaviour | `refuseAll`, embedded in every state | refuses every operation with `ErrInvalidTransition` |
+| transition | `Auction.moveTo(next State, e eventbus.Event)` | called by a state: sets the next state and records the event |
+
+The context only delegates:
+
+```go
+func (a *Auction) Start(now time.Time) error { return a.state.start(a, now.UTC()) }
+```
+
+Go has no inheritance, so the "abstract state with default methods" is an embedded struct.
+`refuseAll` implements every operation as a refusal; a concrete state embeds it and writes the
+methods it allows, which shadow the embedded ones (method promotion). The allowed transitions of
+a state are then exactly the methods written on it:
+
+```go
+type refuseAll struct{}
+
+func (refuseAll) start(a *Auction, _ time.Time) error { return a.refuse("start") }
+// … one per operation
+
+type scheduled struct{ refuseAll }
+
+func (scheduled) Name() StateName { return StateScheduled }
+
+func (scheduled) start(a *Auction, now time.Time) error {
+    if now.Before(a.details.StartsAt) {
+        return fmt.Errorf("%w: starts at %s", ErrTooEarly, a.details.StartsAt.Format(time.RFC3339))
+    }
+    a.moveTo(active{}, AuctionStarted{Ref: a.ref(), StartedAt: now, EndsAt: a.details.EndsAt})
+    return nil
+}
+
+func (scheduled) cancel(a *Auction, now time.Time) error {
+    a.moveTo(cancelled{}, AuctionCancelled{Ref: a.ref(), At: now})
+    return nil
+}
+```
+
+The State methods are unexported, so no other package can add a state or skip the context.
+A state checks its input before it changes anything, so a refused call leaves the auction
+as it was. Behaviour shared by several states lives in small functions, not in a base type:
+`active` and `extended` both call `extendIfLate` (anti-sniping: a bid with ≤ 2 minutes left
+moves `EndsAt` by 2 minutes and the auction to `extended`) and `endBidding`.
+
+Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, `AuctionEnded`,
+`AuctionWon`, `ReserveNotMet`, `BuyerBackedOut`, `SecondChanceOffered`, `AuctionSold`,
+`AuctionUnsold`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
+`TakeEvents()`, so the service (next step) can publish them only after the new state is saved.
+The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid,
+reserve met) from the caller. `Ended` is a state of its own. Bidding stops there, and `Settle`
+picks the next state from the stored outcome, so after a crash between the two steps the
+auction is still in `ended` and can be settled again.
+
+Lifecycle, as implemented (`docs/diagrams/state/auction-lifecycle.puml`):
+
+```
+Scheduled → Active ⇄ Extended (bid in the last 2 min → +2 min; Extended extends again)
+Active/Extended → Ended → AwaitingCompletion (reserve met or no reserve)
+                        → Negotiation         (reserve not met)
+                        → Unsold              (no bids)
+AwaitingCompletion → Sold | BuyerBackedOut
+BuyerBackedOut → SecondChanceOffer | Unsold (no next bidder)
+SecondChanceOffer → Sold | Unsold
+Negotiation → Sold (price ≥ high bid) | Unsold
+Unsold → Relisted
+Scheduled → Cancelled
+```
+
+Draft and pending review aren't here: review stays in `catalog` as `listings.status`, and the
+auction is created when the listing is approved
+([ADR 0002](adr/0002-auction-starts-at-scheduled.md)). `Ended → Unsold` (no bids) and
+`BuyerBackedOut → Unsold` (nobody to offer it to) were added so no auction can get stuck.
+
+The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
+end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), and every
+state after a deal was agreed has a buyer and a price.
+
+**Diagram:** `docs/diagrams/patterns/state.puml` (roles);
+`docs/diagrams/state/auction-lifecycle.puml` (state machine);
+`docs/diagrams/class/auction.puml` (package).
+
+**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 10 operations in
+all 12 states (120 cases). The 16 allowed transitions must reach the expected state and record
+exactly the expected event; every other pair must fail with `ErrInvalidTransition` and leave
+the state, the details and the events unchanged. Also `TestNewScheduled`, `TestStartTooEarly`,
+`TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
+again), `TestEndAndSettle` (the three outcomes, too early, bad bid), `TestSellPrice` (agreed
+price vs. negotiated price ≥ high bid), `TestOfferSecondChance` (not the backed-out buyer, not
+the seller).
+
+**Why this pattern:**
+- *A status field and a `switch` in each operation* (what `catalog` does for its four review
+  states): fine for four states and three operations, but with 12 states × 10 operations the
+  rules of one state would be spread over ten functions.
+- *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
+  arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
+  state from data (`Settle`), so the table would need a function per cell, which is the State
+  pattern without the types.
+- *One interface method per state, with no default*: each of the 12 types would have to
+  implement all 10 operations, about 100 refusal methods. Embedding `refuseAll` keeps each
+  state down to the operations it allows.
 
 ## Strategy (fees) — Behavioral
 **Problem:** the platform takes a fee when a listing sells, and the rule depends on what is

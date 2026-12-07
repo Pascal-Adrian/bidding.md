@@ -1,0 +1,47 @@
+@startuml auction-lifecycle
+' Auction lifecycle (backend/internal/auction/state.go). Each arrow: operation / event.
+' Review before approval (draft → pending_review → approved/rejected) is listings.status in
+' catalog (ADR 0002); the auction is created when the listing is approved.
+skinparam shadowing false
+hide empty description
+
+title Auction lifecycle (State pattern)
+
+[*] --> Scheduled : ListingApproved\n(catalog)
+
+Scheduled --> Active : Start [now ≥ StartsAt]\n/ AuctionStarted
+Scheduled --> Cancelled : Cancel\n/ AuctionCancelled
+
+Active --> Active : OnBid [> 2 min left]
+Active --> Extended : OnBid [≤ 2 min left]\n/ AuctionExtended (EndsAt += 2 min)
+Extended --> Extended : OnBid [≤ 2 min left]\n/ AuctionExtended
+Active --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
+Extended --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
+
+Ended --> AwaitingCompletion : Settle [bids, reserve met\nor no reserve] / AuctionWon
+Ended --> Negotiation : Settle [reserve not met]\n/ ReserveNotMet
+Ended --> Unsold : Settle [no bids]\n/ AuctionUnsold
+
+AwaitingCompletion --> Sold : Sell [winning bid]\n/ AuctionSold
+AwaitingCompletion --> BuyerBackedOut : BackOut\n/ BuyerBackedOut
+
+BuyerBackedOut --> SecondChanceOffer : OfferSecondChance\n[another bidder] / SecondChanceOffered
+BuyerBackedOut --> Unsold : MarkUnsold\n/ AuctionUnsold
+
+SecondChanceOffer --> Sold : Sell [offered price]\n/ AuctionSold
+SecondChanceOffer --> Unsold : MarkUnsold\n/ AuctionUnsold
+
+Negotiation --> Sold : Sell [≥ high bid]\n/ AuctionSold
+Negotiation --> Unsold : MarkUnsold\n/ AuctionUnsold
+
+Unsold --> Relisted : Relist\n/ AuctionRelisted
+
+Sold --> [*]
+Relisted --> [*]
+Cancelled --> [*]
+
+note right of Relisted
+  the listing is cloned (Prototype, planned);
+  the clone gets a new auction after review
+end note
+@enduml

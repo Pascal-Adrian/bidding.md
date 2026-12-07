@@ -21,7 +21,7 @@ type CategoryRecord struct {
 }
 
 // Status is where a listing is in review. Stored in listings.status (enum listing_status).
-// It is a plain field for now and moves into the auction module's State pattern later.
+// It stays a plain field: the auction module's State pattern starts after approval (ADR 0002).
 //
 //	draft → pending_review → approved
 //	                       → rejected → (seller edits) → pending_review
