@@ -114,8 +114,8 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
     errs := ValidationError{}
     core = checkCore(core, errs)
     cur := checkCurrency(p.Currency, errs)
-    requirePositive("startPrice", p.Start, errs)
-    requirePositive("reservePrice", p.Reserve, errs)
+    checkPrice("startPrice", p.Start, errs)
+    checkPrice("reservePrice", p.Reserve, errs)
     if p.Start > 0 && p.Reserve > 0 && p.Reserve <= p.Start {
         errs["reservePrice"] = "must be higher than the start price"
     }

@@ -39,7 +39,8 @@ type CreatePhotoParams struct {
 	SizeBytes   int32
 }
 
-// Appended after the listing's last photo.
+// Appended after the listing's last photo. Run it after LockEditableListing in the same
+// transaction: max(position) is only safe while no other photo of the listing is being added.
 func (q *Queries) CreatePhoto(ctx context.Context, arg CreatePhotoParams) (ListingPhoto, error) {
 	row := q.db.QueryRow(ctx, createPhoto,
 		arg.ListingID,

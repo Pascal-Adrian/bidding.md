@@ -32,6 +32,11 @@ const (
 	TypeBuyItNow       ListingType = "buy_it_now"      // fixed price, no bidding
 )
 
+// MaxPriceMinor is the highest price a listing can have, in minor units of its currency
+// (100 million EUR, USD or MDL). It keeps prices far from int64 overflow when they are
+// converted to EUR or compared, so a typo comes back as a validation error.
+const MaxPriceMinor = 100_000_000_00
+
 // maxTitleLen is the longest title in characters (runes); the database checks it too.
 const maxTitleLen = 120
 
@@ -142,9 +147,13 @@ func checkCurrency(c money.Currency, errs ValidationError) money.Currency {
 	return cur
 }
 
-func requirePositive(field string, v int64, errs ValidationError) {
-	if v <= 0 {
+// checkPrice requires a price above 0 and at most MaxPriceMinor.
+func checkPrice(field string, v int64, errs ValidationError) {
+	switch {
+	case v <= 0:
 		errs[field] = "must be greater than 0"
+	case v > MaxPriceMinor:
+		errs[field] = "must be at most 100 million"
 	}
 }
 
@@ -171,7 +180,7 @@ func (EnglishAuctionFactory) New(core Core, p Prices) (Listing, error) {
 	errs := ValidationError{}
 	core = checkCore(core, errs)
 	cur := checkCurrency(p.Currency, errs)
-	requirePositive("startPrice", p.Start, errs)
+	checkPrice("startPrice", p.Start, errs)
 	requireUnset("reservePrice", p.Reserve, TypeEnglishAuction, errs)
 	requireUnset("buyNowPrice", p.BuyNow, TypeEnglishAuction, errs)
 	if err := errs.orNil(); err != nil {
@@ -214,8 +223,8 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 	errs := ValidationError{}
 	core = checkCore(core, errs)
 	cur := checkCurrency(p.Currency, errs)
-	requirePositive("startPrice", p.Start, errs)
-	requirePositive("reservePrice", p.Reserve, errs)
+	checkPrice("startPrice", p.Start, errs)
+	checkPrice("reservePrice", p.Reserve, errs)
 	if p.Start > 0 && p.Reserve > 0 && p.Reserve <= p.Start {
 		// A reserve at or below the start price is met by the first bid: that's an English auction.
 		errs["reservePrice"] = "must be higher than the start price"
@@ -264,7 +273,7 @@ func (BuyItNowFactory) New(core Core, p Prices) (Listing, error) {
 	errs := ValidationError{}
 	core = checkCore(core, errs)
 	cur := checkCurrency(p.Currency, errs)
-	requirePositive("buyNowPrice", p.BuyNow, errs)
+	checkPrice("buyNowPrice", p.BuyNow, errs)
 	requireUnset("startPrice", p.Start, TypeBuyItNow, errs)
 	requireUnset("reservePrice", p.Reserve, TypeBuyItNow, errs)
 	if err := errs.orNil(); err != nil {

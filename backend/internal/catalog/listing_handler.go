@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -169,6 +171,22 @@ type reorderRequest struct {
 	PhotoIDs []string `json:"photoIds"`
 }
 
+// Validate checks the list on its own: 1 to MaxPhotos IDs, none twice. Whether they are the
+// listing's photos is the service's check.
+func (r reorderRequest) Validate() error {
+	if n := len(r.PhotoIDs); n == 0 || n > MaxPhotos {
+		return ValidationError{"photoIds": fmt.Sprintf("must list 1 to %d photos", MaxPhotos)}
+	}
+	seen := make(map[string]bool, len(r.PhotoIDs))
+	for _, id := range r.PhotoIDs {
+		if seen[id] {
+			return ValidationError{"photoIds": "must not list a photo twice"}
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
 // ReorderPhotos handles PUT /api/listings/{listingID}/photos/order: 200 + the photos in their
 // new order.
 func (h *Handler) ReorderPhotos(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +197,10 @@ func (h *Handler) ReorderPhotos(w http.ResponseWriter, r *http.Request) {
 	var req reorderRequest
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	listingID := chi.URLParam(r, "listingID")
@@ -232,6 +254,14 @@ type rejectRequest struct {
 	Reason string `json:"reason"`
 }
 
+// Validate checks the reason's length after trimming; the service trims it the same way.
+func (r rejectRequest) Validate() error {
+	if msg := checkReason(strings.TrimSpace(r.Reason)); msg != "" {
+		return ValidationError{"reason": msg}
+	}
+	return nil
+}
+
 // Reject handles POST /api/admin/listings/{listingID}/reject: 200 + the rejected listing.
 func (h *Handler) Reject(w http.ResponseWriter, r *http.Request) {
 	id, ok := identity(w, r)
@@ -241,6 +271,10 @@ func (h *Handler) Reject(w http.ResponseWriter, r *http.Request) {
 	var req rejectRequest
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	l, err := h.svc.Reject(r.Context(), chi.URLParam(r, "listingID"), id.UserID, req.Reason)

@@ -61,8 +61,9 @@ type Repository interface {
 	// UpdateListing replaces the listing's core fields and prices, if l's seller owns it and it
 	// is editable.
 	UpdateListing(ctx context.Context, id string, l Listing) (Listing, error)
-	// DeleteListing deletes an editable listing of the seller (its photo rows go with it).
-	DeleteListing(ctx context.Context, id, sellerID string) error
+	// DeleteListing deletes an editable listing of the seller (its photo rows go with it) and
+	// returns the deleted photos, so their files can be removed. ErrNotEditable if it isn't.
+	DeleteListing(ctx context.Context, id, sellerID string) ([]Photo, error)
 	// SubmitListing moves an editable listing of the seller with at least minPhotos photos to
 	// pending_review.
 	SubmitListing(ctx context.Context, id, sellerID string, minPhotos int) (Listing, error)
@@ -73,15 +74,19 @@ type Repository interface {
 	// ListingsByStatus returns listings in a status, oldest submission first (at most 200).
 	ListingsByStatus(ctx context.Context, status Status) ([]Listing, error)
 
-	// CreatePhoto stores a photo row after the listing's last photo.
-	CreatePhoto(ctx context.Context, p Photo) (Photo, error)
+	// The photo writes below lock the listing row and only act on an editable listing of the
+	// seller (ErrNotEditable otherwise), so they can't race with each other, Submit or delete.
+
+	// CreatePhoto stores a photo row after the listing's last photo, or ErrTooManyPhotos if
+	// the listing already has maxPhotos.
+	CreatePhoto(ctx context.Context, sellerID string, maxPhotos int, p Photo) (Photo, error)
 	// Photos returns the listing's photos in order.
 	Photos(ctx context.Context, listingID string) ([]Photo, error)
 	// DeletePhoto removes the photo and closes the gap in the positions.
-	DeletePhoto(ctx context.Context, listingID, photoID string) (Photo, error)
+	DeletePhoto(ctx context.Context, listingID, sellerID, photoID string) (Photo, error)
 	// ReorderPhotos sets the photos' positions to the order of photoIDs, which must be exactly
-	// the listing's photos.
-	ReorderPhotos(ctx context.Context, listingID string, photoIDs []string) error
+	// the listing's photos (ErrPhotosChanged if they no longer are).
+	ReorderPhotos(ctx context.Context, listingID, sellerID string, photoIDs []string) error
 }
 
 // ErrBrokenTree means the category rows don't form a tree: a parent that doesn't exist, a
@@ -93,6 +98,10 @@ var (
 	ErrNotAuction = errors.New("catalog: listing takes no bids")
 	// ErrNotEditable: the listing is in review or approved, so the seller can't change it.
 	ErrNotEditable = errors.New("catalog: listing can't be changed in its current status")
+	// ErrTooManyPhotos: the listing already has MaxPhotos photos.
+	ErrTooManyPhotos = errors.New("catalog: listing has the most photos allowed")
+	// ErrPhotosChanged: a photo was added or deleted while a reorder was on its way.
+	ErrPhotosChanged = errors.New("catalog: the listing's photos changed")
 	// ErrNotPendingReview: approve/reject on a listing that isn't waiting for review.
 	ErrNotPendingReview = errors.New("catalog: listing is not waiting for review")
 	// ErrVerificationRequired: the seller must verify email and phone before submitting.

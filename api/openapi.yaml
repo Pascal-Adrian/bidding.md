@@ -319,6 +319,9 @@ paths:
                 photoIds:
                   type: array
                   description: Every photo ID of the listing, exactly once, in the new order
+                  minItems: 1
+                  maxItems: 30
+                  uniqueItems: true
                   items: { type: string, format: uuid }
       responses:
         "200":
@@ -954,16 +957,17 @@ components:
       description: |
         Prices are integer minor units (cents, bani) of currency. Which prices are required
         depends on type: english_auction startPrice; reserve_auction startPrice and a
-        reservePrice above it; buy_it_now buyNowPrice only. Unknown fields are rejected.
+        reservePrice above it; buy_it_now buyNowPrice only. Each price is at most 100 million
+        (10000000000 minor units). Unknown fields are rejected.
       required: [type, make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region]
       properties:
         type: { $ref: "#/components/schemas/ListingType" }
         currency:
           allOf: [{ $ref: "#/components/schemas/Currency" }]
           description: Empty = EUR
-        startPrice: { type: integer, format: int64, example: 1000000 }
-        reservePrice: { type: integer, format: int64, example: 1500000 }
-        buyNowPrice: { type: integer, format: int64 }
+        startPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1000000 }
+        reservePrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1500000 }
+        buyNowPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000 }
         make: { type: string, maxLength: 40, example: Volkswagen }
         model: { type: string, maxLength: 60, example: Passat B8 Variant }
         year: { type: integer, minimum: 1950, description: At most next year, example: 2018 }

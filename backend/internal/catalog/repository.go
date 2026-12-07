@@ -129,23 +129,30 @@ func (r *PostgresRepository) UpdateListing(ctx context.Context, id string, l Lis
 	return oneListing("update listing", row, err)
 }
 
-func (r *PostgresRepository) DeleteListing(ctx context.Context, id, sellerID string) error {
-	uid, err := parseUUID(id)
+func (r *PostgresRepository) DeleteListing(ctx context.Context, id, sellerID string) ([]Photo, error) {
+	lid, sid, err := parseIDs(id, sellerID)
 	if err != nil {
+		return nil, err
+	}
+	var photos []Photo
+	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := lockEditable(ctx, q, lid, sid); err != nil {
+			return err
+		}
+		// Read under the lock: no photo can be added between this list and the delete.
+		rows, err := q.ListPhotos(ctx, lid)
+		if err != nil {
+			return err
+		}
+		photos = toPhotos(rows)
+		_, err = q.DeleteListing(ctx, dbgen.DeleteListingParams{ID: lid, SellerID: sid}) // photo rows cascade
 		return err
-	}
-	sid, err := parseUUID(sellerID)
+	})
 	if err != nil {
-		return err
+		return nil, txError("delete listing", err)
 	}
-	n, err := r.q.DeleteListing(ctx, dbgen.DeleteListingParams{ID: uid, SellerID: sid})
-	if err != nil {
-		return fmt.Errorf("catalog: delete listing: %w", err)
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return photos, nil
 }
 
 func (r *PostgresRepository) SubmitListing(ctx context.Context, id, sellerID string, minPhotos int) (Listing, error) {
@@ -192,23 +199,39 @@ func (r *PostgresRepository) ListingsByStatus(ctx context.Context, status Status
 	return manyListings(rows, err)
 }
 
-func (r *PostgresRepository) CreatePhoto(ctx context.Context, p Photo) (Photo, error) {
-	lid, err := parseUUID(p.ListingID)
+func (r *PostgresRepository) CreatePhoto(ctx context.Context, sellerID string, maxPhotos int, p Photo) (Photo, error) {
+	lid, sid, err := parseIDs(p.ListingID, sellerID)
 	if err != nil {
 		return Photo{}, err
 	}
-	row, err := r.q.CreatePhoto(ctx, dbgen.CreatePhotoParams{
-		ListingID:   lid,
-		StorageKey:  p.Key,
-		ContentType: p.ContentType,
-		Width:       int32(p.Width),
-		Height:      int32(p.Height),
-		SizeBytes:   int32(p.SizeBytes),
+	var created Photo
+	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := lockEditable(ctx, q, lid, sid); err != nil {
+			return err
+		}
+		n, err := q.CountPhotos(ctx, lid)
+		if err != nil {
+			return err
+		}
+		if int(n) >= maxPhotos {
+			return ErrTooManyPhotos
+		}
+		row, err := q.CreatePhoto(ctx, dbgen.CreatePhotoParams{
+			ListingID:   lid,
+			StorageKey:  p.Key,
+			ContentType: p.ContentType,
+			Width:       int32(p.Width),
+			Height:      int32(p.Height),
+			SizeBytes:   int32(p.SizeBytes),
+		})
+		created = toPhoto(row)
+		return err
 	})
 	if err != nil {
-		return Photo{}, fmt.Errorf("catalog: create photo: %w", err)
+		return Photo{}, txError("create photo", err)
 	}
-	return toPhoto(row), nil
+	return created, nil
 }
 
 func (r *PostgresRepository) Photos(ctx context.Context, listingID string) ([]Photo, error) {
@@ -220,15 +243,11 @@ func (r *PostgresRepository) Photos(ctx context.Context, listingID string) ([]Ph
 	if err != nil {
 		return nil, fmt.Errorf("catalog: list photos: %w", err)
 	}
-	photos := make([]Photo, len(rows))
-	for i, row := range rows {
-		photos[i] = toPhoto(row)
-	}
-	return photos, nil
+	return toPhotos(rows), nil
 }
 
-func (r *PostgresRepository) DeletePhoto(ctx context.Context, listingID, photoID string) (Photo, error) {
-	lid, err := parseUUID(listingID)
+func (r *PostgresRepository) DeletePhoto(ctx context.Context, listingID, sellerID, photoID string) (Photo, error) {
+	lid, sid, err := parseIDs(listingID, sellerID)
 	if err != nil {
 		return Photo{}, err
 	}
@@ -239,6 +258,9 @@ func (r *PostgresRepository) DeletePhoto(ctx context.Context, listingID, photoID
 	var deleted Photo
 	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if err := lockEditable(ctx, q, lid, sid); err != nil {
+			return err
+		}
 		row, err := q.DeletePhoto(ctx, dbgen.DeletePhotoParams{ID: pid, ListingID: lid})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -249,46 +271,74 @@ func (r *PostgresRepository) DeletePhoto(ctx context.Context, listingID, photoID
 		deleted = toPhoto(row)
 		return q.ShiftPhotosDown(ctx, dbgen.ShiftPhotosDownParams{ListingID: lid, Position: row.Position})
 	})
-	if errors.Is(err, ErrNotFound) {
-		return Photo{}, ErrNotFound
-	}
 	if err != nil {
-		return Photo{}, fmt.Errorf("catalog: delete photo: %w", err)
+		return Photo{}, txError("delete photo", err)
 	}
 	return deleted, nil
 }
 
-func (r *PostgresRepository) ReorderPhotos(ctx context.Context, listingID string, photoIDs []string) error {
-	lid, err := parseUUID(listingID)
+func (r *PostgresRepository) ReorderPhotos(ctx context.Context, listingID, sellerID string, photoIDs []string) error {
+	lid, sid, err := parseIDs(listingID, sellerID)
 	if err != nil {
 		return err
 	}
 	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if err := lockEditable(ctx, q, lid, sid); err != nil {
+			return err
+		}
+		// The caller checked photoIDs against the photos it read before the lock. Under the lock,
+		// the same count and every ID updating one row mean it is still exactly the listing's
+		// photos (IDs are unique, the caller checked that too).
+		n, err := q.CountPhotos(ctx, lid)
+		if err != nil {
+			return err
+		}
+		if int(n) != len(photoIDs) {
+			return ErrPhotosChanged
+		}
 		// The (listing_id, position) constraint is checked at commit, so positions may collide
 		// while this loop runs.
 		for i, id := range photoIDs {
 			pid, err := parseUUID(id)
 			if err != nil {
-				return err
+				return ErrPhotosChanged
 			}
 			n, err := q.SetPhotoPosition(ctx, dbgen.SetPhotoPositionParams{ID: pid, ListingID: lid, Position: int32(i)})
 			if err != nil {
 				return err
 			}
 			if n == 0 {
-				return ErrNotFound
+				return ErrPhotosChanged
 			}
 		}
 		return nil
 	})
-	if errors.Is(err, ErrNotFound) {
-		return ErrNotFound
-	}
 	if err != nil {
-		return fmt.Errorf("catalog: reorder photos: %w", err)
+		return txError("reorder photos", err)
 	}
 	return nil
+}
+
+// lockEditable locks the seller's draft or rejected listing until tx ends
+// (LockEditableListing). No row is ErrNotEditable: the caller already checked that the listing
+// exists and is the seller's, so it was submitted or deleted in parallel.
+func lockEditable(ctx context.Context, q *dbgen.Queries, listingID, sellerID pgtype.UUID) error {
+	_, err := q.LockEditableListing(ctx, dbgen.LockEditableListingParams{ID: listingID, SellerID: sellerID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotEditable
+	}
+	return err
+}
+
+// txError returns the catalog's own errors from a transaction as they are, and wraps the rest.
+func txError(op string, err error) error {
+	for _, sentinel := range []error{ErrNotFound, ErrNotEditable, ErrTooManyPhotos, ErrPhotosChanged} {
+		if errors.Is(err, sentinel) {
+			return sentinel
+		}
+	}
+	return fmt.Errorf("catalog: %s: %w", op, err)
 }
 
 // oneListing converts the result of a single-row listing query: no row is ErrNotFound.
@@ -315,6 +365,14 @@ func manyListings(rows []dbgen.Listing, err error) ([]Listing, error) {
 		listings[i] = l
 	}
 	return listings, nil
+}
+
+func toPhotos(rows []dbgen.ListingPhoto) []Photo {
+	photos := make([]Photo, len(rows))
+	for i, row := range rows {
+		photos[i] = toPhoto(row)
+	}
+	return photos
 }
 
 func toPhoto(row dbgen.ListingPhoto) Photo {
@@ -357,6 +415,19 @@ func toListing(row dbgen.Listing) (Listing, error) {
 // optional maps "0 = not set" to SQL NULL.
 func optional(minor int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: minor, Valid: minor != 0}
+}
+
+// parseIDs parses a listing ID and a seller ID (see parseUUID).
+func parseIDs(listingID, sellerID string) (pgtype.UUID, pgtype.UUID, error) {
+	lid, err := parseUUID(listingID)
+	if err != nil {
+		return pgtype.UUID{}, pgtype.UUID{}, err
+	}
+	sid, err := parseUUID(sellerID)
+	if err != nil {
+		return pgtype.UUID{}, pgtype.UUID{}, err
+	}
+	return lid, sid, nil
 }
 
 // parseUUID converts a UUID string into pgx's type. A malformed ID can't exist in the table,

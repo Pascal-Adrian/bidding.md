@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +77,10 @@ func TestNewListingValidation(t *testing.T) {
 			prices: Prices{Start: -5, Reserve: 100}, wantFields: []string{"startPrice"}},
 		{name: "buy-now: missing price, start not allowed", typ: TypeBuyItNow, core: validCore(),
 			prices: Prices{Start: 100}, wantFields: []string{"buyNowPrice", "startPrice"}},
+		{name: "buy-now: price above the maximum", typ: TypeBuyItNow, core: validCore(),
+			prices: Prices{Currency: "USD", BuyNow: MaxPriceMinor + 1}, wantFields: []string{"buyNowPrice"}},
+		{name: "reserve: start and reserve above the maximum", typ: TypeReserveAuction, core: validCore(),
+			prices: Prices{Start: MaxPriceMinor + 1, Reserve: math.MaxInt64}, wantFields: []string{"reservePrice", "startPrice"}},
 		{name: "bad currency", typ: TypeEnglishAuction, core: validCore(),
 			prices: Prices{Currency: "RON", Start: 100}, wantFields: []string{"currency"}},
 		{name: "core fields", typ: TypeEnglishAuction, core: Core{Title: "   "},

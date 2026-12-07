@@ -45,3 +45,11 @@ SELECT * FROM listings WHERE seller_id = $1 ORDER BY created_at DESC;
 SELECT * FROM listings WHERE status = $1
 ORDER BY submitted_at NULLS LAST, created_at
 LIMIT 200;
+
+-- name: LockEditableListing :one
+-- Locks the seller's draft or rejected listing until the transaction ends, so photo changes,
+-- submit and delete of one listing run one after another (SubmitListing's UPDATE takes the
+-- same row lock). No row: the listing isn't editable, isn't theirs or doesn't exist.
+SELECT id FROM listings
+WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected')
+FOR UPDATE;

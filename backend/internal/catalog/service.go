@@ -88,14 +88,8 @@ func (s *Service) DeleteListing(ctx context.Context, id, sellerID string) error 
 	if _, err := s.editableListing(ctx, id, sellerID); err != nil {
 		return err
 	}
-	photos, err := s.repo.Photos(ctx, id)
+	photos, err := s.repo.DeleteListing(ctx, id, sellerID)
 	if err != nil {
-		return err
-	}
-	if err := s.repo.DeleteListing(ctx, id, sellerID); err != nil {
-		if errors.Is(err, ErrNotFound) { // submitted or deleted in parallel since the check
-			return ErrNotEditable
-		}
 		return err
 	}
 	// The rows are gone; a file that fails to delete is only wasted disk, so it is logged.
@@ -154,8 +148,8 @@ func (s *Service) AddPhoto(ctx context.Context, listingID, sellerID string, data
 	if err != nil {
 		return Photo{}, err
 	}
-	if len(existing) >= MaxPhotos {
-		return Photo{}, ValidationError{"photo": fmt.Sprintf("a listing can have at most %d photos", MaxPhotos)}
+	if len(existing) >= MaxPhotos { // fail before the slow cleaning; CreatePhoto checks again
+		return Photo{}, errTooManyPhotos()
 	}
 
 	data, info, err = s.clean(ctx, data, info)
@@ -167,16 +161,25 @@ func (s *Service) AddPhoto(ctx context.Context, listingID, sellerID string, data
 	if err := s.store.Put(ctx, key, bytes.NewReader(data)); err != nil {
 		return Photo{}, fmt.Errorf("catalog: store photo: %w", err)
 	}
-	p, err := s.repo.CreatePhoto(ctx, Photo{
+	// The listing may have been submitted, or filled up, while the photo was being cleaned:
+	// CreatePhoto checks both again under a lock on the listing.
+	p, err := s.repo.CreatePhoto(ctx, sellerID, MaxPhotos, Photo{
 		ListingID: listingID, Key: key, ContentType: info.contentType,
 		Width: info.width, Height: info.height, SizeBytes: len(data),
 	})
 	if err != nil {
 		s.deleteFile(ctx, key) // no row points at the file
+		if errors.Is(err, ErrTooManyPhotos) {
+			return Photo{}, errTooManyPhotos()
+		}
 		return Photo{}, err
 	}
 	p.URL = s.store.URL(p.Key)
 	return p, nil
+}
+
+func errTooManyPhotos() ValidationError {
+	return ValidationError{"photo": fmt.Sprintf("a listing can have at most %d photos", MaxPhotos)}
 }
 
 // clean strips the photo's metadata (cleanImage), waiting for a free slot so only
@@ -196,7 +199,7 @@ func (s *Service) DeletePhoto(ctx context.Context, listingID, photoID, sellerID 
 	if _, err := s.editableListing(ctx, listingID, sellerID); err != nil {
 		return err
 	}
-	p, err := s.repo.DeletePhoto(ctx, listingID, photoID)
+	p, err := s.repo.DeletePhoto(ctx, listingID, sellerID, photoID)
 	if err != nil {
 		return err
 	}
@@ -221,10 +224,15 @@ func (s *Service) ReorderPhotos(ctx context.Context, listingID, sellerID string,
 	given := slices.Clone(photoIDs)
 	slices.Sort(current)
 	slices.Sort(given)
+	errMismatch := ValidationError{"photoIds": "must list every photo of the listing exactly once"}
 	if !slices.Equal(current, given) {
-		return ValidationError{"photoIds": "must list every photo of the listing exactly once"}
+		return errMismatch
 	}
-	return s.repo.ReorderPhotos(ctx, listingID, photoIDs)
+	err = s.repo.ReorderPhotos(ctx, listingID, sellerID, photoIDs)
+	if errors.Is(err, ErrPhotosChanged) { // a photo was added or deleted since the check above
+		return errMismatch
+	}
+	return err
 }
 
 // --- admin review ---
@@ -255,8 +263,8 @@ func (s *Service) Approve(ctx context.Context, id, reviewerID string) (Listing, 
 // Reject sends a pending listing back to the seller with a reason (ListingRejected).
 func (s *Service) Reject(ctx context.Context, id, reviewerID, reason string) (Listing, error) {
 	reason = strings.TrimSpace(reason)
-	if n := utf8.RuneCountInString(reason); n == 0 || n > maxReasonLen {
-		return nil, ValidationError{"reason": fmt.Sprintf("must be 1 to %d characters", maxReasonLen)}
+	if msg := checkReason(reason); msg != "" {
+		return nil, ValidationError{"reason": msg}
 	}
 	l, err := s.review(ctx, id, reviewerID, StatusRejected, reason)
 	if err != nil {
@@ -266,6 +274,14 @@ func (s *Service) Reject(ctx context.Context, id, reviewerID, reason string) (Li
 		ListingID: id, SellerID: l.Core().SellerID, ReviewerID: reviewerID, Reason: reason, RejectedAt: s.now().UTC(),
 	})
 	return l, nil
+}
+
+// checkReason returns "" for a usable rejection reason (already trimmed), otherwise a message.
+func checkReason(reason string) string {
+	if n := utf8.RuneCountInString(reason); n == 0 || n > maxReasonLen {
+		return fmt.Sprintf("must be 1 to %d characters", maxReasonLen)
+	}
+	return ""
 }
 
 func (s *Service) review(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error) {

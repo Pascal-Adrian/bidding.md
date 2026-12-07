@@ -205,6 +205,27 @@ func (q *Queries) ListListingsByStatus(ctx context.Context, status ListingStatus
 	return items, nil
 }
 
+const lockEditableListing = `-- name: LockEditableListing :one
+SELECT id FROM listings
+WHERE id = $1 AND seller_id = $2 AND status IN ('draft', 'rejected')
+FOR UPDATE
+`
+
+type LockEditableListingParams struct {
+	ID       pgtype.UUID
+	SellerID pgtype.UUID
+}
+
+// Locks the seller's draft or rejected listing until the transaction ends, so photo changes,
+// submit and delete of one listing run one after another (SubmitListing's UPDATE takes the
+// same row lock). No row: the listing isn't editable, isn't theirs or doesn't exist.
+func (q *Queries) LockEditableListing(ctx context.Context, arg LockEditableListingParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockEditableListing, arg.ID, arg.SellerID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const reviewListing = `-- name: ReviewListing :one
 UPDATE listings
 SET status = $1, rejection_reason = $2, reviewed_at = now(),

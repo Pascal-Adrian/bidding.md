@@ -3,6 +3,8 @@ package catalog
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -163,5 +165,37 @@ func TestSubmitNeedsVerification(t *testing.T) {
 	rec := doAs(t, h, &f.unverified, httptest.NewRequest(http.MethodPost, "/listings/"+id+"/submit", nil))
 	if rec.Code != http.StatusForbidden || errorCode(t, rec) != "verification_required" {
 		t.Errorf("submit unverified: %d %s, want 403 verification_required", rec.Code, rec.Body)
+	}
+}
+
+func TestRequestValidate(t *testing.T) {
+	tooMany := make([]string, MaxPhotos+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprint(i)
+	}
+	tests := []struct {
+		name    string
+		req     interface{ Validate() error }
+		wantErr string // the invalid field, "" for a valid request
+	}{
+		{"reorder: ok", reorderRequest{PhotoIDs: []string{"a", "b"}}, ""},
+		{"reorder: empty", reorderRequest{}, "photoIds"},
+		{"reorder: too many", reorderRequest{PhotoIDs: tooMany}, "photoIds"},
+		{"reorder: duplicate", reorderRequest{PhotoIDs: []string{"a", "b", "a"}}, "photoIds"},
+		{"reject: ok", rejectRequest{Reason: " Photos are blurry "}, ""},
+		{"reject: blank", rejectRequest{Reason: "   "}, "reason"},
+		{"reject: too long", rejectRequest{Reason: strings.Repeat("é", maxReasonLen+1)}, "reason"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.req.Validate()
+			var verr ValidationError
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("Validate() = %v, want nil", err)
+			case tt.wantErr != "" && (!errors.As(err, &verr) || verr[tt.wantErr] == ""):
+				t.Errorf("Validate() = %v, want a ValidationError for %q", err, tt.wantErr)
+			}
+		})
 	}
 }

@@ -1,5 +1,6 @@
 -- name: CreatePhoto :one
--- Appended after the listing's last photo.
+-- Appended after the listing's last photo. Run it after LockEditableListing in the same
+-- transaction: max(position) is only safe while no other photo of the listing is being added.
 INSERT INTO listing_photos (listing_id, storage_key, position, content_type, width, height, size_bytes)
 VALUES (@listing_id, @storage_key,
         (SELECT coalesce(max(position) + 1, 0) FROM listing_photos WHERE listing_id = @listing_id),
