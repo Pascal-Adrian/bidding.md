@@ -52,6 +52,10 @@ curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost
 Catalog API: `GET /api/categories` (public) returns the category tree seeded by the migrations
 (Vehicles → Cars → body types): `curl localhost:8080/api/categories`.
 
+Search API (public): `GET /api/search` with filters in the query string, e.g.
+`curl 'localhost:8080/api/search?make=bmw&fuel=diesel,hybrid&priceMax=1500000&sort=price_asc'`
+(prices in EUR cents; parameters in `api/openapi.yaml`).
+
 Listings API (session needed; documented in `api/openapi.yaml`):
 - seller: `POST /api/listings` (create a car listing draft), `GET /api/listings/mine`,
   `GET` / `PUT` / `DELETE /api/listings/{id}`, `POST /api/listings/{id}/photos` (multipart,

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
 )
@@ -56,6 +57,7 @@ func testDeps() routerDeps {
 		Users:    user.NewHandler(svc, discard, true),
 		Catalog:  catalog.NewHandler(catalogSvc, discard),
 		Vehicles: vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
+		Search:   search.NewHandler(search.NewService(nil, nil), discard),
 		Media:    http.NotFoundHandler(),
 	}
 }
@@ -75,6 +77,9 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/health not allowed", method: http.MethodPost, path: "/api/health", wantStatus: http.StatusMethodNotAllowed},
 		{name: "GET /api/categories", method: http.MethodGet, path: "/api/categories", wantStatus: http.StatusOK},
 		{name: "POST /api/categories not allowed", method: http.MethodPost, path: "/api/categories", wantStatus: http.StatusMethodNotAllowed},
+		// status=live needs no database until auctions exist; an invalid filter never reaches it.
+		{name: "GET /api/search is public", method: http.MethodGet, path: "/api/search?status=live", wantStatus: http.StatusOK},
+		{name: "GET /api/search bad filter", method: http.MethodGet, path: "/api/search?sort=cheapest", wantStatus: http.StatusUnprocessableEntity},
 		// Listing and admin routes need a session (RequireAuth answers before any handler).
 		{name: "POST /api/listings without session", method: http.MethodPost, path: "/api/listings", wantStatus: http.StatusUnauthorized},
 		{name: "GET /api/listings/mine without session", method: http.MethodGet, path: "/api/listings/mine", wantStatus: http.StatusUnauthorized},

@@ -22,13 +22,24 @@ type DB interface {
 // PostgresRepository implements Repository with the sqlc queries in
 // db/queries/{categories,listings,photos}.sql.
 type PostgresRepository struct {
-	db DB
-	q  *dbgen.Queries
+	db    DB
+	q     *dbgen.Queries
+	rates money.Rates // fills listings.price_eur_minor, which search filters and sorts on
 }
 
-// NewPostgresRepository works on a pool, a single connection or a transaction.
+// NewPostgresRepository works on a pool, a single connection or a transaction. Prices are
+// converted to EUR with placeholder rates until the BNM exchange-rate adapter exists.
 func NewPostgresRepository(db DB) *PostgresRepository {
-	return &PostgresRepository{db: db, q: dbgen.New(db)}
+	return &PostgresRepository{db: db, q: dbgen.New(db), rates: money.PlaceholderRates()}
+}
+
+// priceEUR is the listing's card price (ListPrice) in EUR minor units.
+func (r *PostgresRepository) priceEUR(ctx context.Context, l Listing) (int64, error) {
+	eur, err := r.rates.ToEUR(ctx, ListPrice(l))
+	if err != nil {
+		return 0, fmt.Errorf("catalog: price in EUR: %w", err)
+	}
+	return eur.Amount, nil
 }
 
 var _ Repository = (*PostgresRepository)(nil)
@@ -57,6 +68,10 @@ func (r *PostgresRepository) CreateListing(ctx context.Context, l Listing) (List
 	if err != nil {
 		return nil, fmt.Errorf("catalog: create listing: seller: %w", err)
 	}
+	priceEUR, err := r.priceEUR(ctx, l)
+	if err != nil {
+		return nil, err
+	}
 	row, err := r.q.CreateListing(ctx, dbgen.CreateListingParams{
 		SellerID:        sellerID,
 		CategoryID:      core.CategoryID,
@@ -67,6 +82,7 @@ func (r *PostgresRepository) CreateListing(ctx context.Context, l Listing) (List
 		StartPriceMinor: optional(p.Start),
 		ReserveMinor:    optional(p.Reserve),
 		BuyNowMinor:     optional(p.BuyNow),
+		PriceEurMinor:   priceEUR,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("catalog: create listing: %w", err)
@@ -93,6 +109,10 @@ func (r *PostgresRepository) UpdateListing(ctx context.Context, id string, l Lis
 	if err != nil {
 		return nil, err
 	}
+	priceEUR, err := r.priceEUR(ctx, l)
+	if err != nil {
+		return nil, err
+	}
 	row, err := r.q.UpdateListing(ctx, dbgen.UpdateListingParams{
 		ID:              uid,
 		SellerID:        sellerID,
@@ -104,6 +124,7 @@ func (r *PostgresRepository) UpdateListing(ctx context.Context, id string, l Lis
 		StartPriceMinor: optional(p.Start),
 		ReserveMinor:    optional(p.Reserve),
 		BuyNowMinor:     optional(p.BuyNow),
+		PriceEurMinor:   priceEUR,
 	})
 	return oneListing("update listing", row, err)
 }

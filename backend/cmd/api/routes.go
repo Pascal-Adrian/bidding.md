@@ -14,6 +14,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
 )
@@ -24,6 +25,7 @@ type routerDeps struct {
 	Users    *user.Handler    // /api/auth/*; RequireAuth for the other protected routes
 	Catalog  *catalog.Handler // /api/categories, listing delete/submit/photos, /api/admin/listings
 	Vehicles *vehicle.Handler // /api/listings (car listing create, read, update)
+	Search   *search.Handler  // /api/search
 	Media    http.Handler     // /media/* (uploaded photos from local disk storage)
 }
 
@@ -123,6 +125,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			r.Use(middleware.Timeout(apiTimeout))
 			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
 			r.Get("/categories", deps.Catalog.Categories) // public, read-only
+			r.Get("/search", deps.Search.Search)          // public, read-only
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 		})

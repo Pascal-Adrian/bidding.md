@@ -60,6 +60,61 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /search:
+    get:
+      summary: Search approved car listings (public)
+      description: |
+        Filters, sort and paging in the query string; a filter left out doesn't filter. List
+        filters take repeated or comma-separated values (`fuel=diesel&fuel=lpg` or
+        `fuel=diesel,lpg`); unknown values match nothing. Prices are compared in EUR: USD
+        and MDL listings are converted (placeholder rates until the BNM exchange-rate adapter
+        exists). Unknown query parameters are ignored.
+
+        **Until the auction module exists:** every approved listing is `upcoming`; `live`,
+        `ending_today` and `results` return no items; `ending_soonest` orders by approval time
+        (approved first = auctioned first); `startsAt` / `endsAt` are null and `price` is the
+        start (or buy-now) price.
+      operationId: searchListings
+      tags: [search]
+      parameters:
+        - { name: make, in: query, schema: { type: string, maxLength: 40 }, description: "Exact, any case", example: BMW }
+        - { name: model, in: query, schema: { type: string, maxLength: 60 }, description: "Prefix, any case: Passat finds Passat B8 Variant" }
+        - { name: yearMin, in: query, schema: { type: integer, minimum: 1900, maximum: 2100 } }
+        - { name: yearMax, in: query, schema: { type: integer, minimum: 1900, maximum: 2100 } }
+        - { name: priceMin, in: query, schema: { type: integer, format: int64, minimum: 0 }, description: EUR minor units (cents) }
+        - { name: priceMax, in: query, schema: { type: integer, format: int64, minimum: 0 }, description: EUR minor units (cents) }
+        - { name: mileageMax, in: query, schema: { type: integer, minimum: 0, maximum: 2000000 }, description: km }
+        - { name: fuel, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true, example: [diesel, hybrid] }
+        - { name: gearbox, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: drivetrain, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: region, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true, description: Region slugs, e.g. chisinau }
+        - { name: sector, in: query, schema: { type: string }, description: "Sector or locality slug, e.g. botanica" }
+        - { name: noReserve, in: query, schema: { type: boolean }, description: Only auctions without a reserve }
+        - name: status
+          in: query
+          schema: { type: string, enum: [live, ending_today, upcoming, results] }
+          description: List tab; left out = every approved listing
+        - name: sort
+          in: query
+          schema: { type: string, enum: [ending_soonest, newest, price_asc, price_desc, year_desc, mileage_asc], default: ending_soonest }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses:
+        "200":
+          description: One page of listing cards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/SearchCard" }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer, description: Matches over all pages }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /listings:
     post:
       summary: Create a car listing (draft)
@@ -992,6 +1047,26 @@ components:
         buyNowPrice: { type: integer, format: int64 }
         rejectionReason: { type: string }
         createdAt: { type: string, format: date-time }
+    SearchCard:
+      type: object
+      description: What the ListingCard (docs/design.md) shows.
+      required: [id, type, title, highlights, region, sector, photoUrl, status, startsAt, endsAt, price, currency, priceEur, priceIsBid, noReserve]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/ListingType" }
+        title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
+        highlights: { type: string, example: "2.0 TDI, DSG, full service history, one owner" }
+        region: { type: string, example: chisinau }
+        sector: { type: string, example: botanica }
+        photoUrl: { type: string, nullable: true, description: Main photo (position 0) }
+        status: { type: string, enum: [live, ending_today, upcoming, results] }
+        startsAt: { type: string, format: date-time, nullable: true }
+        endsAt: { type: string, format: date-time, nullable: true }
+        price: { type: integer, format: int64, description: "Minor units of currency: the current bid, else the start price, else the buy-now price" }
+        currency: { $ref: "#/components/schemas/Currency" }
+        priceEur: { type: integer, format: int64, description: price in EUR minor units }
+        priceIsBid: { type: boolean, description: price is the current bid }
+        noReserve: { type: boolean }
     ErrorResponse:
       type: object
       required: [error]

@@ -496,6 +496,7 @@ type Listing struct {
 	ReviewedAt      pgtype.Timestamptz
 	ReviewedBy      pgtype.UUID
 	UpdatedAt       pgtype.Timestamptz
+	PriceEurMinor   int64
 }
 
 type ListingPhoto struct {

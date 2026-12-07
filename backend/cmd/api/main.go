@@ -19,6 +19,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle/vinmock"
@@ -83,6 +84,7 @@ func run(ctx context.Context) error {
 		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
 		Catalog:  catalog.NewHandler(catalogSvc, logger),
 		Vehicles: vehicle.NewHandler(vehicles, logger),
+		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
 		Media:    media.Handler(),
 	}
 	srv := &http.Server{

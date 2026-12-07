@@ -70,6 +70,20 @@ type Listing interface {
 	ReserveMet(highBid money.Money) (bool, error)
 }
 
+// ListPrice is the price a listing card shows before any bid: the start price of an auction,
+// the fixed price of a buy-it-now.
+func ListPrice(l Listing) money.Money {
+	p := l.Prices()
+	cur := p.Currency
+	if cur == "" {
+		cur = money.Default
+	}
+	if l.AcceptsBids() {
+		return money.Money{Amount: p.Start, Currency: cur}
+	}
+	return money.Money{Amount: p.BuyNow, Currency: cur}
+}
+
 // ListingFactory is the Creator. New is the factory method: it checks the prices its type
 // needs and returns the matching product.
 type ListingFactory interface {
