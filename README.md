@@ -10,7 +10,7 @@ Go 1.27+, Node 24 + pnpm 10, Docker with Compose, and on your `PATH`: `sqlc` (v1
 ## Development
 
 ```sh
-make dev       # postgres + mailpit, apply migrations, run backend (Ctrl-C to stop)
+make dev       # postgres + mailpit, apply migrations, run backend + web (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
 make test      # go test -race ./... + web unit tests (Vitest)
 make test-e2e  # Playwright smoke tests (web)
@@ -21,6 +21,7 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 
 | Service | URL |
 |---|---|
+| Web app (Vite) | http://localhost:5173 |
 | Backend health | http://localhost:8080/api/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
 | Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
@@ -57,7 +58,7 @@ Vitest reuses that file, so unit tests run through the compiler too.
   default handlers are in `src/testing/mocks/handlers.ts`, overrides go in a test with
   `server.use(...)`. A request without a handler fails the test.
 - **e2e tests** live in `apps/auto/e2e/` and mock `/api` with `page.route`, so no backend is
-  needed. First time only: `pnpm --filter auto exec playwright install chromium`.
+  needed. First time only: `pnpm --filter @bidding/auto exec playwright install chromium`.
 - **Lint rules:** features can't import each other or `app/`; shared folders (`components`,
   `config`, `hooks`, `lib`, `types`, `utils`) and `packages/*` can't import features, `app/` or
   apps; kebab-case file and folder names; no `index.ts` barrel files.
@@ -73,7 +74,7 @@ make slides       # docs/presentation-{ass,tpss}/*.pdf (Beamer)
 make docs-clean   # remove LaTeX build directories
 ```
 
-Requirements: Docker with `plantuml/plantuml:1` pulled, and a local TeX Live with
+Requirements: Docker with `plantuml/plantuml:PLANTUML_TAG` pulled, and a local TeX Live with
 `latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
 in a container instead, override `LATEXMK`, e.g.
 `make reports LATEXMK='docker run --rm -u $$(id -u):$$(id -g) -v $(CURDIR)/docs:$(CURDIR)/docs -w $$PWD texlive/texlive:TL2025-historic latexmk'`
@@ -91,7 +92,7 @@ every report and slide target).
 | Variable | Default | Values |
 |---|---|---|
 | `DATABASE_URL` | — (required) | PostgreSQL connection URL |
-| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs; trusts `X-Forwarded-For` from the Caddy proxy) |
+| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs; client IP = the rightmost `X-Forwarded-For` entry, added by Caddy — the backend must only be reachable through Caddy) |
 | `HTTP_ADDR` | `:8080` | listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SHUTDOWN_TIMEOUT` | `10s` | Go duration; time allowed to drain requests on SIGINT/SIGTERM |

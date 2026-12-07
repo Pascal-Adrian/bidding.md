@@ -6,7 +6,8 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
 // Go backend in dev (backend/internal/platform/config: HTTP_ADDR=":8080").
-const backend = 'http://localhost:8080'
+// docker-compose sets BACKEND_URL=http://backend:8080 for the web container.
+const backend = process.env.BACKEND_URL ?? 'http://localhost:8080'
 
 // https://vite.dev/config/
 export default defineConfig({

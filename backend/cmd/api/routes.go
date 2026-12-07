@@ -13,15 +13,21 @@ import (
 
 // newRouter builds the HTTP handler with global middleware and all routes.
 // db is used by /api/health; in production it is the *pgxpool.Pool.
-// behindProxy turns on RealIP, which takes the client IP from X-Forwarded-For /
-// X-Real-IP. Only enable it when a trusted reverse proxy (Caddy in production)
-// sets those headers; otherwise any client could fake its IP.
+// The client IP is stored in the request context (read it with
+// middleware.GetClientIP); r.RemoteAddr is never changed.
+//   - behindProxy (production, behind Caddy): the IP is the rightmost
+//     X-Forwarded-For entry, the one Caddy added. Entries further left and
+//     headers like True-Client-IP / X-Real-IP come from the client and are
+//     ignored. The backend must only be reachable through Caddy.
+//   - otherwise: the IP is the TCP peer (r.RemoteAddr); headers are ignored.
 func newRouter(logger *slog.Logger, db httpx.Pinger, behindProxy bool) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
 	if behindProxy {
-		r.Use(middleware.RealIP)
+		r.Use(middleware.ClientIPFromXFFTrustedProxies(1)) // one proxy hop: Caddy
+	} else {
+		r.Use(middleware.ClientIPFromRemoteAddr)
 	}
 	r.Use(httpx.RequestLogger(logger))
 	r.Use(middleware.Recoverer)

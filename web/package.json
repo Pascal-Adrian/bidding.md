@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:auto": "pnpm --filter auto run dev",
+    "dev:auto": "pnpm --filter @bidding/auto run dev",
     "build": "pnpm -r run build",
     "lint": "eslint .",
     "typecheck": "pnpm -r run typecheck",
