@@ -16,13 +16,13 @@ it. A pattern is only described once it exists in the code.
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider); BNM, payment, shipping planned |
-| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
+| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
 | Behavioral | State | `auction`: lifecycle, one type per state | planned (the review part, draft → pending_review → approved/rejected, is a plain `listings.status` column in `catalog` for now and moves into the State pattern when it is built) |
-| Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | planned |
+| Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (fees per category); bid increments planned |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
 | Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |
 
@@ -584,6 +584,81 @@ the same ID, which proves the order); `TestRequestIDFromProxy` (an ID from Caddy
 The listing-promotion half of this pattern (`catalog`: Featured, Highlighted, Urgent stacking
 fee and visibility) is **planned** and will be added to this section with its own diagram.
 
+## Decorator (promotions) — Structural
+**Problem:** sellers can pay to make a listing stand out: **Featured** (top of search and the
+home page), **Highlighted** (a coloured card) and **Urgent** (an "urgent" badge). Each one
+changes a few things about how the card looks and ranks, and adds its own fee, and a seller can
+buy any combination. A type per combination (`FeaturedUrgentListing`…) would mean 8 types for
+3 promotions and 16 for 4; flags with `if featured { … }` in the card code would spread
+promotion rules into every place that shows a card. The card code should see one interface,
+whatever was bought.
+
+**Where:** `backend/internal/catalog/promotion.go` (`ListingCard`, `NewListingCard`,
+`Featured`, `Highlighted`, `Urgent`, `Promote`).
+
+**How:**
+
+| Decorator role | Go type | Notes |
+|---|---|---|
+| Component | `ListingCard` interface | `Title`, `Badges`, `Highlighted`, `Boost` (search ranking), `PromotionFee` (EUR) |
+| ConcreteComponent | `baseCard` (from `NewListingCard(l Listing)`) | the card of a listing with no promotion: no badges, boost 0, fee €0 |
+| Decorator | a struct that **embeds** a `ListingCard` | embedding makes it a `ListingCard` (is-a) and keeps the wrapped card (has-a); methods it doesn't define are promoted from the wrapped card |
+| ConcreteDecorator | `Featured`, `Highlighted`, `Urgent` | each overrides only what it changes, and adds its fee and boost to the wrapped card's |
+| Client | `Promote(card, promos)` | wraps a card with what the seller bought: each promotion once, always in the same order |
+
+In Go a decorator doesn't need a base class: embedding the interface gives it every method of
+the card it wraps, and it redefines only the ones it changes. `Featured` changes the badges,
+the boost and the fee; `Title` and `Highlighted` pass through untouched:
+
+```go
+type Featured struct {
+    ListingCard // the wrapped card
+}
+
+func (f Featured) Badges() []Badge {
+    return append([]Badge{BadgeFeatured}, f.ListingCard.Badges()...)
+}
+func (f Featured) Boost() int { return f.ListingCard.Boost() + featuredBoost }
+func (f Featured) PromotionFee() money.Money {
+    return addFee(f.ListingCard.PromotionFee(), featuredFee)
+}
+```
+
+Stacking is wrapping: a featured, highlighted, urgent listing is
+`Featured{Highlighted{Urgent{base}}}`, and its fee is €20 + €5 + €3 = €28 because each layer
+adds its own to what the inner card returns. `Promote` builds that from the seller's choice,
+applying each promotion once (a duplicated choice is not charged twice) and in a fixed order (so
+the result doesn't depend on the order of the list), and rejects unknown names:
+
+```go
+card, err := catalog.Promote(catalog.NewListingCard(listing),
+    []catalog.Promotion{catalog.PromoUrgent, catalog.PromoFeatured})
+card.Badges()       // [featured urgent]
+card.PromotionFee() // 23.00 EUR
+```
+
+Badges are keys (`featured`, `urgent`), translated by the frontend. Fees and boosts are
+placeholders until the business sets them. Storing which promotions a listing bought, and
+charging for them, come with the payment module; the decorators don't change for that.
+
+**Diagram:** `docs/diagrams/patterns/decorator-promotions.puml`
+
+**Test:** `backend/internal/catalog/promotion_test.go`: `TestPromote` (each promotion alone,
+all three stacked, the same set in another order, duplicates charged once; the title passes
+through every layer), `TestDecoratorsWrapAnyCard` (decorators composed by hand in an order
+`Promote` doesn't use: each layer only relies on the card it wraps), `TestPromoteUnknown`.
+
+**Why this pattern:**
+- *A type per combination:* grows as 2ⁿ with the number of promotions.
+- *Boolean flags on the listing* (`featured`, `highlighted`, `urgent`) read by the card code:
+  every place that shows a card or adds up fees needs the same `if`s, and a new promotion
+  touches all of them. With decorators, a new promotion is one new type and one line in
+  `promotions`.
+- *Strategy:* chooses one behaviour among several; promotions are not alternatives, they
+  combine, which is what wrapping gives.
+- Same pattern as the HTTP middleware above, in its object form: there the decorator is a
+  function closing over `next`; here it is a struct embedding the wrapped card.
+
 ## Behavioral
 
 ## Observer — Behavioral
@@ -663,3 +738,80 @@ code email is sent asynchronously.
   doesn't need. Keeping modules behind `Publisher`/`Subscriber` lets us switch later.
 - *Observer interface with `Notify(Event)`* instead of a `Handler` func type — same pattern, but
   Go favours function types for one-method observers and they make `On[E]` straightforward.
+
+## Strategy (fees) — Behavioral
+**Problem:** the platform takes a fee when a listing sells, and the rule depends on what is
+sold. For cars it is a share of the price with a minimum and a cap (3 %, at least €50, at most
+€500); the general marketplace, later, will sell cheap items where a flat fee makes more sense.
+The code that needs a fee (the sell form's estimate, the deal summary, later invoicing) should
+not know which rule applies or how it is calculated, and changing the cars fee or adding a
+category with a new rule should not mean editing a `switch` on categories.
+
+**Where:** `backend/internal/catalog/fee.go` (`FeeStrategy`, `PercentFee`, `FlatFee`,
+`FeeSchedule`, `DefaultFeeSchedule`, `Service.SaleFee`).
+
+**How:**
+
+| Strategy role | Go type | Notes |
+|---|---|---|
+| Strategy | `FeeStrategy` interface | `Fee(price money.Money) (money.Money, error)`: price and fee in EUR |
+| ConcreteStrategy | `PercentFee{BasisPoints, Min, Max}`, `FlatFee{Amount}` | integer maths in minor units; a rate of 300 basis points = 3 %, rounded half up to the cent |
+| Context | `FeeSchedule` (picks the strategy for a category) and `Service.SaleFee` (uses it) | neither knows how a fee is calculated |
+| Client | whatever needs a fee | today the tests; the sell form's estimate and the deal summary next |
+
+The strategies are small value types; the schedule maps category slugs to them, so the
+choice is configuration, not code:
+
+```go
+func DefaultFeeSchedule() *FeeSchedule {
+    return NewFeeSchedule(
+        FlatFee{Amount: 2500}, // €25, anything without its own rule
+        map[string]FeeStrategy{
+            "cars": PercentFee{BasisPoints: 300, Min: 5000, Max: 50000}, // 3 %, €50–€500
+        },
+    )
+}
+```
+
+The schedule works with the category tree (Composite): a category without its own rule uses
+its nearest ancestor's, so every body type under Cars gets the cars fee without being listed,
+and a new body type needs no change. `For` finds the path from the root to the category and
+walks it upwards:
+
+```go
+func (s *FeeSchedule) For(root Category, categoryID int32) (FeeStrategy, error) {
+    path := pathTo(root, categoryID) // root … category
+    if path == nil {
+        return nil, fmt.Errorf("%w: category %d", ErrNotFound, categoryID)
+    }
+    for i := len(path) - 1; i >= 0; i-- {
+        if strategy, ok := s.bySlug[path[i].Slug()]; ok {
+            return strategy, nil
+        }
+    }
+    return s.fallback, nil
+}
+```
+
+Fees are charged in EUR, so a strategy takes an EUR price and returns
+`money.ErrCurrencyMismatch` for anything else: USD and MDL listings are converted first, by the
+exchange-rate service (Adapter + Proxy, planned). Amounts are placeholders until the business
+sets them.
+
+**Diagram:** `docs/diagrams/patterns/strategy-fees.puml`
+
+**Test:** `backend/internal/catalog/fee_test.go`: `TestFeeStrategies` (percentage, minimum,
+cap, rounding, flat fee, non-EUR price, negative price, overflow), `TestFeeScheduleFor` (own
+rule, inherited from Cars, fallback, unknown category), `TestNewFeeScheduleCopiesMap`,
+`TestSaleFee` (the default schedule through the service: a sedan pays 3 %, a truck the flat
+fallback).
+
+**Why this pattern:**
+- *A `switch` on the category* in the fee code: every new category or rule edits that function,
+  and the tree's inheritance (sedan → cars) would have to be repeated there.
+- *A fee column per category in the database:* fine for one kind of rule (a percentage), but
+  percentage-with-cap and flat fee are different calculations, not different numbers. If the
+  amounts have to change without a deploy, the schedule can later be loaded from a table; the
+  strategies stay the same.
+- *Decorator:* fees don't combine per listing; exactly one rule applies to a sale, which is a
+  choice between alternatives: Strategy.

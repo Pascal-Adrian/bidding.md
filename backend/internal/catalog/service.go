@@ -27,6 +27,7 @@ type Service struct {
 	bus    eventbus.Publisher
 	logger *slog.Logger
 	now    func() time.Time
+	fees   *FeeSchedule
 
 	// cleaning has one slot per photo being decoded and re-encoded (see cleanImage).
 	cleaning chan struct{}
@@ -36,7 +37,7 @@ type Service struct {
 // ListingApproved and ListingRejected.
 func NewService(repo Repository, store storage.Storage, bus eventbus.Publisher, logger *slog.Logger) *Service {
 	return &Service{
-		repo: repo, store: store, bus: bus, logger: logger, now: time.Now,
+		repo: repo, store: store, bus: bus, logger: logger, now: time.Now, fees: DefaultFeeSchedule(),
 		cleaning: make(chan struct{}, maxCleaning),
 	}
 }

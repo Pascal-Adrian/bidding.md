@@ -55,6 +55,37 @@ package catalog {
     rejected
     +Editable() bool
   }
+  interface ListingCard <<interface>> {
+    +Title() string
+    +Badges() []Badge
+    +Highlighted() bool
+    +Boost() int
+    +PromotionFee() money.Money
+  }
+  class baseCard
+  class Featured {
+    +ListingCard
+  }
+  class Highlighted {
+    +ListingCard
+  }
+  class Urgent {
+    +ListingCard
+  }
+  interface FeeStrategy <<interface>> {
+    +Fee(price money.Money) (money.Money, error)
+  }
+  class PercentFee {
+    +BasisPoints, Min, Max int64
+  }
+  class FlatFee {
+    +Amount int64
+  }
+  class FeeSchedule {
+    -bySlug map[string]FeeStrategy
+    -fallback FeeStrategy
+    +For(root Category, categoryID int32) (FeeStrategy, error)
+  }
   class Photo {
     +ID, ListingID string
     +Key, URL string
@@ -111,6 +142,7 @@ package catalog {
     -repo Repository
     -store storage.Storage
     -bus eventbus.Publisher
+    -fees *FeeSchedule
     +Categories(ctx) (*Group, error)
     +DeleteListing(ctx, id, sellerID) error
     +Submit(ctx, id, seller auth.Identity) (Listing, error)
@@ -118,6 +150,7 @@ package catalog {
     +ReviewQueue(ctx, status) ([]Listing, error)
     +Approve(ctx, id, reviewerID) (Listing, error)
     +Reject(ctx, id, reviewerID, reason) (Listing, error)
+    +SaleFee(ctx, categoryID, priceEUR) (money.Money, error)
   }
 
   class Handler {
@@ -141,6 +174,17 @@ Service ..> CategoryRecord : BuildTree
 Service ..> Group : returns root
 Handler --> Service
 Core --> Status
+baseCard ..|> ListingCard
+Featured ..|> ListingCard
+Highlighted ..|> ListingCard
+Urgent ..|> ListingCard
+Featured *-- ListingCard
+Highlighted *-- ListingCard
+Urgent *-- ListingCard
+PercentFee ..|> FeeStrategy
+FlatFee ..|> FeeStrategy
+FeeSchedule --> FeeStrategy
+Service --> FeeSchedule
 Service ..> Photo
 Service ..> ListingApproved : publishes
 Service ..> ListingRejected : publishes
