@@ -123,7 +123,7 @@ func TestServicePhoneVerification(t *testing.T) {
 // TestVerifyPhoneHandlers walks send → verify → me through the real handlers.
 func TestVerifyPhoneHandlers(t *testing.T) {
 	svc, _, _ := newTestService(&recordingPublisher{})
-	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.Register)
 	mux.Handle("POST /verify-phone/send", h.RequireAuth(http.HandlerFunc(h.SendPhoneCode)))

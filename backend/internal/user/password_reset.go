@@ -17,6 +17,9 @@ import (
 // Neither step tells a caller whether an email has an account: an unknown email gets the same
 // answer as a known one (RequestPasswordReset) or as a wrong code (ResetPassword).
 
+// resetPublishTimeout caps how long RequestPasswordReset waits for room in the bus queue.
+const resetPublishTimeout = 100 * time.Millisecond
+
 // RequestPasswordReset starts a reset for the account with req.Email, if there is one. It
 // returns nil for an unknown email too. Errors: ValidationError.
 func (s *Service) RequestPasswordReset(ctx context.Context, req PasswordResetCodeRequest) error {
@@ -31,10 +34,14 @@ func (s *Service) RequestPasswordReset(ctx context.Context, req PasswordResetCod
 		return err
 	}
 	// The code is made and emailed by the subscriber (SubscribePasswordReset), after this
-	// returns, so the answer doesn't take longer for an existing account.
+	// returns, so the answer doesn't take longer for an existing account. Publish blocks while
+	// the subscriber's queue is full, so it gets only a short wait, and a failure is logged,
+	// not returned: a slow answer or a 500 would tell the caller the account exists.
 	ev := PasswordResetRequested{UserID: u.ID, Email: u.Email, RequestedAt: s.now().UTC()}
-	if err := s.events.Publish(ctx, ev); err != nil {
-		return fmt.Errorf("user: publish password reset request for %s: %w", u.ID, err)
+	pubCtx, cancel := context.WithTimeout(ctx, resetPublishTimeout)
+	defer cancel()
+	if err := s.events.Publish(pubCtx, ev); err != nil {
+		s.logger.ErrorContext(ctx, "publish user.password_reset_requested", "user_id", u.ID, "err", err)
 	}
 	return nil
 }

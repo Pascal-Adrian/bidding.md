@@ -322,10 +322,10 @@ components:
       type: apiKey
       in: cookie
       name: session
-      description: Opaque session token (HttpOnly, Secure, SameSite=Lax). Only its SHA-256 is stored server-side.
+      description: Opaque session token (HttpOnly, SameSite=Lax; Secure in production). Only its SHA-256 is stored server-side.
   headers:
     SessionCookie:
-      description: "session=<token>; Path=/; Expires=<30 days>; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"
+      description: "session=<token>; Path=/; Expires=<30 days>; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax (Secure only in production)"
       schema:
         type: string
   responses:

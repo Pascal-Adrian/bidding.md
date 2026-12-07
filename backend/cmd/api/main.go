@@ -67,7 +67,7 @@ func run(ctx context.Context) error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           newRouter(logger, cfg, routerDeps{DB: pool, Users: user.NewHandler(users, logger)}),
+		Handler:           newRouter(logger, cfg, routerDeps{DB: pool, Users: user.NewHandler(users, logger, cfg.IsProduction())}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,

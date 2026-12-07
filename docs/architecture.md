@@ -177,7 +177,7 @@ _Stub._
     stored as a PHC string so parameters can be raised later; compared in constant time. 12–128
     characters, no composition rules (NIST SP 800-63B).
   - *Sessions:* opaque 32-byte random token (no JWT) in the `session` cookie (`HttpOnly`,
-    `Secure`, `SameSite=Lax`, `Path=/`, 30 days, fixed). Only its SHA-256 is stored in
+    `Secure` in production only, `SameSite=Lax`, `Path=/`, 30 days, fixed). Only its SHA-256 is stored in
     `sessions`, so a database leak doesn't give working sessions. Logout deletes the row; a ban
     or password change will delete all of a user's rows.
   - *Authentication / authorization:* `user.Handler.RequireAuth` resolves the cookie and puts an

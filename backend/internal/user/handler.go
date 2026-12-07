@@ -16,12 +16,17 @@ const SessionCookie = "session"
 
 // Handler serves the /api/auth endpoints. Routes are registered in cmd/api/routes.go.
 type Handler struct {
-	svc    *Service
-	logger *slog.Logger
+	svc          *Service
+	logger       *slog.Logger
+	secureCookie bool // Secure flag on the session cookie; see NewHandler
 }
 
-func NewHandler(svc *Service, logger *slog.Logger) *Handler {
-	return &Handler{svc: svc, logger: logger}
+// NewHandler returns the auth handler. secureCookie sets the Secure flag on the session
+// cookie: true in production (HTTPS through Caddy). In development it is false, because
+// browsers drop Secure cookies on plain http:// from any host except localhost, e.g. a phone
+// opening the Vite dev server at http://192.168.x.x:5173.
+func NewHandler(svc *Service, logger *slog.Logger, secureCookie bool) *Handler {
+	return &Handler{svc: svc, logger: logger, secureCookie: secureCookie}
 }
 
 // userResponse is the public view of a User (never the password hash).
@@ -55,7 +60,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	setSessionCookie(w, login)
+	h.setSessionCookie(w, login)
 	httpx.WriteJSON(w, http.StatusCreated, toResponse(login.User))
 }
 
@@ -71,7 +76,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	setSessionCookie(w, login)
+	h.setSessionCookie(w, login)
 	httpx.WriteJSON(w, http.StatusOK, toResponse(login.User))
 }
 
@@ -83,7 +88,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	clearSessionCookie(w)
+	h.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -216,7 +221,7 @@ func (h *Handler) ResetPassword(perEmail KeyLimiter) http.HandlerFunc {
 			h.writeError(w, r, err)
 			return
 		}
-		clearSessionCookie(w)
+		h.clearSessionCookie(w)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -279,9 +284,9 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 }
 
 // setSessionCookie stores the token in a cookie JavaScript can't read (HttpOnly), sent only
-// over HTTPS (Secure; browsers also allow it on http://localhost), and not sent on cross-site
-// POSTs (SameSite=Lax), which blocks CSRF from other sites.
-func setSessionCookie(w http.ResponseWriter, l Login) {
+// over HTTPS in production (Secure, see NewHandler), and not sent on cross-site POSTs
+// (SameSite=Lax), which blocks CSRF from other sites.
+func (h *Handler) setSessionCookie(w http.ResponseWriter, l Login) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookie,
 		Value:    l.Token,
@@ -289,15 +294,15 @@ func setSessionCookie(w http.ResponseWriter, l Login) {
 		Expires:  l.ExpiresAt,
 		MaxAge:   int(time.Until(l.ExpiresAt).Seconds()),
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   h.secureCookie,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
 // clearSessionCookie tells the browser to delete the cookie (MaxAge < 0).
-func clearSessionCookie(w http.ResponseWriter) {
+func (h *Handler) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookie, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: h.secureCookie, SameSite: http.SameSiteLaxMode,
 	})
 }

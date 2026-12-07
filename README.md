@@ -31,7 +31,7 @@ Auth API (documented in `api/openapi.yaml`): `POST /api/auth/register`, `POST /a
 `POST /api/auth/logout`, `GET /api/auth/me`, and verification: `POST /api/auth/verify-email/send`,
 `POST /api/auth/verify-email`, `POST /api/auth/verify-phone/send`, `POST /api/auth/verify-phone`.
 The session lives in an HttpOnly `session` cookie.
-Try it with curl (keeps the cookie in a jar; curl sends `Secure` cookies to `localhost`):
+Try it with curl (keeps the cookie in a jar):
 
 ```sh
 curl -c jar -H 'Content-Type: application/json' \
@@ -124,7 +124,7 @@ every report and slide target).
 | Variable | Default | Values |
 |---|---|---|
 | `DATABASE_URL` | — (required) | PostgreSQL connection URL |
-| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs; client IP = the rightmost `X-Forwarded-For` entry, added by Caddy — the backend must only be reachable through Caddy) |
+| `APP_ENV` | `development` | `development` (text logs; session cookie without `Secure`, so phones on the LAN can log in over plain http), `production` (JSON logs; `Secure` session cookie; client IP = the rightmost `X-Forwarded-For` entry, added by Caddy — the backend must only be reachable through Caddy) |
 | `HTTP_ADDR` | `:8080` | listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SHUTDOWN_TIMEOUT` | `10s` | Go duration; time allowed to drain requests on SIGINT/SIGTERM |

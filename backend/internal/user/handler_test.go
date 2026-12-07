@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 )
@@ -17,7 +18,7 @@ import (
 func newTestHandler(t *testing.T) http.Handler {
 	t.Helper()
 	svc, _, _ := newTestService(&recordingPublisher{})
-	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.Register)
 	mux.HandleFunc("POST /login", h.Login)
@@ -140,5 +141,25 @@ func TestAuthErrors(t *testing.T) {
 				t.Errorf("error code = %q, want %q", code, tt.wantCode)
 			}
 		})
+	}
+}
+
+// TestSessionCookieSecureFlag checks that NewHandler's secureCookie decides the Secure flag
+// on both the session cookie and the cookie that deletes it.
+func TestSessionCookieSecureFlag(t *testing.T) {
+	for _, secure := range []bool{true, false} {
+		h := &Handler{secureCookie: secure}
+
+		rec := httptest.NewRecorder()
+		h.setSessionCookie(rec, Login{Token: "t", ExpiresAt: time.Now().Add(time.Hour)})
+		if c := sessionCookie(rec); c == nil || c.Secure != secure {
+			t.Errorf("secureCookie=%v: set cookie = %+v, want Secure=%v", secure, c, secure)
+		}
+
+		rec = httptest.NewRecorder()
+		h.clearSessionCookie(rec)
+		if c := sessionCookie(rec); c == nil || c.Secure != secure {
+			t.Errorf("secureCookie=%v: clear cookie = %+v, want Secure=%v", secure, c, secure)
+		}
 	}
 }

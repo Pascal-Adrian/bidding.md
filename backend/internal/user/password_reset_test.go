@@ -86,6 +86,13 @@ func TestServiceRequestPasswordReset(t *testing.T) {
 			t.Errorf("err = %v, want ValidationError", err)
 		}
 	})
+	t.Run("publish fails: same answer as an unknown email", func(t *testing.T) {
+		pub.err = eventbus.ErrClosed
+		defer func() { pub.err = nil }()
+		if err := s.RequestPasswordReset(ctx, PasswordResetCodeRequest{Email: "ana@example.md"}); err != nil {
+			t.Errorf("err = %v, want nil (an error would reveal that the account exists)", err)
+		}
+	})
 }
 
 func TestServiceResetPassword(t *testing.T) {
@@ -223,7 +230,7 @@ func TestPasswordResetHandlers(t *testing.T) {
 	if err := s.SubscribePasswordReset(bus); err != nil {
 		t.Fatalf("SubscribePasswordReset: %v", err)
 	}
-	h := NewHandler(s, discard)
+	h := NewHandler(s, discard, true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.Register)
 	mux.HandleFunc("POST /login", h.Login)

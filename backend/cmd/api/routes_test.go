@@ -40,7 +40,7 @@ type noDBRepo struct{ user.Repository }
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
-	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard)}
+	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard, true)}
 }
 
 // TestRoutes checks that routes are wired to the router; handler behaviour

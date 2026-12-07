@@ -209,7 +209,7 @@ func TestSubscribeVerificationOnRegister(t *testing.T) {
 // through the real handlers.
 func TestVerifyEmailHandlers(t *testing.T) {
 	svc, _, _ := newTestService(&recordingPublisher{})
-	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", h.Register)
 	mux.Handle("POST /verify-email/send", h.RequireAuth(http.HandlerFunc(h.SendEmailCode)))
