@@ -1,0 +1,98 @@
+# bidding.md
+
+Online auction platform for the Moldovan market (cars first: `auto.bidding.md`).
+See `CLAUDE.md` for architecture and conventions.
+
+## Requirements
+
+Go 1.27+, Node 24 + pnpm 10, Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
+
+## Development
+
+```sh
+make dev       # postgres + mailpit, apply migrations, run backend + web (Ctrl-C to stop)
+make down      # stop containers (DB data is kept in the pgdata volume)
+make test      # go test -race ./... + web unit tests (Vitest)
+make test-e2e  # Playwright smoke tests (web)
+make lint      # go vet + ESLint
+make gen       # regenerate sqlc code (backend/db/queries -> internal/platform/db/dbgen)
+make migrate   # apply goose migrations to $(DATABASE_URL)
+```
+
+| Service | URL |
+|---|---|
+| Web app (Vite) | http://localhost:5173 |
+| Backend health | http://localhost:8080/api/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
+| Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
+| PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
+
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request: `go vet` +
+`go test -race` (with a Postgres 16 service, `DATABASE_URL` set) and `pnpm run lint` + `pnpm run test`.
+
+New migration: `goose -dir backend/db/migrations create <name> sql`.
+
+To run the backend outside Docker (DB from `make dev` still running):
+
+```sh
+cd backend
+DATABASE_URL='postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable' go run ./cmd/api
+```
+
+## Frontend (`web/`, pnpm workspaces)
+
+```sh
+cd web
+pnpm install --frozen-lockfile
+pnpm run dev:auto   # auto.bidding.md SPA on http://localhost:5173 (/api and /ws proxied to :8080)
+pnpm run build      # build every app
+pnpm run lint       # ESLint over apps/ and packages/ (one config: web/eslint.config.js)
+pnpm run test       # Vitest + Testing Library + MSW
+pnpm run test:e2e   # Playwright (phone + desktop), starts the dev server itself
+```
+
+The `auto` app uses the React Compiler (Babel preset in `web/apps/auto/vite.config.ts`).
+Vitest reuses that file, so unit tests run through the compiler too.
+
+- **Unit tests** sit next to the code (`*.test.tsx`). Use `renderWithProviders` from
+  `src/testing/test-utils.tsx` for anything that needs the store. API calls are mocked with MSW:
+  default handlers are in `src/testing/mocks/handlers.ts`, overrides go in a test with
+  `server.use(...)`. A request without a handler fails the test.
+- **e2e tests** live in `apps/auto/e2e/` and mock `/api` with `page.route`, so no backend is
+  needed. First time only: `pnpm --filter @bidding/auto exec playwright install chromium`.
+- **Lint rules:** features can't import each other or `app/`; shared folders (`components`,
+  `config`, `hooks`, `lib`, `types`, `utils`) and `packages/*` can't import features, `app/` or
+  apps; kebab-case file and folder names; no `index.ts` barrel files.
+
+## Documentation and reports (`docs/`)
+
+```sh
+make diagrams     # docs/diagrams/**/*.puml → docs/figures/<dir>/*.png + *.svg (PlantUML Docker image)
+make report-ass   # docs/report-ass/report-ass.pdf   (ASS — software architecture)
+make report-tpss  # docs/report-tpss/report-tpss.pdf (TPSS — design patterns)
+make reports      # both reports
+make slides       # docs/presentation-{ass,tpss}/*.pdf (Beamer)
+make docs-clean   # remove LaTeX build directories
+```
+
+Requirements: Docker with `plantuml/plantuml:PLANTUML_TAG` pulled, and a local TeX Live with
+`latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
+in a container instead, override `LATEXMK`, e.g.
+`make reports LATEXMK='docker run --rm -u $$(id -u):$$(id -g) -v $(CURDIR)/docs:$(CURDIR)/docs -w $$PWD texlive/texlive:TL2025-historic latexmk'`
+(`$$` makes make pass `$` through to the shell; `docs/` is mounted at the same path inside the
+container and `-w $$PWD` is the directory each target `cd`s into, so one override works for
+every report and slide target).
+
+- `docs/architecture.md` + `docs/adr/` → ASS report; `docs/patterns.md` → TPSS report.
+- Chapters 01–02 are shared (`docs/shared/chapters/`); the preamble and title page are in `docs/shared/`.
+- LaTeX build output goes to `docs/*/build/` (git-ignored). Only `report-ass.pdf` and
+  `report-tpss.pdf` are committed.
+
+## Backend configuration (environment variables)
+
+| Variable | Default | Values |
+|---|---|---|
+| `DATABASE_URL` | — (required) | PostgreSQL connection URL |
+| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs; client IP = the rightmost `X-Forwarded-For` entry, added by Caddy — the backend must only be reachable through Caddy) |
+| `HTTP_ADDR` | `:8080` | listen address |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `SHUTDOWN_TIMEOUT` | `10s` | Go duration; time allowed to drain requests on SIGINT/SIGTERM |

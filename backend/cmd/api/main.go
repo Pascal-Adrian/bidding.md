@@ -1,0 +1,94 @@
+// Command api runs the bidding.md HTTP backend.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx); err != nil {
+		slog.Error("server stopped with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+// run wires the application and blocks until ctx is cancelled (SIGINT/SIGTERM)
+// or the server fails. It returns after a graceful shutdown.
+func run(ctx context.Context) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	logger := newLogger(cfg)
+	slog.SetDefault(logger)
+
+	pool, err := db.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close() // runs after the HTTP server has drained, so in-flight queries finish first
+	logger.Info("connected to database")
+
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           newRouter(logger, pool, cfg.Env == config.EnvProduction),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+	}
+
+	// ListenAndServe blocks, so run it in a goroutine and report its result on a channel.
+	serverErr := make(chan error, 1)
+	go func() {
+		logger.Info("http server listening", "addr", cfg.HTTPAddr, "env", cfg.Env)
+		serverErr <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErr:
+		// Failed to start (e.g. port in use) or crashed before any signal.
+		return fmt.Errorf("http server: %w", err)
+	case <-ctx.Done():
+		logger.Info("shutdown signal received, draining connections", "timeout", cfg.ShutdownTimeout)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("http server shutdown: %w", err)
+	}
+	// After Shutdown, ListenAndServe returns http.ErrServerClosed; anything else is a real error.
+	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("http server: %w", err)
+	}
+
+	logger.Info("server stopped cleanly")
+	return nil
+}
+
+// newLogger returns a JSON logger in production and a human-readable text logger in development.
+func newLogger(cfg config.Config) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
+	if cfg.IsProduction() {
+		return slog.New(slog.NewJSONHandler(os.Stdout, opts))
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, opts))
+}

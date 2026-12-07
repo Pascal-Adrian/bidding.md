@@ -1,0 +1,42 @@
+# Documentation only — no code is generated from this file.
+# Go handlers and frontend RTK Query endpoints are hand-written; keep this in sync with them.
+openapi: 3.1.0
+info:
+  title: bidding.md API
+  version: 0.1.0
+servers:
+  - url: /api
+    description: Every path below is served under /api (same origin as the web app)
+paths:
+  /health:
+    get:
+      summary: Health check (process + database)
+      description: Pings PostgreSQL with a 2 s timeout. 200 when the database answers, 503 otherwise.
+      operationId: getHealth
+      responses:
+        "200":
+          description: Process and database are up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example: { status: ok, db: ok }
+        "503":
+          description: Database unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example: { status: unavailable, db: down }
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, db]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        db:
+          type: string
+          enum: [ok, down]

@@ -1,0 +1,11 @@
+import { createBrowserRouter } from 'react-router'
+import { MainErrorFallback } from '@/components/errors/main-error-fallback'
+
+// Route modules are loaded lazily, so each page is its own chunk.
+export const router = createBrowserRouter([
+  {
+    path: '/',
+    lazy: async () => ({ Component: (await import('@/app/routes/home')).HomeRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+])
