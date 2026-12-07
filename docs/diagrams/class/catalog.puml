@@ -1,5 +1,5 @@
 @startuml catalog
-' Class diagram of backend/internal/catalog (category tree).
+' Class diagram of backend/internal/catalog (category tree, listings).
 ' Go → UML: struct → class, interface → «interface», embedding → composition.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -33,12 +33,51 @@ package catalog {
     +Add(c Category)
   }
 
+  enum ListingType <<string>> {
+    TypeEnglishAuction = "english_auction"
+    TypeReserveAuction = "reserve_auction"
+    TypeBuyItNow = "buy_it_now"
+  }
+  class Core {
+    +ID string
+    +SellerID string
+    +CategoryID int32
+    +Title string
+    +Description string
+    +CreatedAt time.Time
+  }
+  class Prices {
+    +Currency money.Currency
+    +Start int64
+    +Reserve int64
+    +BuyNow int64
+  }
+  interface Listing <<interface>> {
+    +Type() ListingType
+    +Core() Core
+    +Prices() Prices
+    +AcceptsBids() bool
+    +ReserveMet(highBid money.Money) (bool, error)
+  }
+  class EnglishAuction
+  class ReserveAuction
+  class BuyItNow
+  interface ListingFactory <<interface>> {
+    +Type() ListingType
+    +New(core Core, p Prices) (Listing, error)
+  }
+  class EnglishAuctionFactory
+  class ReserveAuctionFactory
+  class BuyItNowFactory
+  class ValidationError <<map[string]string>>
+
   interface Repository <<interface>> {
     +ListCategories(ctx) ([]CategoryRecord, error)
+    +CreateListing(ctx, l Listing) (Listing, error)
+    +ListingByID(ctx, id string) (Listing, error)
   }
   class PostgresRepository {
     -q *dbgen.Queries
-    +ListCategories(ctx) ([]CategoryRecord, error)
   }
 
   class Service {
@@ -63,4 +102,37 @@ Service --> Repository
 Service ..> CategoryRecord : BuildTree
 Service ..> Group : returns root
 Handler --> Service
+
+EnglishAuction ..|> Listing
+ReserveAuction ..|> Listing
+BuyItNow ..|> Listing
+EnglishAuction --> Core
+ReserveAuction --> Core
+BuyItNow --> Core
+EnglishAuctionFactory ..|> ListingFactory
+ReserveAuctionFactory ..|> ListingFactory
+BuyItNowFactory ..|> ListingFactory
+ListingFactory ..> Listing : creates
+ListingFactory ..> ValidationError : returns
+Listing ..> Prices
+Listing ..> ListingType
+PostgresRepository ..> ListingFactory : rebuilds rows via NewListing
+
+package money {
+  class Money {
+    +Amount int64
+    +Currency Currency
+    +Cmp(o Money) (int, error)
+    +String() string
+  }
+  enum Currency <<string>> {
+    EUR
+    USD
+    MDL
+  }
+}
+EnglishAuction --> Money
+ReserveAuction --> Money
+BuyItNow --> Money
+Money --> Currency
 @enduml

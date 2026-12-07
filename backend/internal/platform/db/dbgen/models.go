@@ -11,6 +11,92 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type CurrencyCode string
+
+const (
+	CurrencyCodeEUR CurrencyCode = "EUR"
+	CurrencyCodeUSD CurrencyCode = "USD"
+	CurrencyCodeMDL CurrencyCode = "MDL"
+)
+
+func (e *CurrencyCode) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CurrencyCode(s)
+	case string:
+		*e = CurrencyCode(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CurrencyCode: %T", src)
+	}
+	return nil
+}
+
+type NullCurrencyCode struct {
+	CurrencyCode CurrencyCode
+	Valid        bool // Valid is true if CurrencyCode is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCurrencyCode) Scan(value interface{}) error {
+	if value == nil {
+		ns.CurrencyCode, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CurrencyCode.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCurrencyCode) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CurrencyCode), nil
+}
+
+type ListingType string
+
+const (
+	ListingTypeEnglishAuction ListingType = "english_auction"
+	ListingTypeReserveAuction ListingType = "reserve_auction"
+	ListingTypeBuyItNow       ListingType = "buy_it_now"
+)
+
+func (e *ListingType) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ListingType(s)
+	case string:
+		*e = ListingType(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ListingType: %T", src)
+	}
+	return nil
+}
+
+type NullListingType struct {
+	ListingType ListingType
+	Valid       bool // Valid is true if ListingType is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullListingType) Scan(value interface{}) error {
+	if value == nil {
+		ns.ListingType, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ListingType.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullListingType) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ListingType), nil
+}
+
 type UserRole string
 
 const (
@@ -102,6 +188,20 @@ type Category struct {
 	Slug     string
 	Name     string
 	Position int32
+}
+
+type Listing struct {
+	ID              pgtype.UUID
+	SellerID        pgtype.UUID
+	CategoryID      int32
+	Type            ListingType
+	Title           string
+	Description     string
+	Currency        CurrencyCode
+	StartPriceMinor pgtype.Int8
+	ReserveMinor    pgtype.Int8
+	BuyNowMinor     pgtype.Int8
+	CreatedAt       pgtype.Timestamptz
 }
 
 type Session struct {

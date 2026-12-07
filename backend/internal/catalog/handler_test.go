@@ -12,8 +12,10 @@ import (
 	"testing"
 )
 
-// fakeRepo returns fixed records or a fixed error.
+// fakeRepo returns fixed records or a fixed error. The embedded (nil) Repository makes it
+// satisfy the interface; calling a listing method would panic, and handler tests don't.
 type fakeRepo struct {
+	Repository
 	records []CategoryRecord
 	err     error
 }

@@ -11,7 +11,7 @@ it. A pattern is only described once it exists in the code.
 
 | Category | Pattern | Where | Status |
 |---|---|---|---|
-| Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | planned |
+| Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
 | Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | planned |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | planned |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
@@ -59,7 +59,118 @@ Go has no classes or inheritance, so diagrams follow one fixed mapping:
 
 ## Creational
 
-_No patterns implemented yet._
+## Factory Method — Creational
+**Problem:** a car can be sold three ways, and each way needs different prices and behaves
+differently later. An **English auction** (no reserve) needs a start price, and the seller must
+sell to the highest bidder. A **reserve auction** also needs a hidden reserve above the start
+price, and sells only if the high bid reaches it (otherwise: negotiation). A **Buy-It-Now**
+listing has one fixed price and takes no bids. Whoever creates a listing (the sell form today,
+relisting and seller templates later, and the repository every time it loads a row) should ask
+for "a listing of type X with these prices" and get back an object that already knows its rules,
+without a `switch type` in each of those places.
+
+**Where:** `backend/internal/catalog/listing.go` (`Listing`, `ListingFactory`, the three
+factories and products, `NewListing`); `backend/internal/catalog/repository.go`
+(`CreateListing`, `ListingByID`, `toListing`); `backend/internal/platform/money/money.go`
+(`Money`, `Currency`); `backend/db/migrations/00007_listings.sql`;
+`backend/db/queries/listings.sql`.
+
+**How:**
+
+| Factory Method role | Go type | Notes |
+|---|---|---|
+| Product | `Listing` interface | `Type`, `Core`, `Prices`, `AcceptsBids`, `ReserveMet` |
+| ConcreteProduct | `*EnglishAuction`, `*ReserveAuction`, `*BuyItNow` | unexported fields, built only by their factory, so an invalid one can't exist |
+| Creator | `ListingFactory` interface | declares the factory method `New(core Core, p Prices) (Listing, error)` |
+| ConcreteCreator | `EnglishAuctionFactory`, `ReserveAuctionFactory`, `BuyItNowFactory` | each checks the prices its type needs and returns its product |
+| Client | `NewListing`, `PostgresRepository` | pick the creator for a `ListingType`; never name a concrete product |
+
+Go has no subclasses to override a method, so each ConcreteCreator is its own (empty) struct
+that implements the `ListingFactory` interface. The client keeps one creator per type in a map
+and calls the factory method through the interface:
+
+```go
+var factories = map[ListingType]ListingFactory{
+    TypeEnglishAuction: EnglishAuctionFactory{},
+    TypeReserveAuction: ReserveAuctionFactory{},
+    TypeBuyItNow:       BuyItNowFactory{},
+}
+
+func NewListing(t ListingType, core Core, p Prices) (Listing, error) {
+    f, ok := factories[t]
+    if !ok {
+        return nil, ValidationError{"type": fmt.Sprintf("must be one of %v", ListingTypes())}
+    }
+    return f.New(core, p)
+}
+```
+
+A ConcreteCreator owns the rules of its type. The checks every type shares (title, seller,
+category, currency) are plain helper functions the factories call (composition, not a base
+class):
+
+```go
+func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
+    errs := ValidationError{}
+    core = checkCore(core, errs)
+    cur := checkCurrency(p.Currency, errs)
+    requirePositive("startPrice", p.Start, errs)
+    requirePositive("reservePrice", p.Reserve, errs)
+    if p.Start > 0 && p.Reserve > 0 && p.Reserve <= p.Start {
+        errs["reservePrice"] = "must be higher than the start price"
+    }
+    requireUnset("buyNowPrice", p.BuyNow, TypeReserveAuction, errs)
+    if err := errs.orNil(); err != nil {
+        return nil, err
+    }
+    return &ReserveAuction{core: core,
+        start:   money.Money{Amount: p.Start, Currency: cur},
+        reserve: money.Money{Amount: p.Reserve, Currency: cur}}, nil
+}
+```
+
+The products then differ in behaviour, not just data. `ReserveMet` is always true for an English
+auction, compares the high bid with the reserve for a reserve auction, and fails with
+`ErrNotAuction` for Buy-It-Now. The auction module (State pattern, later) will ask it when an
+auction ends: `Ended → AwaitingCompletion` or `Ended → Negotiation`.
+
+**Storage.** One `listings` table holds the generic core, the `type` (enum `listing_type`) and
+three nullable price columns in **minor units** (`start_price_minor`, `reserve_minor`,
+`buy_now_minor`) with a `currency` (enum `currency_code`: `EUR` default, `USD`, `MDL`). The
+`listings_prices_match_type` CHECK repeats the factories' price rules, so a row can't hold a
+combination Go would reject. Going the other way, `toListing` rebuilds every loaded row
+**through `NewListing`**: loading is the same code path as creating, and the repository gets
+back the right concrete product without a `switch`. Amounts are `money.Money` values
+(`internal/platform/money`: `int64` minor units + `Currency`, `Cmp` refuses to compare different
+currencies), never floats.
+
+**Diagram:** `docs/diagrams/patterns/factory-method.puml` (class diagram of the module:
+`docs/diagrams/class/catalog.puml`)
+
+**Test:** `backend/internal/catalog/listing_test.go`: `TestNewListingPicksTheFactory` (each
+type gives its own concrete product, `AcceptsBids` and prices; empty currency becomes EUR);
+`TestNewListingValidation` (each factory's price rules, unknown type, core fields);
+`TestReserveMet` (English always met, reserve below/at/above, currency mismatch, Buy-It-Now →
+`ErrNotAuction`); `TestFactoriesRegistered` (the map and each factory's `Type()` agree).
+`backend/internal/catalog/repository_test.go`: `TestPostgresRepositoryListings` (each type
+stored and loaded back as the same concrete product with the same prices);
+`TestListingsPriceConstraint` (the CHECK rejects bad combinations when Go is bypassed).
+`backend/internal/platform/money/money_test.go`: currency parsing, `Cmp`, `String`.
+
+**Why this pattern:**
+- *One `Listing` struct with a `Type` field and `switch l.Type` wherever behaviour differs*:
+  the simplest start, but the rules for each type end up spread over validation, `ReserveMet`,
+  bidding and the UI mapping; a fourth type (e.g. "auction with Buy-It-Now") would mean finding
+  every switch.
+- *A single constructor `NewListing` with the switch inside* (Simple Factory): one switch
+  instead of many, but every type's rules sit in one function that grows with each type. With
+  Factory Method each type's rules are in its own creator, and adding a type adds code instead of
+  editing existing code.
+- *Abstract Factory*: makes *families* of related objects (it is used for payment providers).
+  A listing type produces one object, so a family interface would be empty ceremony.
+- *Builder*: for assembling one complex object step by step (planned as `CarListingBuilder`
+  for the many car fields). It complements this pattern: the builder collects the fields,
+  the factory for the chosen type makes the final listing.
 
 ## Structural
 

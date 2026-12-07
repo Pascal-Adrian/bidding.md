@@ -1,0 +1,89 @@
+@startuml factory-method
+' Factory Method pattern in bidding.md: backend/internal/catalog/listing.go.
+' Roles: Product = Listing, ConcreteProduct = EnglishAuction / ReserveAuction / BuyItNow,
+' Creator = ListingFactory (factory method New), ConcreteCreator = one factory per type,
+' Client = NewListing (picks the creator by ListingType) and PostgresRepository (rebuilds rows).
+' Go → UML: interface → «interface», struct → class, empty struct factory → class.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title Factory Method — catalog listing types
+
+interface "ListingFactory" as Creator <<interface>> <<Creator>> {
+  +Type() ListingType
+  +New(core Core, p Prices) (Listing, error)
+}
+class "EnglishAuctionFactory" as EF <<ConcreteCreator>> {
+  +New(core, p) (Listing, error)
+}
+class "ReserveAuctionFactory" as RF <<ConcreteCreator>> {
+  +New(core, p) (Listing, error)
+}
+class "BuyItNowFactory" as BF <<ConcreteCreator>> {
+  +New(core, p) (Listing, error)
+}
+
+interface "Listing" as Product <<interface>> <<Product>> {
+  +Type() ListingType
+  +Core() Core
+  +Prices() Prices
+  +AcceptsBids() bool
+  +ReserveMet(highBid money.Money) (bool, error)
+}
+class "EnglishAuction" as EA <<ConcreteProduct>> {
+  -core Core
+  -start money.Money
+}
+class "ReserveAuction" as RA <<ConcreteProduct>> {
+  -core Core
+  -start money.Money
+  -reserve money.Money
+}
+class "BuyItNow" as BIN <<ConcreteProduct>> {
+  -core Core
+  -price money.Money
+}
+
+class "NewListing" as Client <<Client func>> {
+  -factories map[ListingType]ListingFactory
+  +NewListing(t ListingType, core Core, p Prices) (Listing, error)
+}
+class "PostgresRepository" as Repo <<Client>> {
+  +CreateListing(ctx, l Listing) (Listing, error)
+  +ListingByID(ctx, id string) (Listing, error)
+}
+
+EF ..|> Creator
+RF ..|> Creator
+BF ..|> Creator
+EA ..|> Product
+RA ..|> Product
+BIN ..|> Product
+
+EF ..> EA : creates
+RF ..> RA : creates
+BF ..> BIN : creates
+Creator ..> Product : returns
+
+Client o-- "3" Creator : picks by type
+Repo ..> Client : rebuilds rows through
+Repo ..> Product : stores
+
+note bottom of RF
+  start > 0, reserve > start,
+  no buy-now price
+end note
+note bottom of BF
+  buy-now > 0,
+  no start, no reserve
+end note
+note bottom of EF
+  start > 0,
+  no reserve, no buy-now
+end note
+note right of Client
+  Knows only ListingType → ListingFactory.
+  Never names a concrete product.
+end note
+@enduml

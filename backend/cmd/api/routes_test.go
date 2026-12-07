@@ -39,7 +39,8 @@ func (okPinger) Ping(context.Context) error { return nil }
 type noDBRepo struct{ user.Repository }
 
 // emptyCatalogRepo has no categories, so GET /api/categories answers 200 without a database.
-type emptyCatalogRepo struct{}
+// Other methods come from the embedded nil interface and would panic; no route calls them.
+type emptyCatalogRepo struct{ catalog.Repository }
 
 func (emptyCatalogRepo) ListCategories(context.Context) ([]catalog.CategoryRecord, error) {
 	return nil, nil
