@@ -8,6 +8,9 @@ type AuthLayoutProps = {
   prompt: string
   linkLabel: string
   linkTo: string
+  // Desktop dark panel: a headline and three checked points.
+  panelTitle: string
+  panelPoints: [string, string, string]
   children: ReactNode
 }
 
@@ -16,7 +19,7 @@ type AuthLayoutProps = {
 //   phone   — back arrow + centred wordmark, form in one column with 16 px padding;
 //   tablet  — wordmark left + prompt and link button right, form centred (max 440);
 //   desktop — same top bar, form column (max 420) left, 560 px dark panel right.
-export function AuthLayout({ prompt, linkLabel, linkTo, children }: AuthLayoutProps) {
+export function AuthLayout({ prompt, linkLabel, linkTo, panelTitle, panelPoints, children }: AuthLayoutProps) {
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="flex h-14 flex-none items-center justify-between border-b border-line px-2 md:h-17 md:px-6 lg:h-18 lg:px-8">
@@ -49,14 +52,14 @@ export function AuthLayout({ prompt, linkLabel, linkTo, children }: AuthLayoutPr
         </main>
 
         <aside className="hidden w-140 flex-none flex-col gap-7 bg-ink px-14 py-16 text-white lg:flex">
-          <p className="text-[38px] leading-[1.08] font-extrabold tracking-[-0.03em]">{t('auth.panel.title')}</p>
+          <p className="text-[38px] leading-[1.08] font-extrabold tracking-[-0.03em]">{panelTitle}</p>
           <ul className="flex flex-col gap-4 text-base text-line-strong">
-            {(['auth.panel.point1', 'auth.panel.point2', 'auth.panel.point3'] as const).map((key) => (
-              <li key={key} className="flex items-start gap-3">
+            {panelPoints.map((point) => (
+              <li key={point} className="flex items-start gap-3">
                 <span className="mt-px flex size-6 flex-none items-center justify-center rounded-full bg-accent text-white">
                   <Check className="size-3.5" strokeWidth={3} aria-hidden />
                 </span>
-                {t(key)}
+                {point}
               </li>
             ))}
           </ul>

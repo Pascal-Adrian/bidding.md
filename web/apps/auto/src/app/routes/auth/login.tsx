@@ -11,7 +11,13 @@ export function LoginRoute() {
   const redirectTo = safeRedirect(searchParams.get('redirectTo'))
 
   return (
-    <AuthLayout prompt={t('login.noAccount')} linkLabel={t('login.signUp')} linkTo="/register">
+    <AuthLayout
+      prompt={t('login.noAccount')}
+      linkLabel={t('login.signUp')}
+      linkTo="/register"
+      panelTitle={t('login.panel.title')}
+      panelPoints={[t('login.panel.point1'), t('login.panel.point2'), t('login.panel.point3')]}
+    >
       <LoginForm onSuccess={() => navigate(redirectTo, { replace: true })} />
     </AuthLayout>
   )
