@@ -1,5 +1,5 @@
 @startuml user
-' Class diagram of backend/internal/user (domain, repository, service, events).
+' Class diagram of backend/internal/user (domain, repository, service, verification, events).
 ' Go → UML: struct → class, interface → «interface», named string type → «enumeration».
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -22,6 +22,20 @@ package user {
     +CreatedAt time.Time
   }
 
+  enum Channel <<string>> {
+    ChannelEmail = "email"
+    ChannelPhone = "phone"
+  }
+
+  class VerificationCode {
+    +UserID string
+    +Channel Channel
+    +Target string
+    +CodeHash []byte
+    +Attempts int
+    +ExpiresAt time.Time
+  }
+
   class Session {
     +TokenHash []byte
     +UserID string
@@ -36,6 +50,9 @@ package user {
     +DeleteSession(ctx, tokenHash []byte) error
     +DeleteUserSessions(ctx, userID string) error
     +DeleteExpiredSessions(ctx, now time.Time) (int64, error)
+    +SaveVerificationCode(ctx, c VerificationCode) error
+    +UseVerificationAttempt(ctx, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error)
+    +ConfirmEmail(ctx, userID string, now time.Time) error
   }
 
   class PostgresRepository {
@@ -46,16 +63,21 @@ package user {
   class Service {
     -repo Repository
     -events eventbus.Publisher
+    -mailer mail.Sender
     -logger *slog.Logger
     -now func() time.Time
     -sessionTTL time.Duration
     -hashParams argonParams
-    +NewService(repo, events, logger) *Service
+    +NewService(repo, events, mailer, logger) *Service
     +Register(ctx, req RegisterRequest) (Login, error)
     +Login(ctx, req LoginRequest) (Login, error)
     +Logout(ctx, token string) error
     +Authenticate(ctx, token string) (User, error)
+    +SubscribeVerification(sub eventbus.Subscriber) error
+    +SendEmailCode(ctx, u User) error
+    +VerifyEmail(ctx, u User, req VerifyCodeRequest) (User, error)
     -startSession(ctx, u User) (Login, error)
+    -sendEmailCode(ctx, userID, email string) error
   }
 
   class Handler {
@@ -66,6 +88,8 @@ package user {
     +Login(w, r)
     +Logout(w, r)
     +Me(w, r)
+    +SendEmailCode(w, r)
+    +VerifyEmail(w, r)
     +RequireAuth(next http.Handler) http.Handler
     -writeError(w, r, err error)
   }
@@ -88,6 +112,11 @@ package user {
     +Validate() error
   }
 
+  class VerifyCodeRequest {
+    +Code string
+    +Validate() error
+  }
+
   class ValidationError <<map[string]string>> {
     +Error() string
   }
@@ -107,7 +136,7 @@ package user {
     -keyLen uint32
   }
 
-  note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nErrors: ErrNotFound, ErrEmailTaken,\nErrInvalidCredentials, ErrUnauthenticated" as Funcs
+  note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nverification.go: newCode, hashCode (crypto/rand, SHA-256)\nErrors: ErrNotFound, ErrEmailTaken, ErrInvalidCredentials,\nErrUnauthenticated, ErrInvalidCode, ErrAlreadyVerified" as Funcs
 }
 
 package auth {
@@ -121,8 +150,26 @@ package eventbus {
   interface Publisher <<interface>> {
     +Publish(ctx, e Event) error
   }
+  interface Subscriber <<interface>> {
+    +Subscribe(eventName, subscriber string, h Handler) error
+  }
   interface Event <<interface>> {
     +EventName() string
+  }
+}
+
+package mail {
+  interface Sender <<interface>> {
+    +Send(ctx, m Message) error
+  }
+  class SMTPSender {
+    -addr string
+    -from string
+  }
+  class Message {
+    +To string
+    +Subject string
+    +Body string
   }
 }
 
@@ -136,17 +183,26 @@ PostgresRepository ..|> Repository
 PostgresRepository *--> Queries
 Repository ..> User
 Repository ..> Session
+Repository ..> VerificationCode
+VerificationCode --> Channel
+VerificationCode ..> User : UserID
 Service o--> Repository
 Service o--> Publisher
 Service *--> argonParams
 Service ..> Login : returns
 Service ..> RegisterRequest
 Service ..> LoginRequest
-Service ..> UserRegistered : publishes
+Service ..> UserRegistered : publishes and observes
+Service o--> Sender
+Service ..> Subscriber : SubscribeVerification
+Service ..> VerifyCodeRequest
+SMTPSender ..|> Sender
+Sender ..> Message
 Login *--> User
 Handler o--> Service
 Handler ..> Identity : puts in context
 UserRegistered ..|> Event
 RegisterRequest ..> ValidationError : Validate()
 LoginRequest ..> ValidationError : Validate()
+VerifyCodeRequest ..> ValidationError : Validate()
 @enduml

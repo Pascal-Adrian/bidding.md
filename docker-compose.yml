@@ -29,11 +29,14 @@ services:
       HTTP_ADDR: ":8080"
       LOG_LEVEL: debug
       DATABASE_URL: postgres://bidding:bidding@postgres:5432/bidding?sslmode=disable
+      SMTP_ADDR: mailpit:1025
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
+      mailpit:
+        condition: service_started
 
   # Vite dev server for apps/auto with hot reload; the source is bind-mounted.
   # node_modules live in named volumes so the container never uses (or writes

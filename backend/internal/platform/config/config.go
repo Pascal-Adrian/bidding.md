@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -32,6 +34,8 @@ type Config struct {
 	// (Caddy's Docker network in production). Only X-Forwarded-For entries added by these
 	// proxies are believed. Default: loopback ("127.0.0.1/8,::1/128").
 	TrustedProxies []string
+	SMTPAddr       string // SMTP_ADDR: host:port of the mail server. Default: Mailpit on localhost:1025
+	MailFrom       string // MAIL_FROM: From header of outgoing email, e.g. "bidding.md <no-reply@bidding.md>"
 }
 
 // defaultTrustedProxies is used when TRUSTED_PROXIES is not set: only a proxy on this machine.
@@ -51,6 +55,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		DatabaseURL:     getenv("DATABASE_URL"),
 		LogLevel:        slog.LevelInfo,
 		ShutdownTimeout: 10 * time.Second,
+		SMTPAddr:        valueOr(getenv("SMTP_ADDR"), "localhost:1025"),
+		MailFrom:        valueOr(getenv("MAIL_FROM"), "bidding.md <no-reply@bidding.md>"),
 	}
 
 	if s := getenv("LOG_LEVEL"); s != "" {
@@ -104,6 +110,12 @@ func (c Config) Validate() error {
 		if _, err := netip.ParsePrefix(p); err != nil {
 			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
 		}
+	}
+	if _, port, err := net.SplitHostPort(c.SMTPAddr); err != nil || port == "" {
+		errs = append(errs, fmt.Errorf("SMTP_ADDR must be host:port, got %q", c.SMTPAddr))
+	}
+	if _, err := mail.ParseAddress(c.MailFrom); err != nil {
+		errs = append(errs, fmt.Errorf("MAIL_FROM: %w", err))
 	}
 	return errors.Join(errs...)
 }

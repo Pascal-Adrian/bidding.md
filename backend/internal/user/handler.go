@@ -88,12 +88,55 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 // Me handles GET /api/auth/me (behind RequireAuth): the logged-in user.
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
-	u, ok := r.Context().Value(userCtxKey{}).(User)
-	if !ok { // only if the route was registered without RequireAuth
-		httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
+	u, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toResponse(u))
+}
+
+// SendEmailCode handles POST /api/auth/verify-email/send (behind RequireAuth): emails a new
+// code; 204.
+func (h *Handler) SendEmailCode(w http.ResponseWriter, r *http.Request) {
+	u, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.SendEmailCode(r.Context(), u); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// VerifyEmail handles POST /api/auth/verify-email (behind RequireAuth): 200 + the user, now
+// with emailVerified = true.
+func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	u, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	var req VerifyCodeRequest
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	u, err := h.svc.VerifyEmail(r.Context(), u, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, toResponse(u))
+}
+
+// currentUser returns the User that RequireAuth stored. If there is none (the route was
+// registered without RequireAuth) it answers 401 and returns ok = false.
+func currentUser(w http.ResponseWriter, r *http.Request) (User, bool) {
+	u, ok := r.Context().Value(userCtxKey{}).(User)
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
+	}
+	return u, ok
 }
 
 // userCtxKey stores the full User for this module's own handlers (Me); other modules only
@@ -129,6 +172,10 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "email_taken", Message: "an account with this email already exists"})
 	case errors.Is(err, ErrInvalidCredentials):
 		httpx.WriteError(w, http.StatusUnauthorized, httpx.Error{Code: "invalid_credentials", Message: "wrong email or password"})
+	case errors.Is(err, ErrInvalidCode):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "invalid_code", Message: "the code is wrong or has expired; request a new one"})
+	case errors.Is(err, ErrAlreadyVerified):
+		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "already_verified", Message: "already verified"})
 	case errors.Is(err, ErrUnauthenticated):
 		httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
 	default:

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestRequireRole(t *testing.T) {
@@ -29,5 +30,37 @@ func TestRequireRole(t *testing.T) {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
 		})
+	}
+}
+
+// TestLimitByUser checks our key function: each user has their own budget, and a route wired
+// without RequireAuth fails closed (500) instead of sharing one budget between everyone.
+func TestLimitByUser(t *testing.T) {
+	limited := LimitByUser(2, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	send := func(userID string) int {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		if userID != "" {
+			req = req.WithContext(NewContext(req.Context(), Identity{UserID: userID, Role: RoleUser}))
+		}
+		rec := httptest.NewRecorder()
+		limited.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for i := range 2 {
+		if got := send("ana"); got != http.StatusNoContent {
+			t.Fatalf("ana request %d: status = %d, want 204", i+1, got)
+		}
+	}
+	if got := send("ana"); got != http.StatusTooManyRequests {
+		t.Errorf("ana request 3: status = %d, want 429", got)
+	}
+	if got := send("ion"); got != http.StatusNoContent {
+		t.Errorf("ion: status = %d, want 204 (own budget)", got)
+	}
+	if got := send(""); got != http.StatusInternalServerError {
+		t.Errorf("no identity: status = %d, want 500", got)
 	}
 }

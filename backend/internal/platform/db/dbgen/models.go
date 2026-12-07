@@ -53,6 +53,48 @@ func (ns NullUserRole) Value() (driver.Value, error) {
 	return string(ns.UserRole), nil
 }
 
+type VerificationChannel string
+
+const (
+	VerificationChannelEmail VerificationChannel = "email"
+	VerificationChannelPhone VerificationChannel = "phone"
+)
+
+func (e *VerificationChannel) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = VerificationChannel(s)
+	case string:
+		*e = VerificationChannel(s)
+	default:
+		return fmt.Errorf("unsupported scan type for VerificationChannel: %T", src)
+	}
+	return nil
+}
+
+type NullVerificationChannel struct {
+	VerificationChannel VerificationChannel
+	Valid               bool // Valid is true if VerificationChannel is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullVerificationChannel) Scan(value interface{}) error {
+	if value == nil {
+		ns.VerificationChannel, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.VerificationChannel.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullVerificationChannel) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.VerificationChannel), nil
+}
+
 type Session struct {
 	TokenHash []byte
 	UserID    pgtype.UUID
@@ -69,4 +111,14 @@ type User struct {
 	EmailVerifiedAt pgtype.Timestamptz
 	PhoneVerifiedAt pgtype.Timestamptz
 	CreatedAt       pgtype.Timestamptz
+}
+
+type VerificationCode struct {
+	UserID    pgtype.UUID
+	Channel   VerificationChannel
+	Target    string
+	CodeHash  []byte
+	Attempts  int32
+	ExpiresAt pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
 }

@@ -126,3 +126,54 @@ func TestPostgresRepositorySessions(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresRepositoryVerification(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	u, err := repo.CreateUser(ctx, "vera@example.md", "hash")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	code := VerificationCode{UserID: u.ID, Channel: ChannelEmail, Target: u.Email, CodeHash: []byte("h1"), ExpiresAt: now.Add(time.Minute)}
+	if err := repo.SaveVerificationCode(ctx, code); err != nil {
+		t.Fatalf("SaveVerificationCode: %v", err)
+	}
+
+	// Two attempts allowed: the third finds no usable code.
+	for want := 1; want <= 2; want++ {
+		got, err := repo.UseVerificationAttempt(ctx, u.ID, ChannelEmail, 2, now)
+		if err != nil || got.Attempts != want || string(got.CodeHash) != "h1" || got.Target != u.Email {
+			t.Fatalf("attempt %d = %+v, %v; want attempts %d, hash h1", want, got, err, want)
+		}
+	}
+	if _, err := repo.UseVerificationAttempt(ctx, u.ID, ChannelEmail, 2, now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("attempt over the cap: err = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.UseVerificationAttempt(ctx, u.ID, ChannelPhone, 2, now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("other channel: err = %v, want ErrNotFound", err)
+	}
+
+	// A new code replaces the old one and resets the attempts; it is unusable once expired.
+	code.CodeHash = []byte("h2")
+	if err := repo.SaveVerificationCode(ctx, code); err != nil {
+		t.Fatalf("SaveVerificationCode (replace): %v", err)
+	}
+	if _, err := repo.UseVerificationAttempt(ctx, u.ID, ChannelEmail, 2, now.Add(time.Minute)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("expired code: err = %v, want ErrNotFound", err)
+	}
+	if got, err := repo.UseVerificationAttempt(ctx, u.ID, ChannelEmail, 2, now); err != nil || got.Attempts != 1 || string(got.CodeHash) != "h2" {
+		t.Errorf("after replace = %+v, %v; want attempts 1, hash h2", got, err)
+	}
+
+	if err := repo.ConfirmEmail(ctx, u.ID, now); err != nil {
+		t.Fatalf("ConfirmEmail: %v", err)
+	}
+	if got, _ := repo.UserByEmail(ctx, u.Email); got.EmailVerifiedAt == nil {
+		t.Error("email_verified_at not set")
+	}
+	if err := repo.ConfirmEmail(ctx, u.ID, now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("second ConfirmEmail: err = %v, want ErrNotFound (code deleted)", err)
+	}
+}

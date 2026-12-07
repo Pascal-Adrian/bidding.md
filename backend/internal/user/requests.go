@@ -59,6 +59,24 @@ func (r LoginRequest) Validate() error {
 	return errs.orNil()
 }
 
+// VerifyCodeRequest is the body of POST /api/auth/verify-email (and, later, verify-phone).
+type VerifyCodeRequest struct {
+	Code string `json:"code"`
+}
+
+// Validate requires exactly codeDigits ASCII digits; spaces around them are not trimmed, the
+// frontend sends what the user typed into a digits-only input.
+func (r VerifyCodeRequest) Validate() error {
+	ok := len(r.Code) == codeDigits
+	for _, c := range []byte(r.Code) {
+		ok = ok && c >= '0' && c <= '9'
+	}
+	if !ok {
+		return ValidationError{"code": fmt.Sprintf("must be %d digits", codeDigits)}
+	}
+	return nil
+}
+
 // ValidationError maps a JSON field name to what is wrong with it. HTTP turns it into 422.
 type ValidationError map[string]string
 

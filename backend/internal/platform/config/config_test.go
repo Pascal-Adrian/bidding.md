@@ -21,7 +21,7 @@ func TestLoadFrom(t *testing.T) {
 			name: "defaults",
 			env:  map[string]string{},
 			want: Config{Env: EnvDevelopment, HTTPAddr: ":8080", DatabaseURL: testDBURL, LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second,
-				TrustedProxies: []string{"127.0.0.1/8", "::1/128"}},
+				TrustedProxies: []string{"127.0.0.1/8", "::1/128"}, SMTPAddr: "localhost:1025", MailFrom: "bidding.md <no-reply@bidding.md>"},
 		},
 		{
 			name: "all set",
@@ -32,11 +32,15 @@ func TestLoadFrom(t *testing.T) {
 				"SHUTDOWN_TIMEOUT":     "3s",
 				"CORS_ALLOWED_ORIGINS": " https://preview.bidding.md, http://localhost:4173 ,",
 				"TRUSTED_PROXIES":      "172.18.0.0/16",
+				"SMTP_ADDR":            "mailpit:1025",
+				"MAIL_FROM":            "no-reply@auto.bidding.md",
 			},
 			want: Config{
 				Env: EnvProduction, HTTPAddr: "127.0.0.1:9000", DatabaseURL: testDBURL, LogLevel: slog.LevelDebug, ShutdownTimeout: 3 * time.Second,
 				CORSAllowedOrigins: []string{"https://preview.bidding.md", "http://localhost:4173"},
 				TrustedProxies:     []string{"172.18.0.0/16"},
+				SMTPAddr:           "mailpit:1025",
+				MailFrom:           "no-reply@auto.bidding.md",
 			},
 		},
 		{name: "missing DATABASE_URL", env: map[string]string{}, noDB: true, wantErr: true},
@@ -48,6 +52,8 @@ func TestLoadFrom(t *testing.T) {
 		{name: "CORS origin with path", env: map[string]string{"CORS_ALLOWED_ORIGINS": "https://bidding.md/"}, wantErr: true},
 		{name: "trusted proxy not a CIDR", env: map[string]string{"TRUSTED_PROXIES": "caddy"}, wantErr: true},
 		{name: "trusted proxy bare IP", env: map[string]string{"TRUSTED_PROXIES": "10.0.0.1"}, wantErr: true},
+		{name: "SMTP address without port", env: map[string]string{"SMTP_ADDR": "mailpit"}, wantErr: true},
+		{name: "MAIL_FROM not an address", env: map[string]string{"MAIL_FROM": "bidding.md"}, wantErr: true},
 		{name: "CORS origin without scheme", env: map[string]string{"CORS_ALLOWED_ORIGINS": "bidding.md"}, wantErr: true},
 	}
 

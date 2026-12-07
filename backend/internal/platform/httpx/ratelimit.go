@@ -18,7 +18,7 @@ import (
 // /64, because one client usually owns a whole /64. If no client IP was stored (a malformed
 // X-Forwarded-For from the proxy), the TCP peer is used so the request is still limited.
 func LimitByClientIP(n int, window time.Duration) func(http.Handler) http.Handler {
-	return httprate.LimitBy(n, window, clientIPKey, httprate.WithLimitHandler(tooManyRequests))
+	return httprate.LimitBy(n, window, clientIPKey, httprate.WithLimitHandler(TooManyRequests))
 }
 
 func clientIPKey(r *http.Request) (string, error) {
@@ -29,6 +29,8 @@ func clientIPKey(r *http.Request) (string, error) {
 	return httprate.CanonicalizeIP(ip), nil
 }
 
-func tooManyRequests(w http.ResponseWriter, _ *http.Request) {
+// TooManyRequests is the 429 answer of every rate limiter (httprate sets Retry-After before
+// calling it).
+func TooManyRequests(w http.ResponseWriter, _ *http.Request) {
 	WriteError(w, http.StatusTooManyRequests, Error{Code: "rate_limited", Message: "too many requests, try again later"})
 }

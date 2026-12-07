@@ -97,6 +97,63 @@ func (r *PostgresRepository) DeleteExpiredSessions(ctx context.Context, now time
 	return n, nil
 }
 
+func (r *PostgresRepository) SaveVerificationCode(ctx context.Context, c VerificationCode) error {
+	userID, err := parseUUID(c.UserID)
+	if err != nil {
+		return err
+	}
+	err = r.q.UpsertVerificationCode(ctx, dbgen.UpsertVerificationCodeParams{
+		UserID:    userID,
+		Channel:   dbgen.VerificationChannel(c.Channel),
+		Target:    c.Target,
+		CodeHash:  c.CodeHash,
+		ExpiresAt: pgtype.Timestamptz{Time: c.ExpiresAt, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("user: save verification code: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) UseVerificationAttempt(ctx context.Context, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error) {
+	id, err := parseUUID(userID)
+	if err != nil {
+		return VerificationCode{}, err
+	}
+	row, err := r.q.UseVerificationAttempt(ctx, dbgen.UseVerificationAttemptParams{
+		UserID:      id,
+		Channel:     dbgen.VerificationChannel(ch),
+		Now:         pgtype.Timestamptz{Time: now, Valid: true},
+		MaxAttempts: int32(maxAttempts),
+	})
+	if err != nil {
+		return VerificationCode{}, notFound(err, "use verification attempt")
+	}
+	return VerificationCode{
+		UserID:    row.UserID.String(),
+		Channel:   Channel(row.Channel),
+		Target:    row.Target,
+		CodeHash:  row.CodeHash,
+		Attempts:  int(row.Attempts),
+		ExpiresAt: row.ExpiresAt.Time,
+	}, nil
+}
+
+func (r *PostgresRepository) ConfirmEmail(ctx context.Context, userID string, now time.Time) error {
+	id, err := parseUUID(userID)
+	if err != nil {
+		return err
+	}
+	n, err := r.q.ConfirmEmail(ctx, dbgen.ConfirmEmailParams{UserID: id, Now: pgtype.Timestamptz{Time: now, Valid: true}})
+	if err != nil {
+		return fmt.Errorf("user: confirm email: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // notFound turns pgx's "no rows" into ErrNotFound and wraps anything else.
 func notFound(err error, op string) error {
 	if errors.Is(err, pgx.ErrNoRows) {

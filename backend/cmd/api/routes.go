@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/go-chi/httplog/v3"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
@@ -22,12 +23,24 @@ type routerDeps struct {
 }
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
-// Password reset joins this list when it is added.
+// Password reset joins this list when it is added; verification limits are below.
 const (
 	registerLimit  = 5 // per registerWindow
 	registerWindow = time.Hour
 	loginLimit     = 10 // per loginWindow
 	loginWindow    = time.Minute
+)
+
+// Limits on verification codes, per client IP and per logged-in user. The IP limit runs
+// before RequireAuth, so unauthenticated floods are cut off before any database lookup.
+const (
+	sendCodeIPLimit    = 10 // codes sent per hour per IP
+	sendCodeIPWindow   = time.Hour
+	sendCodeUserLimit  = 3 // codes sent per 10 minutes per user
+	sendCodeUserWindow = 10 * time.Minute
+	checkCodeIPLimit   = 30 // guesses per 10 minutes per IP
+	checkCodeUserLimit = 10 // guesses per 10 minutes per user (each code also dies after 5)
+	checkCodeWindow    = 10 * time.Minute
 )
 
 // newRouter builds the HTTP handler with global middleware and all routes.
@@ -85,6 +98,16 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			r.With(httpx.LimitByClientIP(loginLimit, loginWindow)).Post("/login", deps.Users.Login)
 			r.Post("/logout", deps.Users.Logout)
 			r.With(deps.Users.RequireAuth).Get("/me", deps.Users.Me)
+			r.With(
+				httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow),
+				deps.Users.RequireAuth,
+				auth.LimitByUser(sendCodeUserLimit, sendCodeUserWindow),
+			).Post("/verify-email/send", deps.Users.SendEmailCode)
+			r.With(
+				httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow),
+				deps.Users.RequireAuth,
+				auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
+			).Post("/verify-email", deps.Users.VerifyEmail)
 		})
 	})
 

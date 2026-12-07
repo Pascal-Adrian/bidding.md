@@ -12,18 +12,20 @@ import (
 	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 )
 
 // fakeRepo is an in-memory Repository for service tests.
 type fakeRepo struct {
 	mu       sync.Mutex
-	users    map[string]User    // by email
-	sessions map[string]Session // by string(token hash)
+	users    map[string]User             // by email
+	sessions map[string]Session          // by string(token hash)
+	codes    map[string]VerificationCode // by userID + ":" + channel
 	nextID   int
 }
 
 func newFakeRepo() *fakeRepo {
-	return &fakeRepo{users: map[string]User{}, sessions: map[string]Session{}}
+	return &fakeRepo{users: map[string]User{}, sessions: map[string]Session{}, codes: map[string]VerificationCode{}}
 }
 
 func (r *fakeRepo) CreateUser(_ context.Context, email, passwordHash string) (User, error) {
@@ -91,6 +93,70 @@ func (r *fakeRepo) DeleteUserSessions(_ context.Context, userID string) error {
 
 func (r *fakeRepo) DeleteExpiredSessions(context.Context, time.Time) (int64, error) { return 0, nil }
 
+func (r *fakeRepo) SaveVerificationCode(_ context.Context, c VerificationCode) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c.Attempts = 0
+	r.codes[c.UserID+":"+string(c.Channel)] = c
+	return nil
+}
+
+func (r *fakeRepo) UseVerificationAttempt(_ context.Context, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := userID + ":" + string(ch)
+	c, ok := r.codes[key]
+	if !ok || !c.ExpiresAt.After(now) || c.Attempts >= maxAttempts {
+		return VerificationCode{}, ErrNotFound
+	}
+	c.Attempts++
+	r.codes[key] = c
+	return c, nil
+}
+
+func (r *fakeRepo) ConfirmEmail(_ context.Context, userID string, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := userID + ":" + string(ChannelEmail)
+	c, ok := r.codes[key]
+	if !ok {
+		return ErrNotFound
+	}
+	delete(r.codes, key)
+	u, ok := r.users[c.Target]
+	if !ok || u.ID != userID {
+		return ErrNotFound
+	}
+	u.EmailVerifiedAt = &now
+	r.users[c.Target] = u
+	return nil
+}
+
+// fakeMailer keeps sent messages; err makes Send fail.
+type fakeMailer struct {
+	mu   sync.Mutex
+	sent []mail.Message
+	err  error
+}
+
+func (m *fakeMailer) Send(_ context.Context, msg mail.Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent = append(m.sent, msg)
+	return m.err
+}
+
+// last returns the most recent message, or fails the test if nothing was sent.
+func (m *fakeMailer) last(t *testing.T) mail.Message {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.sent) == 0 {
+		t.Fatal("no email sent")
+	}
+	return m.sent[len(m.sent)-1]
+}
+
 // recordingPublisher keeps published events; err makes Publish fail.
 type recordingPublisher struct {
 	events []eventbus.Event
@@ -102,15 +168,19 @@ func (p *recordingPublisher) Publish(_ context.Context, e eventbus.Event) error 
 	return p.err
 }
 
-// newTestService returns a service with cheap hashing and a clock the test can move.
+// newTestService returns a service with cheap hashing, a fakeMailer (see mailerOf) and a
+// clock the test can move.
 func newTestService(pub eventbus.Publisher) (*Service, *fakeRepo, *time.Time) {
 	repo := newFakeRepo()
-	s := NewService(repo, pub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := NewService(repo, pub, &fakeMailer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.hashParams = cheapParams
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	return s, repo, &now
 }
+
+// mailerOf returns the fakeMailer that newTestService installed.
+func mailerOf(s *Service) *fakeMailer { return s.mailer.(*fakeMailer) }
 
 func TestServiceRegister(t *testing.T) {
 	pub := &recordingPublisher{}

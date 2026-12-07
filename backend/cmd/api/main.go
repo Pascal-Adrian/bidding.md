@@ -15,6 +15,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
@@ -49,7 +50,11 @@ func run(ctx context.Context) error {
 	// Modules publish and subscribe through the bus.
 	bus := eventbus.New(logger, eventbus.DefaultBufferSize)
 
-	users := user.NewService(user.NewPostgresRepository(pool), bus, logger)
+	mailer := mail.NewSMTPSender(cfg.SMTPAddr, cfg.MailFrom)
+	users := user.NewService(user.NewPostgresRepository(pool), bus, mailer, logger)
+	if err := users.SubscribeVerification(bus); err != nil {
+		return err
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

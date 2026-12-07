@@ -38,7 +38,7 @@ type noDBRepo struct{ user.Repository }
 
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc := user.NewService(noDBRepo{}, nil, discard)
+	svc := user.NewService(noDBRepo{}, nil, nil, discard)
 	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard)}
 }
 
@@ -59,6 +59,8 @@ func TestRoutes(t *testing.T) {
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
 		{name: "GET /api/auth/me without session", method: http.MethodGet, path: "/api/auth/me", wantStatus: http.StatusUnauthorized},
 		{name: "GET /api/auth/login not allowed", method: http.MethodGet, path: "/api/auth/login", wantStatus: http.StatusMethodNotAllowed},
+		{name: "POST /api/auth/verify-email/send without session", method: http.MethodPost, path: "/api/auth/verify-email/send", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/verify-email without session", method: http.MethodPost, path: "/api/auth/verify-email", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
@@ -307,6 +309,40 @@ func TestAuthRateLimit(t *testing.T) {
 
 			if rec := post("198.51.100.9:1000"); rec.Code != http.StatusUnprocessableEntity {
 				t.Errorf("other IP: status = %d, want 422 (own budget)", rec.Code)
+			}
+		})
+	}
+}
+
+// TestVerifyRateLimitByIP checks that the per-IP limit on the verification routes runs before
+// RequireAuth: requests without a session are 401 until the IP's budget is used, then 429.
+// The per-user limit is tested in internal/platform/auth (TestLimitByUser).
+func TestVerifyRateLimitByIP(t *testing.T) {
+	tests := []struct {
+		path  string
+		limit int
+	}{
+		{path: "/api/auth/verify-email/send", limit: sendCodeIPLimit},
+		{path: "/api/auth/verify-email", limit: checkCodeIPLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+			post := func() int {
+				req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(`{"code":"123456"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = "203.0.113.7:1000"
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec.Code
+			}
+			for i := range tt.limit {
+				if got := post(); got != http.StatusUnauthorized {
+					t.Fatalf("request %d: status = %d, want 401 (under the limit)", i+1, got)
+				}
+			}
+			if got := post(); got != http.StatusTooManyRequests {
+				t.Errorf("request %d: status = %d, want 429", tt.limit+1, got)
 			}
 		})
 	}

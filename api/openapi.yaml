@@ -32,7 +32,8 @@ paths:
     post:
       summary: Create an account and log in
       description: >
-        Creates a user with role "user", sets the session cookie and publishes UserRegistered.
+        Creates a user with role "user", sets the session cookie and publishes UserRegistered,
+        which emails a verification code (see /auth/verify-email).
         Rate limit: 5 requests per hour per client IP (429 + Retry-After after that).
       operationId: register
       tags: [auth]
@@ -120,6 +121,60 @@ paths:
               schema:
                 $ref: "#/components/schemas/User"
         "401": { $ref: "#/components/responses/Unauthenticated" }
+  /auth/verify-email/send:
+    post:
+      summary: Email a new verification code
+      description: >
+        Sends a 6-digit code to the user's email, valid 15 minutes, replacing any earlier code.
+        A code is also sent automatically after registration. No request body.
+        Rate limits: 10 per hour per client IP, 3 per 10 minutes per user.
+      operationId: sendEmailCode
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Code sent
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/AlreadyVerified" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/verify-email:
+    post:
+      summary: Verify the email with a code
+      description: >
+        Checks the code from the email. Every call uses one of the code's 5 attempts, right or
+        wrong; after that, or after 15 minutes, the user requests a new code.
+        Rate limits: 30 per 10 minutes per client IP, 10 per 10 minutes per user.
+      operationId: verifyEmail
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyCodeRequest"
+      responses:
+        "200":
+          description: Email verified; the user with emailVerified true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/AlreadyVerified" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: >
+            Code not 6 digits (code validation_failed), or wrong, expired, used up or never sent
+            (code invalid_code: request a new one)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
   securitySchemes:
     sessionCookie:
@@ -153,12 +208,18 @@ components:
               message: some fields are invalid
               fields: { email: must be a valid email address, password: must be at least 12 characters }
     RateLimited:
-      description: Too many requests from this client IP (code rate_limited)
+      description: Too many requests from this client IP or user (code rate_limited)
       headers:
         Retry-After:
           description: Seconds until the window resets
           schema:
             type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AlreadyVerified:
+      description: Already verified; nothing to do (code already_verified)
       content:
         application/json:
           schema:
@@ -195,6 +256,15 @@ components:
         password:
           type: string
           maxLength: 128
+    VerifyCodeRequest:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          example: "042917"
     User:
       type: object
       required: [id, email, role, emailVerified, phoneVerified, createdAt]
@@ -227,7 +297,7 @@ components:
             code:
               type: string
               description: Stable, for the frontend to switch on
-              enum: [bad_request, validation_failed, email_taken, invalid_credentials, unauthenticated, forbidden, rate_limited, internal]
+              enum: [bad_request, validation_failed, email_taken, invalid_credentials, invalid_code, already_verified, unauthenticated, forbidden, rate_limited, internal]
             message:
               type: string
               description: For people; may change

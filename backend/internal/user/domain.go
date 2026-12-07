@@ -37,6 +37,24 @@ type Session struct {
 	ExpiresAt time.Time
 }
 
+// Channel is how a verification code reaches the user (Postgres enum verification_channel).
+type Channel string
+
+const (
+	ChannelEmail Channel = "email"
+	ChannelPhone Channel = "phone"
+)
+
+// VerificationCode is a one-time code sent to Target. Only the hash of the code is kept.
+type VerificationCode struct {
+	UserID    string
+	Channel   Channel
+	Target    string // the email address or phone number the code was sent to
+	CodeHash  []byte
+	Attempts  int // guesses used, including the current one
+	ExpiresAt time.Time
+}
+
 // Domain errors. Handlers map them to HTTP status codes in one place.
 var (
 	ErrNotFound   = errors.New("user: not found")
@@ -59,4 +77,13 @@ type Repository interface {
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// DeleteExpiredSessions removes sessions that expired at or before now; returns how many.
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error)
+
+	// SaveVerificationCode stores c, replacing the user's previous code for c.Channel.
+	SaveVerificationCode(ctx context.Context, c VerificationCode) error
+	// UseVerificationAttempt spends one attempt on the user's code for ch and returns it, if the
+	// code is valid at now and has fewer than maxAttempts attempts used; otherwise ErrNotFound.
+	UseVerificationAttempt(ctx context.Context, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error)
+	// ConfirmEmail deletes the user's email code and sets email_verified_at = now, if the code
+	// was sent to the user's current email. ErrNotFound if there was no such code.
+	ConfirmEmail(ctx context.Context, userID string, now time.Time) error
 }
