@@ -1,0 +1,59 @@
+@startuml user
+' Class diagram of backend/internal/user (data layer: domain + repository).
+' Go → UML: struct → class, interface → «interface», named string type → «enumeration».
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package user {
+  enum Role <<string>> {
+    RoleUser = "user"
+    RoleAdmin = "admin"
+  }
+
+  class User {
+    +ID string
+    +Email string
+    +PasswordHash string
+    +Role Role
+    +Phone string
+    +EmailVerifiedAt *time.Time
+    +PhoneVerifiedAt *time.Time
+    +CreatedAt time.Time
+  }
+
+  class Session {
+    +TokenHash []byte
+    +UserID string
+    +ExpiresAt time.Time
+  }
+
+  interface Repository <<interface>> {
+    +CreateUser(ctx, email, passwordHash string) (User, error)
+    +UserByEmail(ctx, email string) (User, error)
+    +CreateSession(ctx, s Session) error
+    +UserBySession(ctx, tokenHash []byte, now time.Time) (User, error)
+    +DeleteSession(ctx, tokenHash []byte) error
+    +DeleteUserSessions(ctx, userID string) error
+    +DeleteExpiredSessions(ctx, now time.Time) (int64, error)
+  }
+
+  class PostgresRepository {
+    -q *dbgen.Queries
+    +NewPostgresRepository(db dbgen.DBTX) *PostgresRepository
+  }
+
+  note "ErrNotFound, ErrEmailTaken\n(domain errors, mapped to HTTP\nin one place)" as Errs
+}
+
+package dbgen <<sqlc generated>> {
+  class Queries
+}
+
+User --> Role
+Session ..> User : UserID
+PostgresRepository ..|> Repository
+PostgresRepository *--> Queries
+Repository ..> User
+Repository ..> Session
+@enduml

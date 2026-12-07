@@ -46,11 +46,11 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 |---|---|---|
 | `cmd/api` | Entry point and wiring; chi router with `GET /api/health` | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
-| `internal/platform/db` | pgx connection pool (`NewPool`); sqlc code in `db/dbgen` | implemented |
+| `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helper (`WriteJSON`), `SecurityHeaders` and `ExposeRequestID` middleware, `Health` handler | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented (no events published yet) |
 | `internal/platform/ws` | WebSocket hub | planned |
-| `user` | Accounts, sessions, email + phone verification | planned |
+| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done so far: `users`/`sessions` tables, `Repository` + `PostgresRepository` | in progress |
 | `catalog` | Listings, categories, promotions, fees | planned |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
@@ -123,7 +123,13 @@ _Stub._
 
 _Stub._ PostgreSQL 16; schema changes are goose migrations in `backend/db/migrations/`
 (`00001_init.sql` is an empty baseline), queries are SQL files in `backend/db/queries/`
-compiled by sqlc into `internal/platform/db/dbgen`.
+compiled by sqlc into `internal/platform/db/dbgen`. Each module wraps the generated code in its
+own `repository.go`, so domain types never depend on sqlc/pgx types.
+
+| Table | Owner | Notes |
+|---|---|---|
+| `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified) |
+| `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at` (cleanup) |
 
 Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`).
 

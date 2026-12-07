@@ -31,6 +31,12 @@ CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull requ
 
 New migration: `goose -dir backend/db/migrations create <name> sql`.
 
+Repository tests (e.g. `internal/user/repository_test.go`) run against a real Postgres inside a
+transaction that is rolled back; they are skipped when `DATABASE_URL` is unset. The package's
+`TestMain` applies pending migrations first (`db.Migrate`, goose library), so an empty database
+works too (CI):
+`DATABASE_URL=postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable go test -race ./...`
+
 To run the backend outside Docker (DB from `make dev` still running):
 
 ```sh
