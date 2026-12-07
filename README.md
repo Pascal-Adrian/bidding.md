@@ -10,7 +10,7 @@ Go 1.27+, Node 26 LTS + pnpm 10 (pinned for Volta in `web/package.json`), Docker
 ## Development
 
 ```sh
-make dev       # postgres + mailpit, apply migrations, run backend + web (Ctrl-C to stop)
+make dev       # postgres + mailpit + adminer, apply migrations, run backend + web (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
 make test      # go test -race ./... + web unit tests (Vitest)
 make test-e2e  # Playwright smoke tests (web)
@@ -24,6 +24,7 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 | Web app (Vite) | http://localhost:5173 |
 | Backend health | http://localhost:8080/api/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
 | Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
+| Adminer (DB browser) | http://localhost:8081 — System **PostgreSQL**, server `postgres`, user / password / database `bidding` |
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
 
 Auth API (documented in `api/openapi.yaml`): `POST /api/auth/register`, `POST /api/auth/login`,

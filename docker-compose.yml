@@ -22,6 +22,18 @@ services:
       - "127.0.0.1:8025:8025" # web UI: http://localhost:8025
       - "127.0.0.1:1025:1025" # SMTP
 
+  # Database browser for development only: http://localhost:8081 (System: PostgreSQL, server
+  # postgres, user/password/database bidding). Never deploy it; bound to localhost.
+  adminer:
+    image: adminer:6.3.1-standalone
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres # pre-fills the server on the login form
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build: ./backend
     environment:

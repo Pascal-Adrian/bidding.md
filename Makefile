@@ -12,9 +12,9 @@ MIGRATIONS   := backend/db/migrations
 
 .PHONY: dev down test test-e2e lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
 
-## dev: start postgres + mailpit, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
+## dev: start postgres + mailpit + adminer, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
 dev:
-	docker compose up -d --wait postgres mailpit
+	docker compose up -d --wait postgres mailpit adminer
 	$(MAKE) migrate
 	docker compose up --build backend web
 
