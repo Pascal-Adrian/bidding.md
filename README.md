@@ -5,7 +5,7 @@ See `CLAUDE.md` for architecture and conventions.
 
 ## Requirements
 
-Go 1.27+, Node 24 + pnpm 10, Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
+Go 1.27+, Node 26 LTS + pnpm 10 (pinned for Volta in `web/package.json`), Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
 
 ## Development
 
@@ -93,7 +93,7 @@ make slides       # docs/presentation-{ass,tpss}/*.pdf (Beamer)
 make docs-clean   # remove LaTeX build directories
 ```
 
-Requirements: Docker with `plantuml/plantuml:PLANTUML_TAG` pulled, and a local TeX Live with
+Requirements: Docker with `plantuml/plantuml:1.2026.10` pulled, and a local TeX Live with
 `latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
 in a container instead, override `LATEXMK`, e.g.
 `make reports LATEXMK='docker run --rm -u $$(id -u):$$(id -g) -v $(CURDIR)/docs:$(CURDIR)/docs -w $$PWD texlive/texlive:TL2025-historic latexmk'`

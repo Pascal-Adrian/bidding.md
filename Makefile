@@ -2,7 +2,7 @@
 
 # Docs: PlantUML runs in its pinned Docker image; LaTeX uses the local TeX Live
 # (latexmk + LuaLaTeX). Override LATEXMK to build in a container instead.
-PLANTUML_IMAGE ?= plantuml/plantuml:PLANTUML_TAG
+PLANTUML_IMAGE ?= plantuml/plantuml:1.2026.10
 LATEXMK        ?= latexmk
 LATEXMK_FLAGS  := -lualatex -interaction=nonstopmode -halt-on-error -file-line-error -outdir=build
 DIAGRAM_DIRS   := architecture class patterns state sequence activity
