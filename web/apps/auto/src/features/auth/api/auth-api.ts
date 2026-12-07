@@ -1,5 +1,11 @@
 import { baseApi } from '@bidding/api/base-api'
-import type { LoginRequest, RegisterRequest, User } from '@/features/auth/types/user'
+import type {
+  LoginRequest,
+  PhoneRequest,
+  RegisterRequest,
+  User,
+  VerifyCodeRequest,
+} from '@/features/auth/types/user'
 
 const authApi = baseApi.injectEndpoints({
   endpoints: (build) => ({
@@ -49,7 +55,47 @@ const authApi = baseApi.injectEndpoints({
         dispatch(authApi.util.resetApiState())
       },
     }),
+
+    // Verification (docs: /auth/verify-*). The send endpoints answer 204; a
+    // correct code answers with the updated user, which replaces getMe's data.
+    sendPhoneCode: build.mutation<void, PhoneRequest>({
+      query: (body) => ({ url: '/auth/verify-phone/send', method: 'POST', body }),
+    }),
+    verifyPhone: build.mutation<User, VerifyCodeRequest>({
+      query: (body) => ({ url: '/auth/verify-phone', method: 'POST', body }),
+      async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+        try {
+          const { data } = await queryFulfilled
+          dispatch(authApi.util.upsertQueryData('getMe', undefined, data))
+        } catch {
+          // shown by the form from the mutation's error state
+        }
+      },
+    }),
+    sendEmailCode: build.mutation<void, void>({
+      query: () => ({ url: '/auth/verify-email/send', method: 'POST' }),
+    }),
+    verifyEmail: build.mutation<User, VerifyCodeRequest>({
+      query: (body) => ({ url: '/auth/verify-email', method: 'POST', body }),
+      async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+        try {
+          const { data } = await queryFulfilled
+          dispatch(authApi.util.upsertQueryData('getMe', undefined, data))
+        } catch {
+          // shown by the form from the mutation's error state
+        }
+      },
+    }),
   }),
 })
 
-export const { useGetMeQuery, useRegisterMutation, useLoginMutation, useLogoutMutation } = authApi
+export const {
+  useGetMeQuery,
+  useRegisterMutation,
+  useLoginMutation,
+  useLogoutMutation,
+  useSendPhoneCodeMutation,
+  useVerifyPhoneMutation,
+  useSendEmailCodeMutation,
+  useVerifyEmailMutation,
+} = authApi

@@ -30,5 +30,19 @@
   "login.noAccount": "No account?",
   "login.signUp": "Sign up",
   "login.createOne": "Create one",
-  "login.error.invalidCredentials": "Wrong email or password."
+  "login.error.invalidCredentials": "Wrong email or password.",
+  "phone.title": "Confirm your phone",
+  "phone.subtitle": "We text you a 6-digit code. Bidding needs a confirmed phone and email.",
+  "phone.label": "Phone",
+  "phone.submit": "Send code",
+  "phone.submitting": "Sending…",
+  "phone.error.format": "Enter a Moldovan mobile number, e.g. 69 123 456.",
+  "phone.error.taken": "This number is already used by another account.",
+  "phone.error.alreadyVerified": "Your phone is already confirmed.",
+  "code.resendIn": "Didn’t get it? Resend in",
+  "code.resend": "Resend code",
+  "code.submit": "Confirm",
+  "code.submitting": "Checking…",
+  "code.error.format": "Enter the 6 digits from the code.",
+  "code.error.invalid": "This code is wrong or has expired. Check it or request a new one."
 }

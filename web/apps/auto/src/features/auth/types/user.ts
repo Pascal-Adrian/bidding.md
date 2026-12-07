@@ -22,6 +22,14 @@ export type LoginRequest = {
   password: string
 }
 
+export type PhoneRequest = {
+  phone: string // the backend accepts +373…, 0… and spaces; the form sends +373XXXXXXXX
+}
+
+export type VerifyCodeRequest = {
+  code: string // exactly 6 digits
+}
+
 export type ApiErrorCode =
   | 'bad_request'
   | 'validation_failed'
