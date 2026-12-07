@@ -38,6 +38,53 @@ func (q *Queries) ConfirmEmail(ctx context.Context, arg ConfirmEmailParams) (int
 	return result.RowsAffected(), nil
 }
 
+const confirmPhone = `-- name: ConfirmPhone :execrows
+WITH used AS (
+    DELETE FROM verification_codes
+    WHERE verification_codes.user_id = $2 AND channel = 'phone'
+    RETURNING target
+)
+UPDATE users
+SET phone = used.target, phone_verified_at = $1
+FROM used
+WHERE users.id = $2
+`
+
+type ConfirmPhoneParams struct {
+	Now    pgtype.Timestamptz
+	UserID pgtype.UUID
+}
+
+// Deletes the phone code and stores the number it was sent to as the user's verified phone, in
+// one statement. A number verified by someone else in the meantime fails with a unique
+// violation (users_phone_key), and then the code is kept. 0 rows = the code was already used.
+func (q *Queries) ConfirmPhone(ctx context.Context, arg ConfirmPhoneParams) (int64, error) {
+	result, err := q.db.Exec(ctx, confirmPhone, arg.Now, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const phoneTakenByOther = `-- name: PhoneTakenByOther :one
+SELECT EXISTS (
+    SELECT 1 FROM users WHERE phone = $1 AND id <> $2
+)
+`
+
+type PhoneTakenByOtherParams struct {
+	Phone  pgtype.Text
+	UserID pgtype.UUID
+}
+
+// Whether another user has already verified @phone.
+func (q *Queries) PhoneTakenByOther(ctx context.Context, arg PhoneTakenByOtherParams) (bool, error) {
+	row := q.db.QueryRow(ctx, phoneTakenByOther, arg.Phone, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const upsertVerificationCode = `-- name: UpsertVerificationCode :exec
 INSERT INTO verification_codes (user_id, channel, target, code_hash, expires_at)
 VALUES ($1, $2, $3, $4, $5)

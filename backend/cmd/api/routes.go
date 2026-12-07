@@ -41,6 +41,10 @@ const (
 	checkCodeIPLimit   = 30 // guesses per 10 minutes per IP
 	checkCodeUserLimit = 10 // guesses per 10 minutes per user (each code also dies after 5)
 	checkCodeWindow    = 10 * time.Minute
+	// An SMS costs money and can be used to spam someone's phone, so sending is tighter:
+	// 3 per day per user (and the same per-IP limit as email). Checking uses the limits above.
+	sendSMSUserLimit  = 3
+	sendSMSUserWindow = 24 * time.Hour
 )
 
 // newRouter builds the HTTP handler with global middleware and all routes.
@@ -108,6 +112,16 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 				deps.Users.RequireAuth,
 				auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
 			).Post("/verify-email", deps.Users.VerifyEmail)
+			r.With(
+				httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow),
+				deps.Users.RequireAuth,
+				auth.LimitByUser(sendSMSUserLimit, sendSMSUserWindow),
+			).Post("/verify-phone/send", deps.Users.SendPhoneCode)
+			r.With(
+				httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow),
+				deps.Users.RequireAuth,
+				auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
+			).Post("/verify-phone", deps.Users.VerifyPhone)
 		})
 	})
 

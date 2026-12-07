@@ -59,6 +59,7 @@ type VerificationCode struct {
 var (
 	ErrNotFound   = errors.New("user: not found")
 	ErrEmailTaken = errors.New("user: email already registered")
+	ErrPhoneTaken = errors.New("user: phone verified by another account")
 )
 
 // Repository stores users and sessions. PostgresRepository is the real one; service tests use a fake.
@@ -86,4 +87,9 @@ type Repository interface {
 	// ConfirmEmail deletes the user's email code and sets email_verified_at = now, if the code
 	// was sent to the user's current email. ErrNotFound if there was no such code.
 	ConfirmEmail(ctx context.Context, userID string, now time.Time) error
+	// PhoneTakenByOther reports whether a user other than userID has verified phone.
+	PhoneTakenByOther(ctx context.Context, phone, userID string) (bool, error)
+	// ConfirmPhone deletes the user's phone code and stores its target as the verified phone.
+	// ErrNotFound if there was no code; ErrPhoneTaken if another user verified the number first.
+	ConfirmPhone(ctx context.Context, userID string, now time.Time) error
 }

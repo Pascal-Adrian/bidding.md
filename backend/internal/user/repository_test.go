@@ -177,3 +177,43 @@ func TestPostgresRepositoryVerification(t *testing.T) {
 		t.Errorf("second ConfirmEmail: err = %v, want ErrNotFound (code deleted)", err)
 	}
 }
+
+func TestPostgresRepositoryPhone(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	now := time.Now()
+	const phone = "+37369000001"
+
+	ana, err := repo.CreateUser(ctx, "ana.phone@example.md", "hash")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	ion, err := repo.CreateUser(ctx, "ion.phone@example.md", "hash")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	for _, u := range []User{ana, ion} {
+		c := VerificationCode{UserID: u.ID, Channel: ChannelPhone, Target: phone, CodeHash: []byte("h"), ExpiresAt: now.Add(time.Minute)}
+		if err := repo.SaveVerificationCode(ctx, c); err != nil {
+			t.Fatalf("SaveVerificationCode: %v", err)
+		}
+	}
+
+	if err := repo.ConfirmPhone(ctx, ana.ID, now); err != nil {
+		t.Fatalf("ConfirmPhone(ana): %v", err)
+	}
+	if got, _ := repo.UserByEmail(ctx, ana.Email); got.Phone != phone || got.PhoneVerifiedAt == nil {
+		t.Errorf("ana = %+v; want phone %s verified", got, phone)
+	}
+	if taken, err := repo.PhoneTakenByOther(ctx, phone, ion.ID); err != nil || !taken {
+		t.Errorf("PhoneTakenByOther(ion) = %v, %v; want true", taken, err)
+	}
+	if taken, err := repo.PhoneTakenByOther(ctx, phone, ana.ID); err != nil || taken {
+		t.Errorf("PhoneTakenByOther(ana) = %v, %v; want false (her own number)", taken, err)
+	}
+	// The unique index rejects a second account; the error aborts the transaction, so this
+	// is the last statement of the test.
+	if err := repo.ConfirmPhone(ctx, ion.ID, now); !errors.Is(err, ErrPhoneTaken) {
+		t.Errorf("ConfirmPhone(ion) err = %v, want ErrPhoneTaken", err)
+	}
+}

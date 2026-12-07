@@ -29,6 +29,7 @@ type userResponse struct {
 	ID            string    `json:"id"`
 	Email         string    `json:"email"`
 	Role          Role      `json:"role"`
+	Phone         string    `json:"phone,omitempty"` // E.164, only once verified
 	EmailVerified bool      `json:"emailVerified"`
 	PhoneVerified bool      `json:"phoneVerified"`
 	CreatedAt     time.Time `json:"createdAt"`
@@ -36,7 +37,7 @@ type userResponse struct {
 
 func toResponse(u User) userResponse {
 	return userResponse{
-		ID: u.ID, Email: u.Email, Role: u.Role,
+		ID: u.ID, Email: u.Email, Role: u.Role, Phone: u.Phone,
 		EmailVerified: u.EmailVerifiedAt != nil, PhoneVerified: u.PhoneVerifiedAt != nil,
 		CreatedAt: u.CreatedAt.UTC(),
 	}
@@ -129,6 +130,45 @@ func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, toResponse(u))
 }
 
+// SendPhoneCode handles POST /api/auth/verify-phone/send (behind RequireAuth): texts a code
+// to the number in the body; 204.
+func (h *Handler) SendPhoneCode(w http.ResponseWriter, r *http.Request) {
+	u, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	var req PhoneRequest
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	if err := h.svc.SendPhoneCode(r.Context(), u, req); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// VerifyPhone handles POST /api/auth/verify-phone (behind RequireAuth): 200 + the user, now
+// with phone set and phoneVerified = true.
+func (h *Handler) VerifyPhone(w http.ResponseWriter, r *http.Request) {
+	u, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	var req VerifyCodeRequest
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	u, err := h.svc.VerifyPhone(r.Context(), u, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, toResponse(u))
+}
+
 // currentUser returns the User that RequireAuth stored. If there is none (the route was
 // registered without RequireAuth) it answers 401 and returns ok = false.
 func currentUser(w http.ResponseWriter, r *http.Request) (User, bool) {
@@ -172,6 +212,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "email_taken", Message: "an account with this email already exists"})
 	case errors.Is(err, ErrInvalidCredentials):
 		httpx.WriteError(w, http.StatusUnauthorized, httpx.Error{Code: "invalid_credentials", Message: "wrong email or password"})
+	case errors.Is(err, ErrPhoneTaken):
+		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "phone_taken", Message: "this phone number is already verified on another account"})
 	case errors.Is(err, ErrInvalidCode):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "invalid_code", Message: "the code is wrong or has expired; request a new one"})
 	case errors.Is(err, ErrAlreadyVerified):

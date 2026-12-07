@@ -103,16 +103,8 @@ func (s *Service) VerifyEmail(ctx context.Context, u User, req VerifyCodeRequest
 		return User{}, ErrAlreadyVerified
 	}
 	now := s.now()
-	c, err := s.repo.UseVerificationAttempt(ctx, u.ID, ChannelEmail, maxCodeAttempts, now)
-	if errors.Is(err, ErrNotFound) {
-		return User{}, ErrInvalidCode
-	}
-	if err != nil {
+	if _, err := s.useCode(ctx, u.ID, ChannelEmail, req.Code, now); err != nil {
 		return User{}, err
-	}
-	// Constant-time compare, like the password check: timing must not leak matching bytes.
-	if subtle.ConstantTimeCompare(c.CodeHash, hashCode(u.ID, ChannelEmail, req.Code)) != 1 {
-		return User{}, ErrInvalidCode
 	}
 	if err := s.repo.ConfirmEmail(ctx, u.ID, now); errors.Is(err, ErrNotFound) {
 		return User{}, ErrInvalidCode // used by a parallel request, or sent to an older address
@@ -121,4 +113,84 @@ func (s *Service) VerifyEmail(ctx context.Context, u User, req VerifyCodeRequest
 	}
 	u.EmailVerifiedAt = &now
 	return u, nil
+}
+
+// SendPhoneCode texts a new code to the number in req, replacing any earlier phone code. The
+// number becomes u's phone only when the code is verified. Changing a verified phone is not
+// supported yet. Errors: ValidationError, ErrAlreadyVerified, ErrPhoneTaken.
+func (s *Service) SendPhoneCode(ctx context.Context, u User, req PhoneRequest) error {
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	if u.PhoneVerifiedAt != nil {
+		return ErrAlreadyVerified
+	}
+	phone, _ := normalizePhone(req.Phone) // Validate checked it
+	// Checked before sending, so nobody pays for an SMS that can never be confirmed;
+	// ConfirmPhone checks again (unique index) in case of a race.
+	taken, err := s.repo.PhoneTakenByOther(ctx, phone, u.ID)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return ErrPhoneTaken
+	}
+
+	code := newCode()
+	err = s.repo.SaveVerificationCode(ctx, VerificationCode{
+		UserID:    u.ID,
+		Channel:   ChannelPhone,
+		Target:    phone,
+		CodeHash:  hashCode(u.ID, ChannelPhone, code),
+		ExpiresAt: s.now().Add(codeTTL),
+	})
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("bidding.md code: %s. Valid %d min.", code, int(codeTTL.Minutes()))
+	if err := s.sms.Send(ctx, phone, text); err != nil {
+		return fmt.Errorf("user: send phone code to %s: %w", u.ID, err)
+	}
+	return nil
+}
+
+// VerifyPhone checks code against u's phone code and stores the number as u's verified phone.
+// It returns u with Phone and PhoneVerifiedAt set.
+// Errors: ValidationError, ErrAlreadyVerified, ErrInvalidCode, ErrPhoneTaken.
+func (s *Service) VerifyPhone(ctx context.Context, u User, req VerifyCodeRequest) (User, error) {
+	if err := req.Validate(); err != nil {
+		return User{}, err
+	}
+	if u.PhoneVerifiedAt != nil {
+		return User{}, ErrAlreadyVerified
+	}
+	now := s.now()
+	c, err := s.useCode(ctx, u.ID, ChannelPhone, req.Code, now)
+	if err != nil {
+		return User{}, err
+	}
+	if err := s.repo.ConfirmPhone(ctx, u.ID, now); errors.Is(err, ErrNotFound) {
+		return User{}, ErrInvalidCode // used by a parallel request
+	} else if err != nil {
+		return User{}, err // includes ErrPhoneTaken
+	}
+	u.Phone, u.PhoneVerifiedAt = c.Target, &now
+	return u, nil
+}
+
+// useCode spends one attempt on the user's code for ch and checks code against it.
+// Errors: ErrInvalidCode (wrong, expired, used up or never sent).
+func (s *Service) useCode(ctx context.Context, userID string, ch Channel, code string, now time.Time) (VerificationCode, error) {
+	c, err := s.repo.UseVerificationAttempt(ctx, userID, ch, maxCodeAttempts, now)
+	if errors.Is(err, ErrNotFound) {
+		return VerificationCode{}, ErrInvalidCode
+	}
+	if err != nil {
+		return VerificationCode{}, err
+	}
+	// Constant-time compare, like the password check: timing must not leak matching bytes.
+	if subtle.ConstantTimeCompare(c.CodeHash, hashCode(userID, ch, code)) != 1 {
+		return VerificationCode{}, ErrInvalidCode
+	}
+	return c, nil
 }

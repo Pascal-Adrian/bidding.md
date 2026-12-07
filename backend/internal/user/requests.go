@@ -59,7 +59,7 @@ func (r LoginRequest) Validate() error {
 	return errs.orNil()
 }
 
-// VerifyCodeRequest is the body of POST /api/auth/verify-email (and, later, verify-phone).
+// VerifyCodeRequest is the body of POST /api/auth/verify-email and /api/auth/verify-phone.
 type VerifyCodeRequest struct {
 	Code string `json:"code"`
 }
@@ -75,6 +75,55 @@ func (r VerifyCodeRequest) Validate() error {
 		return ValidationError{"code": fmt.Sprintf("must be %d digits", codeDigits)}
 	}
 	return nil
+}
+
+// PhoneRequest is the body of POST /api/auth/verify-phone/send.
+type PhoneRequest struct {
+	Phone string `json:"phone"`
+}
+
+// Validate accepts a Moldovan mobile number (see normalizePhone).
+func (r PhoneRequest) Validate() error {
+	if _, ok := normalizePhone(r.Phone); !ok {
+		return ValidationError{"phone": "must be a Moldovan mobile number, e.g. +373 69 123 456 or 069 123 456"}
+	}
+	return nil
+}
+
+// normalizePhone turns a Moldovan mobile number into E.164 (+373 and 8 digits), the form
+// stored in users.phone. Spaces, dashes, dots and parentheses are ignored; the number may be
+// written as +373…, 00373…, 373… or with the national 0 (0 69 123 456). Mobile numbers start
+// with 6 or 7 after the country code; landlines (2…) can't receive SMS and are rejected.
+func normalizePhone(s string) (string, bool) {
+	digits := make([]byte, 0, len(s))
+	for i, c := range []byte(s) {
+		switch {
+		case c >= '0' && c <= '9':
+			digits = append(digits, c)
+		case c == '+' && i == 0:
+		case c == ' ', c == '-', c == '.', c == '(', c == ')':
+		default:
+			return "", false
+		}
+	}
+	d := string(digits)
+	plus := strings.HasPrefix(s, "+")
+	switch {
+	case plus && strings.HasPrefix(d, "373"):
+		d = d[3:]
+	case plus: // another country code
+		return "", false
+	case strings.HasPrefix(d, "00373"):
+		d = d[5:]
+	case strings.HasPrefix(d, "373") && len(d) == 11:
+		d = d[3:]
+	case strings.HasPrefix(d, "0") && len(d) == 9:
+		d = d[1:]
+	}
+	if len(d) != 8 || (d[0] != '6' && d[0] != '7') {
+		return "", false
+	}
+	return "+373" + d, true
 }
 
 // ValidationError maps a JSON field name to what is wrong with it. HTTP turns it into 422.

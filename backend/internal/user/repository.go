@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
@@ -147,6 +148,38 @@ func (r *PostgresRepository) ConfirmEmail(ctx context.Context, userID string, no
 	n, err := r.q.ConfirmEmail(ctx, dbgen.ConfirmEmailParams{UserID: id, Now: pgtype.Timestamptz{Time: now, Valid: true}})
 	if err != nil {
 		return fmt.Errorf("user: confirm email: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *PostgresRepository) PhoneTakenByOther(ctx context.Context, phone, userID string) (bool, error) {
+	id, err := parseUUID(userID)
+	if err != nil {
+		return false, err
+	}
+	taken, err := r.q.PhoneTakenByOther(ctx, dbgen.PhoneTakenByOtherParams{Phone: pgtype.Text{String: phone, Valid: true}, UserID: id})
+	if err != nil {
+		return false, fmt.Errorf("user: phone taken by other: %w", err)
+	}
+	return taken, nil
+}
+
+func (r *PostgresRepository) ConfirmPhone(ctx context.Context, userID string, now time.Time) error {
+	id, err := parseUUID(userID)
+	if err != nil {
+		return err
+	}
+	n, err := r.q.ConfirmPhone(ctx, dbgen.ConfirmPhoneParams{UserID: id, Now: pgtype.Timestamptz{Time: now, Valid: true}})
+	// pgx reports Postgres errors as *pgconn.PgError; 23505 is unique_violation.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_phone_key" {
+		return ErrPhoneTaken
+	}
+	if err != nil {
+		return fmt.Errorf("user: confirm phone: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound

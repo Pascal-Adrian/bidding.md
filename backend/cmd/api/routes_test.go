@@ -38,7 +38,7 @@ type noDBRepo struct{ user.Repository }
 
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc := user.NewService(noDBRepo{}, nil, nil, discard)
+	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
 	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard)}
 }
 
@@ -61,6 +61,8 @@ func TestRoutes(t *testing.T) {
 		{name: "GET /api/auth/login not allowed", method: http.MethodGet, path: "/api/auth/login", wantStatus: http.StatusMethodNotAllowed},
 		{name: "POST /api/auth/verify-email/send without session", method: http.MethodPost, path: "/api/auth/verify-email/send", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/verify-email without session", method: http.MethodPost, path: "/api/auth/verify-email", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/verify-phone/send without session", method: http.MethodPost, path: "/api/auth/verify-phone/send", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/verify-phone without session", method: http.MethodPost, path: "/api/auth/verify-phone", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
@@ -324,6 +326,8 @@ func TestVerifyRateLimitByIP(t *testing.T) {
 	}{
 		{path: "/api/auth/verify-email/send", limit: sendCodeIPLimit},
 		{path: "/api/auth/verify-email", limit: checkCodeIPLimit},
+		{path: "/api/auth/verify-phone/send", limit: sendCodeIPLimit},
+		{path: "/api/auth/verify-phone", limit: checkCodeIPLimit},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

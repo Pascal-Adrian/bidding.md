@@ -53,6 +53,8 @@ package user {
     +SaveVerificationCode(ctx, c VerificationCode) error
     +UseVerificationAttempt(ctx, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error)
     +ConfirmEmail(ctx, userID string, now time.Time) error
+    +PhoneTakenByOther(ctx, phone, userID string) (bool, error)
+    +ConfirmPhone(ctx, userID string, now time.Time) error
   }
 
   class PostgresRepository {
@@ -64,11 +66,12 @@ package user {
     -repo Repository
     -events eventbus.Publisher
     -mailer mail.Sender
+    -sms sms.Sender
     -logger *slog.Logger
     -now func() time.Time
     -sessionTTL time.Duration
     -hashParams argonParams
-    +NewService(repo, events, mailer, logger) *Service
+    +NewService(repo, events, mailer, smsSender, logger) *Service
     +Register(ctx, req RegisterRequest) (Login, error)
     +Login(ctx, req LoginRequest) (Login, error)
     +Logout(ctx, token string) error
@@ -76,8 +79,11 @@ package user {
     +SubscribeVerification(sub eventbus.Subscriber) error
     +SendEmailCode(ctx, u User) error
     +VerifyEmail(ctx, u User, req VerifyCodeRequest) (User, error)
+    +SendPhoneCode(ctx, u User, req PhoneRequest) error
+    +VerifyPhone(ctx, u User, req VerifyCodeRequest) (User, error)
     -startSession(ctx, u User) (Login, error)
     -sendEmailCode(ctx, userID, email string) error
+    -useCode(ctx, userID string, ch Channel, code string, now time.Time) (VerificationCode, error)
   }
 
   class Handler {
@@ -90,6 +96,8 @@ package user {
     +Me(w, r)
     +SendEmailCode(w, r)
     +VerifyEmail(w, r)
+    +SendPhoneCode(w, r)
+    +VerifyPhone(w, r)
     +RequireAuth(next http.Handler) http.Handler
     -writeError(w, r, err error)
   }
@@ -109,6 +117,11 @@ package user {
   class LoginRequest {
     +Email string
     +Password string
+    +Validate() error
+  }
+
+  class PhoneRequest {
+    +Phone string
     +Validate() error
   }
 
@@ -136,7 +149,7 @@ package user {
     -keyLen uint32
   }
 
-  note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nverification.go: newCode, hashCode (crypto/rand, SHA-256)\nErrors: ErrNotFound, ErrEmailTaken, ErrInvalidCredentials,\nErrUnauthenticated, ErrInvalidCode, ErrAlreadyVerified" as Funcs
+  note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nverification.go: newCode, hashCode (crypto/rand, SHA-256)\nrequests.go: normalizePhone (Moldovan mobile → E.164)\nErrors: ErrNotFound, ErrEmailTaken, ErrPhoneTaken, ErrInvalidCredentials,\nErrUnauthenticated, ErrInvalidCode, ErrAlreadyVerified" as Funcs
 }
 
 package auth {
@@ -155,6 +168,15 @@ package eventbus {
   }
   interface Event <<interface>> {
     +EventName() string
+  }
+}
+
+package sms {
+  interface "Sender" as SMSSender <<interface>> {
+    +Send(ctx, to, text string) error
+  }
+  class LogSender {
+    -logger *slog.Logger
   }
 }
 
@@ -197,6 +219,9 @@ Service o--> Sender
 Service ..> Subscriber : SubscribeVerification
 Service ..> VerifyCodeRequest
 SMTPSender ..|> Sender
+Service o--> SMSSender
+Service ..> PhoneRequest
+LogSender ..|> SMSSender
 Sender ..> Message
 Login *--> User
 Handler o--> Service
@@ -205,4 +230,5 @@ UserRegistered ..|> Event
 RegisterRequest ..> ValidationError : Validate()
 LoginRequest ..> ValidationError : Validate()
 VerifyCodeRequest ..> ValidationError : Validate()
+PhoneRequest ..> ValidationError : Validate()
 @enduml

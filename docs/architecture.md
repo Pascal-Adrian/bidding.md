@@ -50,9 +50,10 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
 | `internal/platform/auth` | Caller identity in the request context (`Identity`, `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented |
+| `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen | implemented (mock only) |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
 | `internal/platform/ws` | WebSocket hub | planned |
-| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`). Next: phone verification, password reset, expired-session cleanup | in progress |
+| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). Next: password reset, expired-session cleanup | in progress |
 | `catalog` | Listings, categories, promotions, fees | planned |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
@@ -118,6 +119,7 @@ _Stub._
 |---|---|---|
 | PostgreSQL 16 | Primary data store | implemented (connection + health check) |
 | SMTP (Mailpit in dev) | Verification-code email, later all notification email | implemented: `internal/platform/mail.SMTPSender` behind the `mail.Sender` interface, configured by `SMTP_ADDR` / `MAIL_FROM` (Mailpit `mailpit:1025` in docker-compose, no auth). A production relay needs SMTP auth added (planned) |
+| SMS gateway | Phone verification codes | mock only: `internal/platform/sms.LogSender` behind the `sms.Sender` interface writes each message to the log; a real provider adapter is planned (production logs a startup warning while the mock is in use) |
 | BNM exchange rates (XML) | EUR ↔ MDL / USD display | planned (Adapter + caching Proxy) |
 | VIN decoder | Vehicle data | planned (mock adapter) |
 | Photo storage | Listing photos | planned (local disk behind a `Storage` interface, S3 later) |
@@ -131,7 +133,7 @@ own `repository.go`, so domain types never depend on sqlc/pgx types.
 
 | Table | Owner | Notes |
 |---|---|---|
-| `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified) |
+| `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified); `phone` (E.164) is set only by phone verification and is unique (`users_phone_key`; NULLs don't collide) |
 | `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at` (cleanup) |
 | `verification_codes` | `user` | key (`user_id`, `channel` enum `verification_channel`: `email`, `phone`), so one live code per channel and a new code replaces the old; `target` (address the code was sent to), `code_hash`, `attempts`, `expires_at` |
 
@@ -189,14 +191,16 @@ _Stub._
   - *Rate limiting:* `httpx.LimitByClientIP` (`go-chi/httprate`, in memory, keyed by chi's
     client IP, IPv6 grouped by /64) and `auth.LimitByUser` (same, keyed by the session's user
     ID, after `RequireAuth`): register 5/hour, login 10/minute per IP; sending an email code
-    10/hour per IP and 3/10 minutes per user; checking a code 30/10 minutes per IP and 10/10
+    10/hour per IP and 3/10 minutes per user; sending an SMS code 10/hour per IP and 3/day per
+    user (SMS costs money and can spam a phone); checking a code 30/10 minutes per IP and 10/10
     minutes per user. 429 with `Retry-After`. Password reset will use them too; bids will be
     limited per user ID.
   - *Verification codes:* 6 digits from `crypto/rand`, valid 15 minutes, 5 attempts per code
     (spent atomically in one `UPDATE`), stored as SHA-256 of user ID + channel + code and
     compared in constant time. The hash alone wouldn't resist an offline guess of 10^6 values;
     the expiry, attempt cap and rate limits are the protection. Wrong, expired and used-up codes
-    get the same answer (`invalid_code`).
+    get the same answer (`invalid_code`). A phone number already verified on another account is
+    refused before any SMS is sent (`phone_taken`, 409); the unique index catches a race.
   - *Request bodies:* one JSON object, unknown fields rejected, at most 1 MiB (`httpx.DecodeJSON`).
 - **Concurrency:** bid placement locks the auction row (`SELECT … FOR UPDATE`) (planned).
 - **i18n:** all UI strings in `web/apps/auto/src/locales/en.json`, read through `t()`.

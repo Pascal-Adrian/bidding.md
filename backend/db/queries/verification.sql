@@ -30,3 +30,23 @@ UPDATE users
 SET email_verified_at = @now
 FROM used
 WHERE users.id = @user_id AND users.email = used.target;
+
+-- name: PhoneTakenByOther :one
+-- Whether another user has already verified @phone.
+SELECT EXISTS (
+    SELECT 1 FROM users WHERE phone = @phone AND id <> @user_id
+);
+
+-- name: ConfirmPhone :execrows
+-- Deletes the phone code and stores the number it was sent to as the user's verified phone, in
+-- one statement. A number verified by someone else in the meantime fails with a unique
+-- violation (users_phone_key), and then the code is kept. 0 rows = the code was already used.
+WITH used AS (
+    DELETE FROM verification_codes
+    WHERE verification_codes.user_id = @user_id AND channel = 'phone'
+    RETURNING target
+)
+UPDATE users
+SET phone = used.target, phone_verified_at = @now
+FROM used
+WHERE users.id = @user_id;

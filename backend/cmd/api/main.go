@@ -16,6 +16,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
@@ -51,7 +52,12 @@ func run(ctx context.Context) error {
 	bus := eventbus.New(logger, eventbus.DefaultBufferSize)
 
 	mailer := mail.NewSMTPSender(cfg.SMTPAddr, cfg.MailFrom)
-	users := user.NewService(user.NewPostgresRepository(pool), bus, mailer, logger)
+	// No SMS provider yet: the mock logs each message (and its code) instead of sending it.
+	smsSender := sms.NewLogSender(logger)
+	if cfg.IsProduction() {
+		logger.Warn("SMS sender is the logging mock: phone codes are written to the log, not sent")
+	}
+	users := user.NewService(user.NewPostgresRepository(pool), bus, mailer, smsSender, logger)
 	if err := users.SubscribeVerification(bus); err != nil {
 		return err
 	}

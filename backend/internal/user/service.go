@@ -9,6 +9,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 )
 
 // DefaultSessionTTL is how long a login lasts. Fixed (not sliding): after 30 days the user
@@ -27,18 +28,20 @@ var (
 type Service struct {
 	repo       Repository
 	events     eventbus.Publisher
-	mailer     mail.Sender // verification codes
+	mailer     mail.Sender // email verification codes
+	sms        sms.Sender  // phone verification codes
 	logger     *slog.Logger
 	now        func() time.Time // time.Now; tests replace it to move the clock
 	sessionTTL time.Duration
 	hashParams argonParams // defaultParams; tests use cheaper ones
 }
 
-func NewService(repo Repository, events eventbus.Publisher, mailer mail.Sender, logger *slog.Logger) *Service {
+func NewService(repo Repository, events eventbus.Publisher, mailer mail.Sender, smsSender sms.Sender, logger *slog.Logger) *Service {
 	return &Service{
 		repo:       repo,
 		events:     events,
 		mailer:     mailer,
+		sms:        smsSender,
 		logger:     logger,
 		now:        time.Now,
 		sessionTTL: DefaultSessionTTL,

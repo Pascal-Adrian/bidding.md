@@ -132,6 +132,56 @@ func (r *fakeRepo) ConfirmEmail(_ context.Context, userID string, now time.Time)
 	return nil
 }
 
+func (r *fakeRepo) PhoneTakenByOther(_ context.Context, phone, userID string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, u := range r.users {
+		if u.Phone == phone && u.ID != userID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *fakeRepo) ConfirmPhone(_ context.Context, userID string, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := userID + ":" + string(ChannelPhone)
+	c, ok := r.codes[key]
+	if !ok {
+		return ErrNotFound
+	}
+	for _, u := range r.users { // the unique index on users.phone
+		if u.Phone == c.Target && u.ID != userID {
+			return ErrPhoneTaken
+		}
+	}
+	delete(r.codes, key)
+	for email, u := range r.users {
+		if u.ID == userID {
+			u.Phone, u.PhoneVerifiedAt = c.Target, &now
+			r.users[email] = u
+		}
+	}
+	return nil
+}
+
+// fakeSMS keeps sent texts by phone number.
+type fakeSMS struct {
+	mu   sync.Mutex
+	sent map[string]string // phone → last text
+}
+
+func (f *fakeSMS) Send(_ context.Context, to, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sent == nil {
+		f.sent = map[string]string{}
+	}
+	f.sent[to] = text
+	return nil
+}
+
 // fakeMailer keeps sent messages; err makes Send fail.
 type fakeMailer struct {
 	mu   sync.Mutex
@@ -172,7 +222,7 @@ func (p *recordingPublisher) Publish(_ context.Context, e eventbus.Event) error 
 // clock the test can move.
 func newTestService(pub eventbus.Publisher) (*Service, *fakeRepo, *time.Time) {
 	repo := newFakeRepo()
-	s := NewService(repo, pub, &fakeMailer{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := NewService(repo, pub, &fakeMailer{}, &fakeSMS{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.hashParams = cheapParams
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
@@ -181,6 +231,14 @@ func newTestService(pub eventbus.Publisher) (*Service, *fakeRepo, *time.Time) {
 
 // mailerOf returns the fakeMailer that newTestService installed.
 func mailerOf(s *Service) *fakeMailer { return s.mailer.(*fakeMailer) }
+
+// smsTo returns the last text the fakeSMS installed by newTestService sent to phone.
+func smsTo(s *Service, phone string) string {
+	f := s.sms.(*fakeSMS)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sent[phone]
+}
 
 func TestServiceRegister(t *testing.T) {
 	pub := &recordingPublisher{}

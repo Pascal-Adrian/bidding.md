@@ -27,13 +27,25 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
 
 Auth API (documented in `api/openapi.yaml`): `POST /api/auth/register`, `POST /api/auth/login`,
-`POST /api/auth/logout`, `GET /api/auth/me`; the session lives in an HttpOnly `session` cookie.
+`POST /api/auth/logout`, `GET /api/auth/me`, and verification: `POST /api/auth/verify-email/send`,
+`POST /api/auth/verify-email`, `POST /api/auth/verify-phone/send`, `POST /api/auth/verify-phone`.
+The session lives in an HttpOnly `session` cookie.
 Try it with curl (keeps the cookie in a jar; curl sends `Secure` cookies to `localhost`):
 
 ```sh
 curl -c jar -H 'Content-Type: application/json' \
   -d '{"email":"ana@example.md","password":"correct horse battery"}' localhost:8080/api/auth/register
 curl -b jar localhost:8080/api/auth/me
+```
+
+Verification codes in development: the email code (sent on register) is in the Mailpit inbox;
+there is no SMS provider yet, so the phone code is in the backend log (`sms (mock, not sent)`):
+
+```sh
+curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost:8080/api/auth/verify-email
+curl -b jar -H 'Content-Type: application/json' -d '{"phone":"069 123 456"}' localhost:8080/api/auth/verify-phone/send
+docker compose logs backend | grep 'sms (mock'
+curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost:8080/api/auth/verify-phone
 ```
 
 Make a user an admin (no endpoint does this yet):
