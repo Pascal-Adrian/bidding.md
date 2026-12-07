@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -204,5 +205,69 @@ func TestSubscribePasswordReset(t *testing.T) {
 	req := ResetPasswordRequest{Email: "ion@example.md", Code: codeIn(t, msg.Body), Password: newPassword}
 	if err := s.ResetPassword(ctx, req); err != nil || msg.To != "ion@example.md" {
 		t.Errorf("email to %q; ResetPassword with its code = %v; want ion@example.md, nil", msg.To, err)
+	}
+}
+
+// noLimit is a KeyLimiter that never limits; the real limits are tested in cmd/api.
+type noLimit struct{}
+
+func (noLimit) RespondOnLimit(http.ResponseWriter, *http.Request, string) bool { return false }
+
+// TestPasswordResetHandlers walks register → request a code (known and unknown email) →
+// wrong code → right code → old session gone → log in with the new password, through the real
+// handlers and a real bus.
+func TestPasswordResetHandlers(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := eventbus.New(discard, 0)
+	s, _, _ := newTestService(bus)
+	if err := s.SubscribePasswordReset(bus); err != nil {
+		t.Fatalf("SubscribePasswordReset: %v", err)
+	}
+	h := NewHandler(s, discard)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /register", h.Register)
+	mux.HandleFunc("POST /login", h.Login)
+	mux.Handle("GET /me", h.RequireAuth(http.HandlerFunc(h.Me)))
+	mux.HandleFunc("POST /password-reset/send", h.RequestPasswordReset(noLimit{}))
+	mux.HandleFunc("POST /password-reset", h.ResetPassword(noLimit{}))
+
+	rec := do(t, mux, http.MethodPost, "/register", `{"email":"ana@example.md","password":"correct horse battery"}`, nil)
+	oldSession := sessionCookie(rec)
+	if rec.Code != http.StatusCreated || oldSession == nil {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body)
+	}
+
+	for _, email := range []string{"nobody@example.md", "ana@example.md"} {
+		if rec := do(t, mux, http.MethodPost, "/password-reset/send", `{"email":"`+email+`"}`, nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("send to %s: status = %d %s, want 204 for known and unknown emails", email, rec.Code, rec.Body)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := bus.Shutdown(ctx); err != nil { // the code has been emailed after this
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if n := len(mailerOf(s).sent); n != 1 {
+		t.Fatalf("%d emails sent, want 1 (none for the unknown address)", n)
+	}
+	code := codeIn(t, mailerOf(s).last(t).Body)
+
+	rec = do(t, mux, http.MethodPost, "/password-reset", `{"email":"ana@example.md","code":"000000","password":"`+newPassword+`"}`, nil)
+	if rec.Code != http.StatusUnprocessableEntity || errorCode(t, rec) != "invalid_code" {
+		t.Fatalf("wrong code: %d %s, want 422 invalid_code", rec.Code, rec.Body)
+	}
+
+	rec = do(t, mux, http.MethodPost, "/password-reset", `{"email":"ana@example.md","code":"`+code+`","password":"`+newPassword+`"}`, oldSession)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("right code: %d %s, want 204", rec.Code, rec.Body)
+	}
+	if c := sessionCookie(rec); c == nil || c.MaxAge >= 0 {
+		t.Errorf("cookie after reset = %+v, want it deleted (MaxAge < 0)", c)
+	}
+	if rec := do(t, mux, http.MethodGet, "/me", "", oldSession); rec.Code != http.StatusUnauthorized {
+		t.Errorf("old session: GET /me = %d, want 401", rec.Code)
+	}
+	if rec := do(t, mux, http.MethodPost, "/login", `{"email":"ana@example.md","password":"`+newPassword+`"}`, nil); rec.Code != http.StatusOK {
+		t.Errorf("login with the new password: %d %s", rec.Code, rec.Body)
 	}
 }

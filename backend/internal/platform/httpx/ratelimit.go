@@ -34,3 +34,11 @@ func clientIPKey(r *http.Request) (string, error) {
 func TooManyRequests(w http.ResponseWriter, _ *http.Request) {
 	WriteError(w, http.StatusTooManyRequests, Error{Code: "rate_limited", Message: "too many requests, try again later"})
 }
+
+// NewKeyLimiter returns a limiter for a key that is only known inside the handler, after the
+// body is decoded, such as the email of a password reset (no session to key on). The handler
+// calls RespondOnLimit(w, r, key): past n requests per window for that key it answers 429 with
+// Retry-After and our JSON error body, like LimitByClientIP. Same in-memory counter.
+func NewKeyLimiter(n int, window time.Duration) *httprate.RateLimiter {
+	return httprate.NewRateLimiter(n, window, httprate.WithLimitHandler(TooManyRequests))
+}

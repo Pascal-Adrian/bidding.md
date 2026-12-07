@@ -254,6 +254,68 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/password-reset/send:
+    post:
+      summary: Email a password reset code
+      description: >
+        If the email has an account, emails a 6-digit code (valid 15 minutes, 5 attempts),
+        replacing any earlier reset code. The answer is 204 whether or not the email has an
+        account, and the email is sent after the answer, so neither the status nor the timing
+        tells which emails exist. No session needed.
+        Rate limits: 10 per hour per client IP, 3 per 10 minutes per email (unknown emails count
+        too).
+      operationId: requestPasswordReset
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordResetCodeRequest"
+      responses:
+        "204":
+          description: Code emailed if the account exists
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/password-reset:
+    post:
+      summary: Set a new password with the emailed code
+      description: >
+        Checks the code from /auth/password-reset/send, stores the new password, deletes every
+        session of the account (all devices are logged out) and marks the email verified (the
+        code proved it). The browser's session cookie is deleted too: the user logs in again
+        with the new password. Every call uses one of the code's 5 attempts, right or wrong.
+        Rate limits: 30 per 10 minutes per client IP, 10 per 10 minutes per email.
+      operationId: resetPassword
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "204":
+          description: Password changed and every session ended
+          headers:
+            Set-Cookie:
+              description: "session=; Max-Age=0 (deletes the cookie)"
+              schema:
+                type: string
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: >
+            A field is invalid (code validation_failed, with fields), or the code is wrong,
+            expired, used up or never sent, or the email has no account (code invalid_code: the
+            same answer, so it doesn't reveal which emails exist)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
   securitySchemes:
     sessionCookie:
@@ -335,6 +397,33 @@ components:
         password:
           type: string
           maxLength: 128
+    PasswordResetCodeRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+    ResetPasswordRequest:
+      type: object
+      required: [email, code, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: The 6 digits from the email
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: The new password; same rules as RegisterRequest.password
     PhoneRequest:
       type: object
       required: [phone]

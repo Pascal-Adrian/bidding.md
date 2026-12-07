@@ -23,7 +23,7 @@ type routerDeps struct {
 }
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
-// Password reset joins this list when it is added; verification limits are below.
+// Verification and password reset limits are below.
 const (
 	registerLimit  = 5 // per registerWindow
 	registerWindow = time.Hour
@@ -45,6 +45,16 @@ const (
 	// 3 per day per user (and the same per-IP limit as email). Checking uses the limits above.
 	sendSMSUserLimit  = 3
 	sendSMSUserWindow = 24 * time.Hour
+)
+
+// Password reset has no session, so instead of per user it is limited per email (the key the
+// handler reads from the body), with the same budgets as email verification: sending 3 per
+// 10 minutes and guessing 10 per 10 minutes per email, and the per-IP limits above. Unknown
+// emails are counted too, so a 429 doesn't reveal whether an account exists.
+const (
+	resetSendEmailLimit  = sendCodeUserLimit
+	resetSendEmailWindow = sendCodeUserWindow
+	resetCheckEmailLimit = checkCodeUserLimit
 )
 
 // newRouter builds the HTTP handler with global middleware and all routes.
@@ -122,6 +132,10 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 				deps.Users.RequireAuth,
 				auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
 			).Post("/verify-phone", deps.Users.VerifyPhone)
+			r.With(httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow)).Post("/password-reset/send",
+				deps.Users.RequestPasswordReset(httpx.NewKeyLimiter(resetSendEmailLimit, resetSendEmailWindow)))
+			r.With(httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow)).Post("/password-reset",
+				deps.Users.ResetPassword(httpx.NewKeyLimiter(resetCheckEmailLimit, checkCodeWindow)))
 		})
 	})
 

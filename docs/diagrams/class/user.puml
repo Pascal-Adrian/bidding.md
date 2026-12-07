@@ -104,6 +104,8 @@ package user {
     +VerifyEmail(w, r)
     +SendPhoneCode(w, r)
     +VerifyPhone(w, r)
+    +RequestPasswordReset(perEmail KeyLimiter) http.HandlerFunc
+    +ResetPassword(perEmail KeyLimiter) http.HandlerFunc
     +RequireAuth(next http.Handler) http.Handler
     -writeError(w, r, err error)
   }
@@ -134,6 +136,10 @@ package user {
   class VerifyCodeRequest {
     +Code string
     +Validate() error
+  }
+
+  interface KeyLimiter {
+    +RespondOnLimit(w, r, key string) bool
   }
 
   class ValidationError <<map[string]string>> {
@@ -260,6 +266,7 @@ LogSender ..|> SMSSender
 Sender ..> Message
 Login *--> User
 Handler o--> Service
+Handler ..> KeyLimiter : password reset, per email
 Handler ..> Identity : puts in context
 UserRegistered ..|> Event
 PasswordResetRequested ..|> Event

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -63,6 +64,8 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/auth/verify-email without session", method: http.MethodPost, path: "/api/auth/verify-email", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/verify-phone/send without session", method: http.MethodPost, path: "/api/auth/verify-phone/send", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/verify-phone without session", method: http.MethodPost, path: "/api/auth/verify-phone", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/password-reset/send needs a body", method: http.MethodPost, path: "/api/auth/password-reset/send", wantStatus: http.StatusBadRequest},
+		{name: "POST /api/auth/password-reset needs a body", method: http.MethodPost, path: "/api/auth/password-reset", wantStatus: http.StatusBadRequest},
 		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
@@ -348,6 +351,59 @@ func TestVerifyRateLimitByIP(t *testing.T) {
 			if got := post(); got != http.StatusTooManyRequests {
 				t.Errorf("request %d: status = %d, want 429", tt.limit+1, got)
 			}
+		})
+	}
+}
+
+// TestPasswordResetRateLimit checks both limits on the password reset routes: per client IP
+// (each request uses another email, so only the IP budget runs out) and per email (the same
+// email from different IPs). The emails are invalid (→ 422), so nothing reaches the database;
+// the limiters count the requests anyway because they run first.
+func TestPasswordResetRateLimit(t *testing.T) {
+	tests := []struct {
+		path       string
+		ipLimit    int
+		emailLimit int
+	}{
+		{path: "/api/auth/password-reset/send", ipLimit: sendCodeIPLimit, emailLimit: resetSendEmailLimit},
+		{path: "/api/auth/password-reset", ipLimit: checkCodeIPLimit, emailLimit: resetCheckEmailLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+			post := func(remoteAddr, email string) int {
+				req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(`{"email":"`+email+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = remoteAddr
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec.Code
+			}
+
+			t.Run("per IP", func(t *testing.T) {
+				for i := range tt.ipLimit {
+					if got := post("203.0.113.7:1000", fmt.Sprintf("user%d@", i)); got != http.StatusUnprocessableEntity {
+						t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, got)
+					}
+				}
+				if got := post("203.0.113.7:1000", "fresh@"); got != http.StatusTooManyRequests {
+					t.Errorf("request %d from the same IP: status = %d, want 429", tt.ipLimit+1, got)
+				}
+			})
+			t.Run("per email", func(t *testing.T) {
+				for i := range tt.emailLimit {
+					if got := post(fmt.Sprintf("198.51.100.%d:1000", i+1), "Victim@"); got != http.StatusUnprocessableEntity {
+						t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, got)
+					}
+				}
+				// Same email in another case: the key is the normalized email.
+				if got := post("198.51.100.200:1000", " victim@ "); got != http.StatusTooManyRequests {
+					t.Errorf("request %d for the same email: status = %d, want 429", tt.emailLimit+1, got)
+				}
+				if got := post("198.51.100.201:1000", "other@"); got != http.StatusUnprocessableEntity {
+					t.Errorf("other email: status = %d, want 422 (own budget)", got)
+				}
+			})
 		})
 	}
 }

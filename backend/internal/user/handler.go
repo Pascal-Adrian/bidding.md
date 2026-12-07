@@ -169,6 +169,58 @@ func (h *Handler) VerifyPhone(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, toResponse(u))
 }
 
+// KeyLimiter caps requests per key inside a handler; *httprate.RateLimiter (from
+// httpx.NewKeyLimiter) implements it. Password reset has no session to limit by, so it limits
+// by the email in the body, which is only known after decoding.
+type KeyLimiter interface {
+	// RespondOnLimit counts a request for key; over the limit it writes the 429 and returns true.
+	RespondOnLimit(w http.ResponseWriter, r *http.Request, key string) bool
+}
+
+// RequestPasswordReset returns the handler for POST /api/auth/password-reset/send: emails a
+// reset code if the email has an account; 204 either way. perEmail caps requests per email,
+// counted for unknown emails too, so a 429 doesn't tell which emails exist either.
+func (h *Handler) RequestPasswordReset(perEmail KeyLimiter) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req PasswordResetCodeRequest
+		if err := httpx.DecodeJSON(w, r, &req); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+			return
+		}
+		if perEmail.RespondOnLimit(w, r, normalizeEmail(req.Email)) {
+			return
+		}
+		if err := h.svc.RequestPasswordReset(r.Context(), req); err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// ResetPassword returns the handler for POST /api/auth/password-reset: checks the emailed
+// code, sets the new password and ends every session of the account; 204. It also drops this
+// browser's cookie, whose session (if any) no longer exists: the user logs in again.
+// perEmail caps the guesses per email (each code also dies after 5).
+func (h *Handler) ResetPassword(perEmail KeyLimiter) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req ResetPasswordRequest
+		if err := httpx.DecodeJSON(w, r, &req); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+			return
+		}
+		if perEmail.RespondOnLimit(w, r, normalizeEmail(req.Email)) {
+			return
+		}
+		if err := h.svc.ResetPassword(r.Context(), req); err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		clearSessionCookie(w)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // currentUser returns the User that RequireAuth stored. If there is none (the route was
 // registered without RequireAuth) it answers 401 and returns ok = false.
 func currentUser(w http.ResponseWriter, r *http.Request) (User, bool) {
