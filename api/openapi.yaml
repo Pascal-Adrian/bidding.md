@@ -28,6 +28,423 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
               example: { status: unavailable, db: down }
+  /categories:
+    get:
+      summary: Category tree
+      description: |
+        Public. The whole category tree (seeded: Vehicles → Cars → body types), top-level
+        categories first, siblings in display order. Every node has `children`; a leaf has `[]`.
+      operationId: getCategories
+      responses:
+        "200":
+          description: The category tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CategoriesResponse"
+              example:
+                categories:
+                  - id: 1
+                    slug: vehicles
+                    name: Vehicles
+                    children:
+                      - id: 2
+                        slug: cars
+                        name: Cars
+                        children:
+                          - { id: 3, slug: sedan, name: Sedan, children: [] }
+                          - { id: 4, slug: hatchback, name: Hatchback, children: [] }
+        "500":
+          description: Database error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /search:
+    get:
+      summary: Search approved car listings (public)
+      description: |
+        Filters, sort and paging in the query string; a filter left out doesn't filter. List
+        filters take repeated or comma-separated values (`fuel=diesel&fuel=lpg` or
+        `fuel=diesel,lpg`); unknown values match nothing. Prices are compared in EUR: USD
+        and MDL listings are converted (placeholder rates until the BNM exchange-rate adapter
+        exists). Unknown query parameters are ignored.
+
+        **Until the auction module exists:** every approved listing is `upcoming`; `live`,
+        `ending_today` and `results` return no items; `ending_soonest` orders by approval time
+        (approved first = auctioned first); `startsAt` / `endsAt` are null and `price` is the
+        start (or buy-now) price.
+      operationId: searchListings
+      tags: [search]
+      parameters:
+        - { name: make, in: query, schema: { type: string, maxLength: 40 }, description: "Exact, any case", example: BMW }
+        - { name: model, in: query, schema: { type: string, maxLength: 60 }, description: "Prefix, any case: Passat finds Passat B8 Variant" }
+        - { name: yearMin, in: query, schema: { type: integer, minimum: 1900, maximum: 2100 } }
+        - { name: yearMax, in: query, schema: { type: integer, minimum: 1900, maximum: 2100 } }
+        - { name: priceMin, in: query, schema: { type: integer, format: int64, minimum: 0 }, description: EUR minor units (cents) }
+        - { name: priceMax, in: query, schema: { type: integer, format: int64, minimum: 0 }, description: EUR minor units (cents) }
+        - { name: mileageMax, in: query, schema: { type: integer, minimum: 0, maximum: 2000000 }, description: km }
+        - { name: fuel, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true, example: [diesel, hybrid] }
+        - { name: gearbox, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: drivetrain, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: region, in: query, schema: { type: array, items: { type: string } }, style: form, explode: true, description: Region slugs, e.g. chisinau }
+        - { name: sector, in: query, schema: { type: string }, description: "Sector or locality slug, e.g. botanica" }
+        - { name: noReserve, in: query, schema: { type: boolean }, description: Only auctions without a reserve }
+        - name: status
+          in: query
+          schema: { type: string, enum: [live, ending_today, upcoming, results] }
+          description: List tab; left out = every approved listing
+        - name: sort
+          in: query
+          schema: { type: string, enum: [ending_soonest, newest, price_asc, price_desc, year_desc, mileage_asc], default: ending_soonest }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 48, default: 24 } }
+      responses:
+        "200":
+          description: One page of listing cards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/SearchCard" }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  total: { type: integer, description: Matches over all pages }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /listings:
+    post:
+      summary: Create a car listing (draft)
+      description: |
+        The whole car listing as the sell form sends it. Validated by CarListingBuilder.Build:
+        every invalid field comes back at once in `fields`. The title is derived
+        ("<year> <make> <model>") and the category comes from `body`. There is no customs
+        field: every car sold is customs-cleared. Prices are minor units of `currency`.
+      operationId: createListing
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CarListingRequest"
+      responses:
+        "201":
+          description: The new draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CarListing"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /listings/mine:
+    get:
+      summary: The seller's car listings, newest first
+      operationId: listMyListings
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Every status (draft, pending_review, approved, rejected)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listings]
+                properties:
+                  listings:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CarListing"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /listings/{listingID}:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    get:
+      summary: A car listing (its seller or an admin)
+      description: Anyone else gets 404, so IDs can't be probed. Public listing pages come later.
+      operationId: getListing
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The listing with its photos (reserve included)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CarListing"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+    put:
+      summary: Replace a car listing (draft or rejected only)
+      operationId: updateListing
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CarListingRequest"
+      responses:
+        "200":
+          description: The updated listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CarListing"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotEditable" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      summary: Delete a listing (draft or rejected only), with its photos
+      operationId: deleteListing
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotEditable" }
+  /listings/{listingID}/submit:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    post:
+      summary: Send a draft or rejected listing to admin review
+      description: Needs a verified email and phone, and at least 5 photos. No body.
+      operationId: submitListing
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The listing, now pending_review
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListingSummary"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: Email or phone not verified (code verification_required)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotEditable" }
+        "422":
+          description: Fewer than 5 photos (code validation_failed, field photos)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /listings/{listingID}/photos:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    post:
+      summary: Upload a photo (draft or rejected listing)
+      description: |
+        multipart/form-data with the image in the `photo` field. JPEG or PNG (checked from
+        the bytes), at most 10 MB, at least 480 px on the shorter side, at most 30 photos per
+        listing, at most 30 megapixels. Appended after the last photo (position 0 = main photo).
+        The server re-encodes every photo (JPEG quality 90): all metadata is removed (EXIF with
+        GPS position and camera serial, XMP, comments, colour profiles, PNG text chunks) and a
+        JPEG's EXIF orientation is applied to the pixels, so width and height in the response
+        are those of the upright photo. The uploaded file name is ignored. This route has a
+        2-minute timeout instead of 10 s, and a limit of 100 uploads per hour per user.
+      operationId: uploadPhoto
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo]
+              properties:
+                photo:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: The stored photo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Photo"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotEditable" }
+        "413":
+          description: Photo over 10 MB (code too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { description: Not multipart/form-data }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /listings/{listingID}/photos/order:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    put:
+      summary: Reorder the photos (first = main photo)
+      operationId: reorderPhotos
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [photoIds]
+              properties:
+                photoIds:
+                  type: array
+                  description: Every photo ID of the listing, exactly once, in the new order
+                  minItems: 1
+                  maxItems: 30
+                  uniqueItems: true
+                  items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The photos in their new order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [photos]
+                properties:
+                  photos:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Photo"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotEditable" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /listings/{listingID}/photos/{photoID}:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+      - name: photoID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      summary: Delete a photo (draft or rejected listing); later photos move up
+      operationId: deletePhoto
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotEditable" }
+  /admin/listings:
+    get:
+      summary: Review queue (admins)
+      description: Listings in a status, oldest submission first, at most 200.
+      operationId: listListingsForReview
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ListingStatus"
+          description: Default pending_review
+      responses:
+        "200":
+          description: The listings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listings]
+                properties:
+                  listings:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ListingSummary"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /admin/listings/{listingID}/approve:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    post:
+      summary: Approve a pending listing (admins); publishes ListingApproved
+      operationId: approveListing
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The approved listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListingSummary"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotPendingReview" }
+  /admin/listings/{listingID}/reject:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    post:
+      summary: Reject a pending listing with a reason (admins); publishes ListingRejected
+      description: The seller sees the reason, can edit the listing and submit it again.
+      operationId: rejectListing
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+                  example: Photos are blurry; add a photo of the odometer.
+      responses:
+        "200":
+          description: The rejected listing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListingSummary"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409": { $ref: "#/components/responses/NotPendingReview" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /auth/register:
     post:
       summary: Create an account and log in
@@ -317,6 +734,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
 components:
+  parameters:
+    ListingID:
+      name: listingID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
   securitySchemes:
     sessionCookie:
       type: apiKey
@@ -367,6 +790,30 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     Unauthenticated:
       description: No valid session cookie (code unauthenticated)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Logged in but not allowed, e.g. not an admin (code forbidden)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ListingNotFound:
+      description: No such listing, or not yours (code not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotEditable:
+      description: The listing is pending_review or approved and can't be changed (code not_editable)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotPendingReview:
+      description: The listing isn't waiting for review (code not_pending_review)
       content:
         application/json:
           schema:
@@ -467,6 +914,163 @@ components:
           type: string
           format: date-time
           description: UTC
+    CategoriesResponse:
+      type: object
+      required: [categories]
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/Category"
+    Category:
+      type: object
+      required: [id, slug, name, children]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          description: Stable, URL-safe; use it (not id) in links and filters
+          example: sedan
+        name:
+          type: string
+          description: English display name
+          example: Sedan
+        children:
+          type: array
+          description: Subcategories in display order; empty for a leaf
+          items:
+            $ref: "#/components/schemas/Category"
+    ListingStatus:
+      type: string
+      enum: [draft, pending_review, approved, rejected]
+      description: draft → pending_review → approved, or → rejected → (edit) → pending_review
+    ListingType:
+      type: string
+      enum: [english_auction, reserve_auction, buy_it_now]
+    Currency:
+      type: string
+      enum: [EUR, USD, MDL]
+    CarListingRequest:
+      type: object
+      description: |
+        Prices are integer minor units (cents, bani) of currency. Which prices are required
+        depends on type: english_auction startPrice; reserve_auction startPrice and a
+        reservePrice above it; buy_it_now buyNowPrice only. Each price is at most 100 million
+        (10000000000 minor units). Unknown fields are rejected.
+      required: [type, make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region]
+      properties:
+        type: { $ref: "#/components/schemas/ListingType" }
+        currency:
+          allOf: [{ $ref: "#/components/schemas/Currency" }]
+          description: Empty = EUR
+        startPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1000000 }
+        reservePrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1500000 }
+        buyNowPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000 }
+        make: { type: string, maxLength: 40, example: Volkswagen }
+        model: { type: string, maxLength: 60, example: Passat B8 Variant }
+        year: { type: integer, minimum: 1950, description: At most next year, example: 2018 }
+        mileageKm: { type: integer, minimum: 0, maximum: 2000000 }
+        fuel: { type: string, enum: [petrol, diesel, lpg, hybrid, plug_in_hybrid, electric] }
+        gearbox: { type: string, enum: [manual, automatic] }
+        drivetrain: { type: string, enum: [fwd, rwd, awd] }
+        body: { type: string, description: Slug of a body-type category under Cars (GET /categories), example: wagon }
+        engineCc: { type: integer, description: 0 for electric, otherwise 50–10000, example: 1968 }
+        powerHp: { type: integer, minimum: 1, maximum: 2000 }
+        color: { type: string, enum: [black, white, silver, grey, blue, red, green, brown, beige, yellow, orange, other] }
+        vin: { type: string, pattern: "^[A-HJ-NPR-Z0-9]{17}$", description: Upper-cased by the server, example: WVWZZZ3CZJE123456 }
+        steering: { type: string, enum: [left, right] }
+        region: { type: string, description: Moldovan region slug, example: chisinau }
+        sector: { type: string, maxLength: 60, description: Required in Chișinău (botanica, buiucani, centru, ciocana, riscani); optional locality elsewhere }
+        highlights: { type: string, maxLength: 100, example: "2.0 TDI, DSG, one owner" }
+        description: { type: string }
+    Car:
+      type: object
+      required: [make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region, sector, highlights]
+      properties:
+        make: { type: string }
+        model: { type: string }
+        year: { type: integer }
+        mileageKm: { type: integer }
+        fuel: { type: string }
+        gearbox: { type: string }
+        drivetrain: { type: string }
+        body: { type: string }
+        engineCc: { type: integer }
+        powerHp: { type: integer }
+        color: { type: string }
+        vin: { type: string }
+        steering: { type: string }
+        region: { type: string }
+        sector: { type: string }
+        highlights: { type: string }
+    Photo:
+      type: object
+      required: [id, url, position, width, height]
+      properties:
+        id: { type: string, format: uuid }
+        url: { type: string, example: /media/listings/0b9f…/YRKNKKI2QLK2OW7YOEKUJLNCZO.jpg }
+        position: { type: integer, description: 0 = main photo }
+        width: { type: integer }
+        height: { type: integer }
+    CarListing:
+      type: object
+      description: A car listing as its seller or an admin sees it (reservePrice included).
+      required: [id, status, type, title, description, currency, createdAt, car, photos]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/ListingStatus" }
+        rejectionReason: { type: string, description: Only when status is rejected }
+        type: { $ref: "#/components/schemas/ListingType" }
+        title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
+        description: { type: string }
+        currency: { $ref: "#/components/schemas/Currency" }
+        startPrice: { type: integer, format: int64 }
+        reservePrice: { type: integer, format: int64 }
+        buyNowPrice: { type: integer, format: int64 }
+        createdAt: { type: string, format: date-time }
+        car: { $ref: "#/components/schemas/Car" }
+        photos:
+          type: array
+          items: { $ref: "#/components/schemas/Photo" }
+    ListingSummary:
+      type: object
+      description: Generic view of a listing (no car fields), used by submit and the admin review.
+      required: [id, status, type, title, sellerId, categoryId, currency, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/ListingStatus" }
+        type: { $ref: "#/components/schemas/ListingType" }
+        title: { type: string }
+        sellerId: { type: string, format: uuid }
+        categoryId: { type: integer }
+        currency: { $ref: "#/components/schemas/Currency" }
+        startPrice: { type: integer, format: int64 }
+        reservePrice: { type: integer, format: int64 }
+        buyNowPrice: { type: integer, format: int64 }
+        rejectionReason: { type: string }
+        createdAt: { type: string, format: date-time }
+    SearchCard:
+      type: object
+      description: What the ListingCard (docs/design.md) shows.
+      required: [id, type, title, highlights, region, sector, photoUrl, status, startsAt, endsAt, price, currency, priceEur, priceIsBid, noReserve]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/ListingType" }
+        title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
+        highlights: { type: string, example: "2.0 TDI, DSG, full service history, one owner" }
+        region: { type: string, example: chisinau }
+        sector: { type: string, example: botanica }
+        photoUrl: { type: string, nullable: true, description: Main photo (position 0) }
+        status: { type: string, enum: [live, ending_today, upcoming, results] }
+        startsAt: { type: string, format: date-time, nullable: true }
+        endsAt: { type: string, format: date-time, nullable: true }
+        price: { type: integer, format: int64, description: "Minor units of currency: the current bid, else the start price, else the buy-now price" }
+        currency: { $ref: "#/components/schemas/Currency" }
+        priceEur: { type: integer, format: int64, description: price in EUR minor units }
+        priceIsBid: { type: boolean, description: price is the current bid }
+        noReserve: { type: boolean }
     ErrorResponse:
       type: object
       required: [error]

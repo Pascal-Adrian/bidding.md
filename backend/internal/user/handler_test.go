@@ -2,6 +2,7 @@ package user
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,7 +27,7 @@ func newTestHandler(t *testing.T) http.Handler {
 	mux.Handle("GET /me", h.RequireAuth(http.HandlerFunc(h.Me)))
 	mux.Handle("GET /whoami", h.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := auth.FromContext(r.Context())
-		w.Write([]byte(id.UserID + " " + id.Role))
+		w.Write([]byte(fmt.Sprintf("%s %s %t", id.UserID, id.Role, id.Verified)))
 	})))
 	return mux
 }
@@ -86,8 +87,8 @@ func TestAuthFlow(t *testing.T) {
 	if rec := do(t, h, http.MethodGet, "/me", "", c); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), u.ID) {
 		t.Errorf("me: status = %d, body %s; want 200 with user %s", rec.Code, rec.Body, u.ID)
 	}
-	if rec := do(t, h, http.MethodGet, "/whoami", "", c); rec.Body.String() != u.ID+" user" {
-		t.Errorf("auth.Identity = %q, want %q", rec.Body, u.ID+" user")
+	if rec := do(t, h, http.MethodGet, "/whoami", "", c); rec.Body.String() != u.ID+" user false" {
+		t.Errorf("auth.Identity = %q, want %q (not verified yet)", rec.Body, u.ID+" user false")
 	}
 
 	rec = do(t, h, http.MethodPost, "/logout", "", c)

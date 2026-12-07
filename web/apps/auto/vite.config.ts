@@ -25,6 +25,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: backend, changeOrigin: true },
       '/ws': { target: backend, ws: true, changeOrigin: true },
+      '/media': { target: backend, changeOrigin: true }, // uploaded photos
     },
   },
   // Vitest reuses this file, so tests run through the same plugins as the app

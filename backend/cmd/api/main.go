@@ -12,12 +12,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle/vinmock"
 )
 
 func main() {
@@ -65,9 +70,26 @@ func run(ctx context.Context) error {
 		return err
 	}
 
+	// Listing photos on local disk, served by this binary at /media (S3 later, same interface).
+	media, err := storage.NewLocalDisk(cfg.MediaDir, mediaURLPrefix)
+	if err != nil {
+		return err
+	}
+	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool), media, bus, logger)
+	// No VIN provider yet: the mock adapter answers for a few sample VINs.
+	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
+
+	deps := routerDeps{
+		DB:       pool,
+		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
+		Catalog:  catalog.NewHandler(catalogSvc, logger),
+		Vehicles: vehicle.NewHandler(vehicles, logger),
+		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
+		Media:    media.Handler(),
+	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           newRouter(logger, cfg, routerDeps{DB: pool, Users: user.NewHandler(users, logger, cfg.IsProduction())}),
+		Handler:           newRouter(logger, cfg, deps),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -111,6 +133,12 @@ func run(ctx context.Context) error {
 }
 
 // newLogger returns a JSON logger in production and a human-readable text logger in development.
+// carListingStore connects the vehicle module's ListingStore port to catalog's repository, on
+// the pool or on the transaction vehicle writes the cars row in.
+func carListingStore(db vehicle.DB) vehicle.ListingStore {
+	return catalog.NewPostgresRepository(db)
+}
+
 func newLogger(cfg config.Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	if cfg.IsProduction() {

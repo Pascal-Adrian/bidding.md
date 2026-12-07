@@ -21,7 +21,8 @@ func TestLoadFrom(t *testing.T) {
 			name: "defaults",
 			env:  map[string]string{},
 			want: Config{Env: EnvDevelopment, HTTPAddr: ":8080", DatabaseURL: testDBURL, LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second,
-				TrustedProxies: []string{"127.0.0.1/8", "::1/128"}, SMTPAddr: "localhost:1025", MailFrom: "bidding.md <no-reply@bidding.md>"},
+				TrustedProxies: []string{"127.0.0.1/8", "::1/128"}, SMTPAddr: "localhost:1025", MailFrom: "bidding.md <no-reply@bidding.md>",
+				MediaDir: "./data/media"},
 		},
 		{
 			name: "all set",
@@ -34,6 +35,7 @@ func TestLoadFrom(t *testing.T) {
 				"TRUSTED_PROXIES":      "172.18.0.0/16",
 				"SMTP_ADDR":            "mailpit:1025",
 				"MAIL_FROM":            "no-reply@auto.bidding.md",
+				"MEDIA_DIR":            "/data/media",
 			},
 			want: Config{
 				Env: EnvProduction, HTTPAddr: "127.0.0.1:9000", DatabaseURL: testDBURL, LogLevel: slog.LevelDebug, ShutdownTimeout: 3 * time.Second,
@@ -41,6 +43,7 @@ func TestLoadFrom(t *testing.T) {
 				TrustedProxies:     []string{"172.18.0.0/16"},
 				SMTPAddr:           "mailpit:1025",
 				MailFrom:           "no-reply@auto.bidding.md",
+				MediaDir:           "/data/media",
 			},
 		},
 		{name: "missing DATABASE_URL", env: map[string]string{}, noDB: true, wantErr: true},

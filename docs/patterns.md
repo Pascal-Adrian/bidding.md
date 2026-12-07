@@ -11,18 +11,18 @@ it. A pattern is only described once it exists in the code.
 
 | Category | Pattern | Where | Status |
 |---|---|---|---|
-| Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | planned |
+| Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
 | Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | planned |
-| Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | planned |
+| Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
-| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | planned |
-| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
+| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider); BNM, payment, shipping planned |
+| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
-| Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | planned |
+| Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
-| Behavioral | State | `auction`: lifecycle, one type per state | planned |
-| Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | planned |
+| Behavioral | State | `auction`: lifecycle, one type per state | planned (the review part, draft → pending_review → approved/rejected, is a plain `listings.status` column in `catalog` for now and moves into the State pattern when it is built) |
+| Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (fees per category); bid increments planned |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
 | Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |
 
@@ -59,9 +59,431 @@ Go has no classes or inheritance, so diagrams follow one fixed mapping:
 
 ## Creational
 
-_No patterns implemented yet._
+## Factory Method — Creational
+**Problem:** a car can be sold three ways, and each way needs different prices and behaves
+differently later. An **English auction** (no reserve) needs a start price, and the seller must
+sell to the highest bidder. A **reserve auction** also needs a hidden reserve above the start
+price, and sells only if the high bid reaches it (otherwise: negotiation). A **Buy-It-Now**
+listing has one fixed price and takes no bids. Whoever creates a listing (the sell form today,
+relisting and seller templates later, and the repository every time it loads a row) should ask
+for "a listing of type X with these prices" and get back an object that already knows its rules,
+without a `switch type` in each of those places.
+
+**Where:** `backend/internal/catalog/listing.go` (`Listing`, `ListingFactory`, the three
+factories and products, `NewListing`); `backend/internal/catalog/repository.go`
+(`CreateListing`, `ListingByID`, `toListing`); `backend/internal/platform/money/money.go`
+(`Money`, `Currency`); `backend/db/migrations/00007_listings.sql`;
+`backend/db/queries/listings.sql`.
+
+**How:**
+
+| Factory Method role | Go type | Notes |
+|---|---|---|
+| Product | `Listing` interface | `Type`, `Core`, `Prices`, `AcceptsBids`, `ReserveMet` |
+| ConcreteProduct | `*EnglishAuction`, `*ReserveAuction`, `*BuyItNow` | unexported fields, built only by their factory, so an invalid one can't exist |
+| Creator | `ListingFactory` interface | declares the factory method `New(core Core, p Prices) (Listing, error)` |
+| ConcreteCreator | `EnglishAuctionFactory`, `ReserveAuctionFactory`, `BuyItNowFactory` | each checks the prices its type needs and returns its product |
+| Client | `NewListing`, `PostgresRepository` | pick the creator for a `ListingType`; never name a concrete product |
+
+Go has no subclasses to override a method, so each ConcreteCreator is its own (empty) struct
+that implements the `ListingFactory` interface. The client keeps one creator per type in a map
+and calls the factory method through the interface:
+
+```go
+var factories = map[ListingType]ListingFactory{
+    TypeEnglishAuction: EnglishAuctionFactory{},
+    TypeReserveAuction: ReserveAuctionFactory{},
+    TypeBuyItNow:       BuyItNowFactory{},
+}
+
+func NewListing(t ListingType, core Core, p Prices) (Listing, error) {
+    f, ok := factories[t]
+    if !ok {
+        return nil, ValidationError{"type": fmt.Sprintf("must be one of %v", ListingTypes())}
+    }
+    return f.New(core, p)
+}
+```
+
+A ConcreteCreator owns the rules of its type. The checks every type shares (title, seller,
+category, currency) are plain helper functions the factories call (composition, not a base
+class):
+
+```go
+func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
+    errs := ValidationError{}
+    core = checkCore(core, errs)
+    cur := checkCurrency(p.Currency, errs)
+    checkPrice("startPrice", p.Start, errs)
+    checkPrice("reservePrice", p.Reserve, errs)
+    if p.Start > 0 && p.Reserve > 0 && p.Reserve <= p.Start {
+        errs["reservePrice"] = "must be higher than the start price"
+    }
+    requireUnset("buyNowPrice", p.BuyNow, TypeReserveAuction, errs)
+    if err := errs.orNil(); err != nil {
+        return nil, err
+    }
+    return &ReserveAuction{core: core,
+        start:   money.Money{Amount: p.Start, Currency: cur},
+        reserve: money.Money{Amount: p.Reserve, Currency: cur}}, nil
+}
+```
+
+The products then differ in behaviour, not just data. `ReserveMet` is always true for an English
+auction, compares the high bid with the reserve for a reserve auction, and fails with
+`ErrNotAuction` for Buy-It-Now. The auction module (State pattern, later) will ask it when an
+auction ends: `Ended → AwaitingCompletion` or `Ended → Negotiation`.
+
+**Storage.** One `listings` table holds the generic core, the `type` (enum `listing_type`) and
+three nullable price columns in **minor units** (`start_price_minor`, `reserve_minor`,
+`buy_now_minor`) with a `currency` (enum `currency_code`: `EUR` default, `USD`, `MDL`). The
+`listings_prices_match_type` CHECK repeats the factories' price rules, so a row can't hold a
+combination Go would reject. Going the other way, `toListing` rebuilds every loaded row
+**through `NewListing`**: loading is the same code path as creating, and the repository gets
+back the right concrete product without a `switch`. Amounts are `money.Money` values
+(`internal/platform/money`: `int64` minor units + `Currency`, `Cmp` refuses to compare different
+currencies), never floats.
+
+**Diagram:** `docs/diagrams/patterns/factory-method.puml` (class diagram of the module:
+`docs/diagrams/class/catalog.puml`)
+
+**Test:** `backend/internal/catalog/listing_test.go`: `TestNewListingPicksTheFactory` (each
+type gives its own concrete product, `AcceptsBids` and prices; empty currency becomes EUR);
+`TestNewListingValidation` (each factory's price rules, unknown type, core fields);
+`TestReserveMet` (English always met, reserve below/at/above, currency mismatch, Buy-It-Now →
+`ErrNotAuction`); `TestFactoriesRegistered` (the map and each factory's `Type()` agree).
+`backend/internal/catalog/repository_test.go`: `TestPostgresRepositoryListings` (each type
+stored and loaded back as the same concrete product with the same prices);
+`TestListingsPriceConstraint` (the CHECK rejects bad combinations when Go is bypassed).
+`backend/internal/platform/money/money_test.go`: currency parsing, `Cmp`, `String`.
+
+**Why this pattern:**
+- *One `Listing` struct with a `Type` field and `switch l.Type` wherever behaviour differs*:
+  the simplest start, but the rules for each type end up spread over validation, `ReserveMet`,
+  bidding and the UI mapping; a fourth type (e.g. "auction with Buy-It-Now") would mean finding
+  every switch.
+- *A single constructor `NewListing` with the switch inside* (Simple Factory): one switch
+  instead of many, but every type's rules sit in one function that grows with each type. With
+  Factory Method each type's rules are in its own creator, and adding a type adds code instead of
+  editing existing code.
+- *Abstract Factory*: makes *families* of related objects (it is used for payment providers).
+  A listing type produces one object, so a family interface would be empty ceremony.
+- *Builder*: for assembling one complex object step by step (`vehicle.CarListingBuilder`, for
+  the many car fields). It complements this pattern: the builder collects the fields, the
+  factory for the chosen type makes the final listing (see the Builder section).
+
+## Builder — Creational
+**Problem:** a car listing has about twenty fields (make, model, year, mileage, fuel, gearbox,
+drivetrain, body, engine cc and hp, colour, VIN, steering, region and sector, highlights,
+description, seller, sale type and prices). They arrive bit by bit: the sell form has four
+steps, the VIN autofill fills some of them first, and relisting starts from an existing car.
+A constructor with twenty parameters would be unreadable and easy to call with two `int`s
+swapped (`year`, `mileage`); a struct literal filled field by field would let an incomplete
+or invalid car into the system. The listing must also be finished from what was collected:
+its title is derived from the car, its category comes from the body type, and the catalog's
+factory for the sale type must make the generic listing. All of that has to happen in one place,
+and the seller needs *every* problem reported at once, not the first one.
+
+**Where:** `backend/internal/vehicle/builder.go` (`CarListingBuilder`, `Build`);
+`backend/internal/vehicle/domain.go` (`Car`, `Location`, the enums, `CarListing`,
+`ValidationError`); `backend/internal/vehicle/regions.go` (`Regions`, `ChisinauSectors`).
+
+**How:**
+
+| Builder role | Go type | Notes |
+|---|---|---|
+| Builder / ConcreteBuilder | `*CarListingBuilder` | one builder for one product, so no separate Builder interface (it would have a single implementation) |
+| Product | `CarListing` | `Listing catalog.Listing` (generic core, made by the catalog's factory) + `Car` |
+| Director | the code that calls the steps in its order | planned: the sell-form service, the VIN autofill, relisting from a template. Tests act as director today |
+
+Each step records one value and returns the builder, so steps can be chained and called in any
+order. Nothing is validated yet, so a half-filled builder (step 2 of the form) is fine:
+
+```go
+cl, err := vehicle.NewCarListingBuilder(cars). // cars = root.Find("cars"), a Composite node
+    Seller(userID).
+    Sale(catalog.TypeReserveAuction, catalog.Prices{Start: 1000000, Reserve: 1500000}).
+    Make("Volkswagen").Model("Passat B8 Variant").Year(2018).MileageKm(148000).
+    Fuel(vehicle.FuelDiesel).Gearbox(vehicle.GearboxAutomatic).Drivetrain(vehicle.DrivetrainFWD).
+    Body("wagon").Engine(1968, 150).Color(vehicle.ColorGrey).VIN("WVWZZZ3CZJE123456").
+    Steering(vehicle.SteeringLeft).Location("chisinau", "botanica").
+    Highlights("2.0 TDI, DSG, full service history, one owner").
+    Build()
+```
+
+`Build` is where the product is finished, and it is the only way to get one:
+
+```go
+func (b *CarListingBuilder) Build() (CarListing, error) {
+    errs := ValidationError{}
+    car := b.checkCar(errs) // every car field; a cleaned copy, b is not changed
+
+    core := b.core
+    core.Title = strings.TrimSpace(fmt.Sprintf("%d %s %s", car.Year, car.Make, car.Model))
+    if id, ok := b.bodyCategory(car.Body); ok { // a leaf under Cars (Composite)
+        core.CategoryID = id
+    } else {
+        errs["body"] = "must be a body type under Cars"
+    }
+
+    listing, err := catalog.NewListing(b.listingType, core, b.prices) // Factory Method
+    // … catalog.ValidationError fields are merged into errs …
+    if err := errs.orNil(); err != nil {
+        return CarListing{}, err
+    }
+    return CarListing{Listing: listing, Car: car}, nil
+}
+```
+
+The rules checked in `Build`: make 1–40 and model 1–60 characters; year 1950 to next year
+(next year's models go on sale in autumn); mileage 0–2,000,000 km; fuel, gearbox, drivetrain,
+colour and steering from fixed lists (one generic `checkEnum[T ~string]` for all of them);
+engine 50–10,000 cc, or exactly 0 for an electric car; power 1–2,000 hp; VIN of 17 characters
+without I, O or Q (ISO 3779; the check digit is only mandatory in North America, so it isn't
+verified); a region from Moldova's list (Chișinău, Bălți, Gagauzia and the 32 raions); in
+Chișinău one of its five sectors, elsewhere an optional locality of up to 60 characters;
+highlights up to 100 characters. There is deliberately **no customs field**: every car sold is
+customs-cleared. All errors come back in one `ValidationError` keyed by JSON field name
+(`vin`, `engineCc`, `reservePrice`…), the car's and the catalog's together, so the form marks
+every field in one round trip. `Build` doesn't change the builder: the seller fixes one field
+and the form calls `Build` again.
+
+The three creational patterns meet here: the **Builder** collects the fields and finishes the
+listing, the **Composite** category tree turns the body slug into a category id, and the
+**Factory Method** for the sale type makes the generic listing.
+
+**Diagram:** `docs/diagrams/patterns/builder.puml` (class diagram of the module:
+`docs/diagrams/class/vehicle.puml`)
+
+**Test:** `backend/internal/vehicle/builder_test.go`: `TestBuildValidCarListing` (all steps →
+title derived, wagon category id, `*catalog.ReserveAuction` from the factory, VIN upper-cased);
+`TestBuildCollectsAllErrors` (an empty builder reports all 15 missing fields at once, car and
+catalog); `TestBuildValidation` (one rule per case: year range, electric engine, VIN, Chișinău
+sector, catalog price rules…); `TestBuildPerListingType` (each sale type gives its own product);
+`TestBuildLeavesBuilderUnchanged` (fix and retry; two builds are independent);
+`TestBuildWithoutCategories`. `backend/internal/vehicle/regions_test.go`: `TestRegions`.
+
+**Why this pattern:**
+- *A constructor `NewCarListing(make, model string, year, mileage, cc, hp int, …)`*: about
+  twenty positional parameters, several of the same type, so swapped arguments compile; and the
+  form can't hold a half-filled car between steps.
+- *A `Car` struct literal plus a `Validate()` method* (the project's usual request style): fine
+  for a single HTTP body, but nothing stops code from using the struct without calling
+  `Validate`, and the derived parts (title, category, catalog listing) would have to be done by
+  every caller. `Build` makes "validated and finished" the only way to get a `CarListing`.
+- *Functional options (`NewCarListing(vehicle.WithMake("VW"), vehicle.WithYear(2018), …)`)*:
+  idiomatic Go for optional settings with defaults, but here almost every field is required,
+  the values arrive over several requests rather than in one call, and there is nothing to
+  default.
+- *A Director type now*: the step order belongs to the sell-form service and the VIN autofill,
+  which don't exist yet; an empty Director would only add ceremony.
 
 ## Structural
+
+## Adapter (VIN decoder) — Structural
+**Problem:** the sell form has an "Autofill" button: the seller types the VIN and the form
+fills make, model, year, fuel, gearbox, drivetrain, body, engine and power (design.md: "We
+filled in N fields from the VIN"). That data comes from an external VIN decoding service, and
+no provider is chosen yet (MVP: mock only). Such services answer in their own format, typically
+a JSON list of `{"Variable", "Value"}` pairs where every value is a string in the provider's
+vocabulary (`"Gasoline"`, `"Sedan/Saloon"`, `"Dual-Clutch Transmission (DCT)"`, `"1968.0"`),
+and "VIN not found" arrives as an error code inside a successful answer. The vehicle module
+works with typed values (`vehicle.FuelDiesel`, the `"wagon"` category slug, `1968` cc). It
+must not depend on one provider's format, so the mock can be swapped for a real provider later
+without touching the module.
+
+**Where:** `backend/internal/vehicle/vin.go` (`VINDecoder`, `DecodedVIN`, `ErrVINNotFound`,
+`ErrDecoder`, `NormalizeVIN`); `backend/internal/vehicle/service.go` (`Service.PrefillFromVIN`);
+`backend/internal/vehicle/builder.go` (`CarListingBuilder.Prefill`);
+`backend/internal/vehicle/vinmock/client.go` (the fake provider);
+`backend/internal/vehicle/vinmock/adapter.go` (`Adapter`).
+
+**How:**
+
+| Adapter role | Go type | Notes |
+|---|---|---|
+| Target | `vehicle.VINDecoder` interface | `Decode(ctx, vin) (DecodedVIN, error)`, defined by the module that needs it (a port) |
+| Adaptee | `vinmock.Client` | stand-in for the external provider: `DecodeVINValues(ctx, vin) ([]byte, error)` returns raw JSON in the provider's shape |
+| Adapter | `vinmock.Adapter` | object adapter: holds a `*Client` and implements `VINDecoder` |
+| Client | `vehicle.Service` | calls `Decode` through the interface; never imports `vinmock` |
+
+The interface belongs to the consumer, not the provider (the Go habit "accept interfaces"):
+`vehicle` declares what it needs, and the adapter in its own package implements it. Go
+interfaces are satisfied implicitly, so the Adaptee needs no changes to fit. The adapter does the
+translating in both directions. A `Decode` call becomes a `DecodeVINValues` call, and the answer
+is unmarshalled, turned into a variable → value map and mapped field by field:
+
+```go
+func (a *Adapter) Decode(ctx context.Context, vin string) (vehicle.DecodedVIN, error) {
+    raw, err := a.client.DecodeVINValues(ctx, vin)          // the Adaptee's own call
+    if err != nil {
+        return vehicle.DecodedVIN{}, fmt.Errorf("%w: %w", vehicle.ErrDecoder, err)
+    }
+    var resp response
+    if err := json.Unmarshal(raw, &resp); err != nil { /* ErrDecoder */ }
+    vars := /* Variable → Value, nulls skipped */
+    if vars[varErrorCode] != errorCodeOK {
+        return vehicle.DecodedVIN{}, vehicle.ErrVINNotFound // error code → domain error
+    }
+    return vehicle.DecodedVIN{
+        Make:     makeName(vars[varMake]),                   // "VOLKSWAGEN" → "Volkswagen"
+        Model:    strings.TrimSpace(vars[varModel] + " " + vars[varTrim]),
+        Year:     atoi(vars[varModelYear]),
+        Fuel:     fuel(vars[varFuelPrimary], vars[varFuelSecondary], vars[varElectrified]),
+        Gearbox:  gearbox(vars[varTransmission]),            // DCT, CVT, AMT → automatic
+        Body:     body(vars[varBodyClass]),                  // "Sedan/Saloon" → "sedan"
+        EngineCC: round(vars[varDisplacementCC]),            // "1968.0" → 1968
+        // …
+    }, nil
+}
+```
+
+Translation rules worth noting: the fuel comes from three provider variables (the electrification
+level tells a hybrid from a plug-in hybrid from an electric car; a secondary LPG fuel means
+`lpg`); every non-manual transmission is `automatic`, as on the sell form; body classes map to
+the platform's body-type **category slugs**, so the prefilled body works with the Composite tree
+and `CarListingBuilder.Build`. A value the adapter can't map (a body class with no category, a
+fuel it doesn't know, `"1.6 L"` instead of a number) is left **unknown** (zero) instead of
+failing: the seller fills one more field, the autofill still works. Errors are translated too:
+an unknown VIN is `vehicle.ErrVINNotFound`; a provider failure (timeout, unreadable answer) is
+wrapped in `vehicle.ErrDecoder`, so the form can say "fill it in by hand" or "try again".
+
+The module uses the port in `Service.PrefillFromVIN`. It normalizes the VIN (a malformed one is
+a `ValidationError` and never reaches the provider), calls `Decode`, and hands the result to
+`CarListingBuilder.Prefill`, which sets the known fields and returns their names for the form.
+The Builder still validates everything at `Build`.
+
+**Diagram:** `docs/diagrams/patterns/adapter.puml`
+
+**Test:** `backend/internal/vehicle/vinmock/adapter_test.go`: `TestAdapterDecode` (five sample
+cars: diesel/DCT, electric with no displacement, petrol + LPG, hybrid 4x4, plug-in hybrid with an
+unmapped body class); `TestAdapterUnknownVIN` (error code → `ErrVINNotFound`);
+`TestAdapterProviderFailure` (cancelled context → `ErrDecoder`);
+`TestAdapterUnmappedValuesStayUnknown`; `TestMakeName`, `TestRound`; `TestAutofillThenBuild`
+(service → adapter → builder prefill → `Build` succeeds).
+`backend/internal/vehicle/service_test.go`: `TestPrefillFromVIN` (normalized VIN sent, known
+fields set, the seller's other fields kept), `TestPrefillFromVINErrors` (malformed VIN never
+reaches the decoder; not-found and provider errors leave the builder unchanged).
+
+**Why this pattern:**
+- *Call the provider directly from the vehicle service*: the provider's variable names and
+  string vocabulary would spread into domain code, and replacing the mock with a real provider
+  (or switching providers) would mean editing the module and its tests.
+- *Make the provider return `DecodedVIN` itself*: impossible for a real third-party API; we only
+  control our side, so the translation has to sit on our side, in one place.
+- *Class adapter* (the adapter inherits from the Adaptee): Go has no inheritance. Embedding the
+  `*Client` would also promote `DecodeVINValues` onto the adapter, leaking the provider's API, so
+  the adapter holds it in an unexported field instead (object adapter).
+- *Facade*: simplifies a whole subsystem behind a new interface. Here there is one call to make
+  fit an interface that already exists (the Target), which is what Adapter is for.
+
+The same pattern is planned for the BNM exchange-rate XML, the payment gateways and shipping;
+each will get its own part in this section.
+
+## Composite — Structural
+**Problem:** listings are filed under categories that nest: Vehicles → Cars → Sedan, Hatchback,
+SUV… (and later Vehicles → Motorcycles, or other top-level categories for the general
+marketplace). Several features need the same questions answered about *any* category, at any
+depth: render it with its subcategories (`GET /api/categories`, the filter menu), find a
+category by slug (`/cars/suv` in a URL), and turn a chosen category into the set of body types
+it covers (searching "Cars" must match every car, searching "SUV" only SUVs). Without a common
+interface, every caller would need its own recursive walk with "is this a leaf or a branch?"
+checks, and adding a level to the tree would mean changing all of them.
+
+**Where:** `backend/internal/catalog/category.go` (`Category`, `Leaf`, `Group`, `BuildTree`);
+`backend/internal/catalog/handler.go` (`toCategoryResponse`, a client);
+`backend/internal/catalog/service.go` (`Service.Categories`);
+`backend/db/migrations/00006_categories.sql` (the `categories` table and the seed);
+`backend/db/queries/categories.sql`.
+
+**How:**
+
+| Composite role | Go type | Notes |
+|---|---|---|
+| Component | `Category` interface | `ID`, `Slug`, `Name`, `Children`, `Find`, `LeafSlugs` |
+| Leaf | `*Leaf` | a category with no subcategories (a body type); `Children()` is `nil` |
+| Composite | `*Group` | holds `children []Category`; `Add` appends; operations recurse into the children |
+| Client | `catalog.Handler` (`toCategoryResponse`), `BuildTree`, later search | use only `Category` |
+
+Shared fields (`id`, `slug`, `name`) live in an unexported `info` struct that both node types
+embed, so `ID()`, `Slug()` and `Name()` are written once and promoted (Go has no base class).
+The operations that differ are where the pattern happens: a `Group` delegates to its children
+through the same interface, without knowing whether each child is a `Leaf` or another `Group`:
+
+```go
+func (g *Group) Find(slug string) (Category, bool) {
+    if g.slug == slug {
+        return g, true
+    }
+    for _, c := range g.children {
+        if found, ok := c.Find(slug); ok { // the child decides how to search itself
+            return found, true
+        }
+    }
+    return nil, false
+}
+
+func (g *Group) LeafSlugs() []string {
+    var slugs []string
+    for _, c := range g.children {
+        slugs = append(slugs, c.LeafSlugs()...)
+    }
+    return slugs
+}
+
+func (l *Leaf) LeafSlugs() []string { return []string{l.slug} }
+```
+
+The database stores the tree as an adjacency list (`categories.parent_id`), read flat with one
+query. `BuildTree` assembles it: it sorts the rows by `position` then `id`, groups them by parent,
+and recursively makes a `Group` for every row that has children and a `Leaf` for every row that
+doesn't. It returns an unnamed root `Group` whose children are the top-level categories, so the
+whole catalog is itself one `Category` (`root.Find("suv")` works from the top). Rows that don't
+form a tree (missing parent, cycle, duplicate id) are counted as unreachable and rejected with
+`ErrBrokenTree`. The HTTP handler is a client that renders any node the same way:
+
+```go
+func toCategoryResponse(c Category) categoryResponse {
+    children := c.Children()
+    resp := categoryResponse{ID: c.ID(), Slug: c.Slug(), Name: c.Name(),
+        Children: make([]categoryResponse, len(children))}
+    for i, child := range children {
+        resp.Children[i] = toCategoryResponse(child)
+    }
+    return resp
+}
+```
+
+Seeded tree: Vehicles → Cars → Sedan, Hatchback, Wagon, SUV, Coupe, Convertible, Minivan,
+Pickup, Van. Clients refer to categories by `slug` (stable, URL-safe), not by `id`.
+
+**Diagram:** `docs/diagrams/patterns/composite.puml` (class diagram of the module:
+`docs/diagrams/class/catalog.puml`)
+
+**Test:** `backend/internal/catalog/category_test.go`: `TestCompositeUniformTreatment` (`Find`
+and `LeafSlugs` called the same way on the root, a group, a leaf and an empty group);
+`TestBuildTree` (unordered rows → rows with children become `*Group`, others `*Leaf`, siblings
+ordered by position then id); `TestBuildTreeBroken` (missing parent, cycle, self-parent,
+duplicate and zero id → `ErrBrokenTree`); `TestGroupChildrenIsACopy`, `TestLeafHasNoChildren`.
+`backend/internal/catalog/handler_test.go`: `TestCategoriesHandler` (nested JSON, leaves have
+`"children": []`), `TestCategoriesHandlerErrors`. `backend/internal/catalog/repository_test.go`:
+`TestSeededCategoryTree` (the migration's seed read from Postgres gives Vehicles → Cars → the nine
+body types; needs `DATABASE_URL`).
+
+**Why this pattern:**
+- *One node struct with a `Children` slice and no interface*: simpler, and enough to render
+  JSON, but every operation (`Find`, `LeafSlugs`, later counts per category) becomes a free
+  function with its own recursion and `len(children) == 0` checks; the tree can't carry
+  behaviour that differs between leaves and branches (listings attach only to leaves).
+- *A fixed two-level model* (`Category` + `BodyType` tables and structs): matches today's data
+  exactly but breaks as soon as a level is added (Vehicles → Cars → SUV → Compact SUV, or the
+  marketplace's own trees), and every caller hard-codes the depth.
+- *Recursive SQL (`WITH RECURSIVE`) for every question*: works for "all descendants of X", but
+  puts tree logic in many queries and still needs a tree in Go to render the menu. The table is a
+  handful of rows, so reading it flat and building the tree in Go is cheaper and testable without
+  a database.
+- *Storing materialised paths (`vehicles/cars/suv`) or nested sets*: faster subtree queries on
+  big trees, but more complex writes; not needed for a small, rarely changing tree.
 
 ## Decorator (HTTP middleware) — Structural
 **Problem:** every request needs the same cross-cutting work: an ID to match a user's bug report
@@ -162,6 +584,81 @@ the same ID, which proves the order); `TestRequestIDFromProxy` (an ID from Caddy
 The listing-promotion half of this pattern (`catalog`: Featured, Highlighted, Urgent stacking
 fee and visibility) is **planned** and will be added to this section with its own diagram.
 
+## Decorator (promotions) — Structural
+**Problem:** sellers can pay to make a listing stand out: **Featured** (top of search and the
+home page), **Highlighted** (a coloured card) and **Urgent** (an "urgent" badge). Each one
+changes a few things about how the card looks and ranks, and adds its own fee, and a seller can
+buy any combination. A type per combination (`FeaturedUrgentListing`…) would mean 8 types for
+3 promotions and 16 for 4; flags with `if featured { … }` in the card code would spread
+promotion rules into every place that shows a card. The card code should see one interface,
+whatever was bought.
+
+**Where:** `backend/internal/catalog/promotion.go` (`ListingCard`, `NewListingCard`,
+`Featured`, `Highlighted`, `Urgent`, `Promote`).
+
+**How:**
+
+| Decorator role | Go type | Notes |
+|---|---|---|
+| Component | `ListingCard` interface | `Title`, `Badges`, `Highlighted`, `Boost` (search ranking), `PromotionFee` (EUR) |
+| ConcreteComponent | `baseCard` (from `NewListingCard(l Listing)`) | the card of a listing with no promotion: no badges, boost 0, fee €0 |
+| Decorator | a struct that **embeds** a `ListingCard` | embedding makes it a `ListingCard` (is-a) and keeps the wrapped card (has-a); methods it doesn't define are promoted from the wrapped card |
+| ConcreteDecorator | `Featured`, `Highlighted`, `Urgent` | each overrides only what it changes, and adds its fee and boost to the wrapped card's |
+| Client | `Promote(card, promos)` | wraps a card with what the seller bought: each promotion once, always in the same order |
+
+In Go a decorator doesn't need a base class: embedding the interface gives it every method of
+the card it wraps, and it redefines only the ones it changes. `Featured` changes the badges,
+the boost and the fee; `Title` and `Highlighted` pass through untouched:
+
+```go
+type Featured struct {
+    ListingCard // the wrapped card
+}
+
+func (f Featured) Badges() []Badge {
+    return append([]Badge{BadgeFeatured}, f.ListingCard.Badges()...)
+}
+func (f Featured) Boost() int { return f.ListingCard.Boost() + featuredBoost }
+func (f Featured) PromotionFee() money.Money {
+    return addFee(f.ListingCard.PromotionFee(), featuredFee)
+}
+```
+
+Stacking is wrapping: a featured, highlighted, urgent listing is
+`Featured{Highlighted{Urgent{base}}}`, and its fee is €20 + €5 + €3 = €28 because each layer
+adds its own to what the inner card returns. `Promote` builds that from the seller's choice,
+applying each promotion once (a duplicated choice is not charged twice) and in a fixed order (so
+the result doesn't depend on the order of the list), and rejects unknown names:
+
+```go
+card, err := catalog.Promote(catalog.NewListingCard(listing),
+    []catalog.Promotion{catalog.PromoUrgent, catalog.PromoFeatured})
+card.Badges()       // [featured urgent]
+card.PromotionFee() // 23.00 EUR
+```
+
+Badges are keys (`featured`, `urgent`), translated by the frontend. Fees and boosts are
+placeholders until the business sets them. Storing which promotions a listing bought, and
+charging for them, come with the payment module; the decorators don't change for that.
+
+**Diagram:** `docs/diagrams/patterns/decorator-promotions.puml`
+
+**Test:** `backend/internal/catalog/promotion_test.go`: `TestPromote` (each promotion alone,
+all three stacked, the same set in another order, duplicates charged once; the title passes
+through every layer), `TestDecoratorsWrapAnyCard` (decorators composed by hand in an order
+`Promote` doesn't use: each layer only relies on the card it wraps), `TestPromoteUnknown`.
+
+**Why this pattern:**
+- *A type per combination:* grows as 2ⁿ with the number of promotions.
+- *Boolean flags on the listing* (`featured`, `highlighted`, `urgent`) read by the card code:
+  every place that shows a card or adds up fees needs the same `if`s, and a new promotion
+  touches all of them. With decorators, a new promotion is one new type and one line in
+  `promotions`.
+- *Strategy:* chooses one behaviour among several; promotions are not alternatives, they
+  combine, which is what wrapping gives.
+- Same pattern as the HTTP middleware above, in its object form: there the decorator is a
+  function closing over `next`; here it is a struct embedding the wrapped card.
+
 ## Behavioral
 
 ## Observer — Behavioral
@@ -241,3 +738,80 @@ code email is sent asynchronously.
   doesn't need. Keeping modules behind `Publisher`/`Subscriber` lets us switch later.
 - *Observer interface with `Notify(Event)`* instead of a `Handler` func type — same pattern, but
   Go favours function types for one-method observers and they make `On[E]` straightforward.
+
+## Strategy (fees) — Behavioral
+**Problem:** the platform takes a fee when a listing sells, and the rule depends on what is
+sold. For cars it is a share of the price with a minimum and a cap (3 %, at least €50, at most
+€500); the general marketplace, later, will sell cheap items where a flat fee makes more sense.
+The code that needs a fee (the sell form's estimate, the deal summary, later invoicing) should
+not know which rule applies or how it is calculated, and changing the cars fee or adding a
+category with a new rule should not mean editing a `switch` on categories.
+
+**Where:** `backend/internal/catalog/fee.go` (`FeeStrategy`, `PercentFee`, `FlatFee`,
+`FeeSchedule`, `DefaultFeeSchedule`, `Service.SaleFee`).
+
+**How:**
+
+| Strategy role | Go type | Notes |
+|---|---|---|
+| Strategy | `FeeStrategy` interface | `Fee(price money.Money) (money.Money, error)`: price and fee in EUR |
+| ConcreteStrategy | `PercentFee{BasisPoints, Min, Max}`, `FlatFee{Amount}` | integer maths in minor units; a rate of 300 basis points = 3 %, rounded half up to the cent; a rate outside 0–10 000 is `ErrInvalidRate`, a price whose product would overflow is `ErrInvalidPrice` |
+| Context | `FeeSchedule` (picks the strategy for a category) and `Service.SaleFee` (uses it) | neither knows how a fee is calculated |
+| Client | whatever needs a fee | today the tests; the sell form's estimate and the deal summary next |
+
+The strategies are small value types; the schedule maps category slugs to them, so the
+choice is configuration, not code:
+
+```go
+func DefaultFeeSchedule() *FeeSchedule {
+    return NewFeeSchedule(
+        FlatFee{Amount: 2500}, // €25, anything without its own rule
+        map[string]FeeStrategy{
+            "cars": PercentFee{BasisPoints: 300, Min: 5000, Max: 50000}, // 3 %, €50–€500
+        },
+    )
+}
+```
+
+The schedule works with the category tree (Composite): a category without its own rule uses
+its nearest ancestor's, so every body type under Cars gets the cars fee without being listed,
+and a new body type needs no change. `For` finds the path from the root to the category and
+walks it upwards:
+
+```go
+func (s *FeeSchedule) For(root Category, categoryID int32) (FeeStrategy, error) {
+    path := pathTo(root, categoryID) // root … category
+    if path == nil {
+        return nil, fmt.Errorf("%w: category %d", ErrNotFound, categoryID)
+    }
+    for i := len(path) - 1; i >= 0; i-- {
+        if strategy, ok := s.bySlug[path[i].Slug()]; ok {
+            return strategy, nil
+        }
+    }
+    return s.fallback, nil
+}
+```
+
+Fees are charged in EUR, so a strategy takes an EUR price and returns
+`money.ErrCurrencyMismatch` for anything else: USD and MDL listings are converted first, by the
+exchange-rate service (Adapter + Proxy, planned). Amounts are placeholders until the business
+sets them.
+
+**Diagram:** `docs/diagrams/patterns/strategy-fees.puml`
+
+**Test:** `backend/internal/catalog/fee_test.go`: `TestFeeStrategies` (percentage, minimum,
+cap, rounding, flat fee, non-EUR price, negative price, overflow), `TestFeeScheduleFor` (own
+rule, inherited from Cars, fallback, unknown category), `TestNewFeeScheduleCopiesMap`,
+`TestSaleFee` (the default schedule through the service: a sedan pays 3 %, a truck the flat
+fallback).
+
+**Why this pattern:**
+- *A `switch` on the category* in the fee code: every new category or rule edits that function,
+  and the tree's inheritance (sedan → cars) would have to be repeated there.
+- *A fee column per category in the database:* fine for one kind of rule (a percentage), but
+  percentage-with-cap and flat fee are different calculations, not different numbers. If the
+  amounts have to change without a deploy, the schedule can later be loaded from a table; the
+  strategies stay the same.
+- *Decorator:* fees don't combine per listing; exactly one rule applies to a sale, which is a
+  choice between alternatives: Strategy.

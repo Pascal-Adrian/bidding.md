@@ -49,3 +49,6 @@ docs/**/build/
 *.snm
 *.vrb
 docs/presentation-*/*.pdf
+
+# Uploaded photos when the backend runs outside Docker (MEDIA_DIR default ./data/media)
+backend/data/

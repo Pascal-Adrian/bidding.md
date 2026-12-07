@@ -42,6 +42,9 @@ services:
       LOG_LEVEL: debug
       DATABASE_URL: postgres://bidding:bidding@postgres:5432/bidding?sslmode=disable
       SMTP_ADDR: mailpit:1025
+      MEDIA_DIR: /data/media
+    volumes:
+      - media:/data/media # uploaded listing photos survive rebuilds
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -78,6 +81,7 @@ services:
 
 volumes:
   pgdata:
+  media:
   web_node_modules:
   web_auto_node_modules:
   web_ui_node_modules:

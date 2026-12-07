@@ -15,8 +15,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
 )
 
 // testConfig is a development config with the default trusted proxy (loopback) and the
@@ -37,10 +40,26 @@ func (okPinger) Ping(context.Context) error { return nil }
 // panics. Router tests only send requests that must be answered before the database.
 type noDBRepo struct{ user.Repository }
 
+// emptyCatalogRepo has no categories, so GET /api/categories answers 200 without a database.
+// Other methods come from the embedded nil interface and would panic; no route calls them.
+type emptyCatalogRepo struct{ catalog.Repository }
+
+func (emptyCatalogRepo) ListCategories(context.Context) ([]catalog.CategoryRecord, error) {
+	return nil, nil
+}
+
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
-	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard, true)}
+	catalogSvc := catalog.NewService(emptyCatalogRepo{}, nil, nil, discard)
+	return routerDeps{
+		DB:       okPinger{},
+		Users:    user.NewHandler(svc, discard, true),
+		Catalog:  catalog.NewHandler(catalogSvc, discard),
+		Vehicles: vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
+		Search:   search.NewHandler(search.NewService(nil, nil), discard),
+		Media:    http.NotFoundHandler(),
+	}
 }
 
 // TestRoutes checks that routes are wired to the router; handler behaviour
@@ -56,6 +75,25 @@ func TestRoutes(t *testing.T) {
 	}{
 		{name: "GET /api/health", method: http.MethodGet, path: "/api/health", wantStatus: http.StatusOK},
 		{name: "POST /api/health not allowed", method: http.MethodPost, path: "/api/health", wantStatus: http.StatusMethodNotAllowed},
+		{name: "GET /api/categories", method: http.MethodGet, path: "/api/categories", wantStatus: http.StatusOK},
+		{name: "POST /api/categories not allowed", method: http.MethodPost, path: "/api/categories", wantStatus: http.StatusMethodNotAllowed},
+		// status=live needs no database until auctions exist; an invalid filter never reaches it.
+		{name: "GET /api/search is public", method: http.MethodGet, path: "/api/search?status=live", wantStatus: http.StatusOK},
+		{name: "GET /api/search bad filter", method: http.MethodGet, path: "/api/search?sort=cheapest", wantStatus: http.StatusUnprocessableEntity},
+		// Listing and admin routes need a session (RequireAuth answers before any handler).
+		{name: "POST /api/listings without session", method: http.MethodPost, path: "/api/listings", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/listings/mine without session", method: http.MethodGet, path: "/api/listings/mine", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/listings/{id} without session", method: http.MethodGet, path: "/api/listings/abc", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/listings/{id} without session", method: http.MethodPut, path: "/api/listings/abc", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/listings/{id} without session", method: http.MethodDelete, path: "/api/listings/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST submit without session", method: http.MethodPost, path: "/api/listings/abc/submit", wantStatus: http.StatusUnauthorized},
+		{name: "POST photos without session", method: http.MethodPost, path: "/api/listings/abc/photos", wantStatus: http.StatusUnauthorized},
+		{name: "PUT photo order without session", method: http.MethodPut, path: "/api/listings/abc/photos/order", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE photo without session", method: http.MethodDelete, path: "/api/listings/abc/photos/def", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/admin/listings without session", method: http.MethodGet, path: "/api/admin/listings", wantStatus: http.StatusUnauthorized},
+		{name: "POST approve without session", method: http.MethodPost, path: "/api/admin/listings/abc/approve", wantStatus: http.StatusUnauthorized},
+		{name: "POST reject without session", method: http.MethodPost, path: "/api/admin/listings/abc/reject", wantStatus: http.StatusUnauthorized},
+		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
 		{name: "GET /api/auth/me without session", method: http.MethodGet, path: "/api/auth/me", wantStatus: http.StatusUnauthorized},

@@ -49,6 +49,28 @@ docker compose logs backend | grep 'sms (mock'
 curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost:8080/api/auth/verify-phone
 ```
 
+Catalog API: `GET /api/categories` (public) returns the category tree seeded by the migrations
+(Vehicles → Cars → body types): `curl localhost:8080/api/categories`.
+
+Search API (public): `GET /api/search` with filters in the query string, e.g.
+`curl 'localhost:8080/api/search?make=bmw&fuel=diesel,hybrid&priceMax=1500000&sort=price_asc'`
+(prices in EUR cents; parameters in `api/openapi.yaml`).
+
+Listings API (session needed; documented in `api/openapi.yaml`):
+- seller: `POST /api/listings` (create a car listing draft), `GET /api/listings/mine`,
+  `GET` / `PUT` / `DELETE /api/listings/{id}`, `POST /api/listings/{id}/photos` (multipart,
+  field `photo`), `PUT /api/listings/{id}/photos/order`, `DELETE /api/listings/{id}/photos/{photoId}`,
+  `POST /api/listings/{id}/submit` (needs verified email + phone and ≥ 5 photos);
+- admin: `GET /api/admin/listings` (review queue), `POST /api/admin/listings/{id}/approve`,
+  `POST /api/admin/listings/{id}/reject` (`{"reason": "…"}`).
+
+Uploaded photos are stored in `MEDIA_DIR` (docker-compose: the `media` volume; outside Docker:
+`backend/data/media`) and served at `/media/…`.
+
+```sh
+curl -b jar -F photo=@car.jpg localhost:8080/api/listings/<id>/photos
+```
+
 Make a user an admin (no endpoint does this yet):
 `docker compose exec postgres psql -U bidding -d bidding -c "UPDATE users SET role = 'admin' WHERE email = 'ana@example.md';"`
 
@@ -132,3 +154,4 @@ every report and slide target).
 | `TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` is believed (Caddy's Docker network in production) |
 | `SMTP_ADDR` | `localhost:1025` | `host:port` of the SMTP server (Mailpit in dev; `mailpit:1025` in docker-compose) |
 | `MAIL_FROM` | `bidding.md <no-reply@bidding.md>` | From header of outgoing email |
+| `MEDIA_DIR` | `./data/media` | directory for uploaded listing photos (created if missing; `/data/media` volume in docker-compose), served at `/media/*` |

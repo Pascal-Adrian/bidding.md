@@ -1,0 +1,106 @@
+@startuml search
+' Class diagram of backend/internal/search (read side for browsing, ADR 0001).
+' Go → UML: struct → class, interface → «interface», package → package.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title search — read side (GET /api/search)
+
+package search {
+  enum Status <<string>> {
+    all_empty_string
+    live
+    ending_today
+    upcoming
+    results
+  }
+  enum Sort <<string>> {
+    ending_soonest
+    newest
+    price_asc
+    price_desc
+    year_desc
+    mileage_asc
+  }
+  class Filters {
+    +Make, Model, Sector string
+    +YearMin, YearMax, MileageMax int
+    +PriceMinEUR, PriceMaxEUR int64
+    +Fuels, Gearboxes, Drivetrains, Regions []string
+    +NoReserve bool
+    +Status Status
+    +Sort Sort
+    +Page, PageSize int
+  }
+  class Card {
+    +ID, Type, Title, Highlights string
+    +Region, Sector string
+    +PhotoKey, PhotoURL string
+    +Status Status
+    +StartsAt, EndsAt *time.Time
+    +Price int64
+    +Currency string
+    +PriceEUR int64
+    +PriceIsBid, NoReserve bool
+  }
+  class Results {
+    +Cards []Card
+    +Total, Page, PageSize int
+  }
+  class "ParseFilters" as ParseFilters <<func>> {
+    ParseFilters(q url.Values) (Filters, error)
+  }
+  class ValidationError <<map[string]string>>
+  interface Repository <<interface>> {
+    +Search(ctx, f Filters) ([]Card, int, error)
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+  }
+  class Service {
+    -repo Repository
+    -store storage.Storage
+    +Search(ctx, f Filters) (Results, error)
+  }
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +Search(w, r)
+  }
+}
+
+package storage {
+  interface Storage <<interface>> {
+    +URL(key) string
+  }
+}
+
+package dbgen {
+  class SearchListingsParams
+  class SearchListingsRow
+}
+
+note bottom of PostgresRepository
+  one read-only query (db/queries/search.sql) over
+  catalog: listings, listing_photos
+  vehicle: cars
+  (auction: later)
+end note
+
+Filters --> Status
+Filters --> Sort
+Card --> Status
+Results *-- Card
+ParseFilters ..> Filters : returns
+ParseFilters ..> ValidationError : returns
+PostgresRepository ..|> Repository
+PostgresRepository ..> SearchListingsParams
+PostgresRepository ..> SearchListingsRow
+PostgresRepository ..> Card : builds
+Service --> Repository
+Service --> Storage : photo URLs
+Service ..> Results
+Handler --> Service
+Handler ..> ParseFilters
+@enduml

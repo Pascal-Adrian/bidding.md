@@ -1,0 +1,252 @@
+@startuml catalog
+' Class diagram of backend/internal/catalog (category tree, listings, review, photos).
+' Go → UML: struct → class, interface → «interface», embedding → composition.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package catalog {
+  class CategoryRecord {
+    +ID int32
+    +ParentID int32
+    +Slug string
+    +Name string
+    +Position int32
+  }
+
+  interface Category <<interface>> {
+    +ID() int32
+    +Slug() string
+    +Name() string
+    +Children() []Category
+    +Find(slug string) (Category, bool)
+    +LeafSlugs() []string
+  }
+  class info {
+    -id int32
+    -slug string
+    -name string
+  }
+  class Leaf
+  class Group {
+    -children []Category
+    +Add(c Category)
+  }
+
+  enum ListingType <<string>> {
+    TypeEnglishAuction = "english_auction"
+    TypeReserveAuction = "reserve_auction"
+    TypeBuyItNow = "buy_it_now"
+  }
+  class Core {
+    +ID string
+    +SellerID string
+    +CategoryID int32
+    +Title string
+    +Description string
+    +CreatedAt time.Time
+    +Status Status
+    +RejectionReason string
+  }
+  enum Status <<string>> {
+    draft
+    pending_review
+    approved
+    rejected
+    +Editable() bool
+  }
+  interface ListingCard <<interface>> {
+    +Title() string
+    +Badges() []Badge
+    +Highlighted() bool
+    +Boost() int
+    +PromotionFee() money.Money
+  }
+  class baseCard
+  class Featured {
+    +ListingCard
+  }
+  class Highlighted {
+    +ListingCard
+  }
+  class Urgent {
+    +ListingCard
+  }
+  interface FeeStrategy <<interface>> {
+    +Fee(price money.Money) (money.Money, error)
+  }
+  class PercentFee {
+    +BasisPoints, Min, Max int64
+  }
+  class FlatFee {
+    +Amount int64
+  }
+  class FeeSchedule {
+    -bySlug map[string]FeeStrategy
+    -fallback FeeStrategy
+    +For(root Category, categoryID int32) (FeeStrategy, error)
+  }
+  class Photo {
+    +ID, ListingID string
+    +Key, URL string
+    +Position int
+    +ContentType string
+    +Width, Height, SizeBytes int
+  }
+  class ListingApproved <<event>> {
+    +ListingID, SellerID, ReviewerID string
+    +ApprovedAt time.Time
+  }
+  class ListingRejected <<event>> {
+    +ListingID, SellerID, ReviewerID string
+    +Reason string
+    +RejectedAt time.Time
+  }
+  class Prices {
+    +Currency money.Currency
+    +Start int64
+    +Reserve int64
+    +BuyNow int64
+  }
+  interface Listing <<interface>> {
+    +Type() ListingType
+    +Core() Core
+    +Prices() Prices
+    +AcceptsBids() bool
+    +ReserveMet(highBid money.Money) (bool, error)
+  }
+  class EnglishAuction
+  class ReserveAuction
+  class BuyItNow
+  interface ListingFactory <<interface>> {
+    +Type() ListingType
+    +New(core Core, p Prices) (Listing, error)
+  }
+  class EnglishAuctionFactory
+  class ReserveAuctionFactory
+  class BuyItNowFactory
+  class ValidationError <<map[string]string>>
+
+  interface Repository <<interface>> {
+    +ListCategories(ctx) ([]CategoryRecord, error)
+    +CreateListing() / ListingByID() / UpdateListing()
+    +DeleteListing() / SubmitListing() / ReviewListing()
+    +ListingsBySeller() / ListingsByStatus()
+    +CreatePhoto() / Photos() / PhotosByListings() / DeletePhoto() / ReorderPhotos()
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+    -rates money.Rates
+  }
+  class "ListPrice" as ListPrice <<func>> {
+    ListPrice(l Listing) money.Money
+  }
+
+  class Service {
+    -repo Repository
+    -store storage.Storage
+    -bus eventbus.Publisher
+    -fees *FeeSchedule
+    +Categories(ctx) (*Group, error)
+    +DeleteListing(ctx, id, sellerID) error
+    +Submit(ctx, id, seller auth.Identity) (Listing, error)
+    +AddPhoto() / DeletePhoto() / ReorderPhotos() / Photos() / PhotosByListings()
+    +ReviewQueue(ctx, status) ([]Listing, error)
+    +Approve(ctx, id, reviewerID) (Listing, error)
+    +Reject(ctx, id, reviewerID, reason) (Listing, error)
+    +SaleFee(ctx, categoryID, priceEUR) (money.Money, error)
+  }
+
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +Categories(w, r)
+    +DeleteListing() / SubmitListing()
+    +UploadPhoto() / DeletePhoto() / ReorderPhotos()
+    +ReviewQueue() / Approve() / Reject()
+  }
+}
+
+Leaf *-- info
+Group *-- info
+Leaf ..|> Category
+Group ..|> Category
+Group o-- "*" Category : children
+PostgresRepository ..|> Repository
+Service --> Repository
+Service ..> CategoryRecord : BuildTree
+Service ..> Group : returns root
+Handler --> Service
+Core --> Status
+PostgresRepository --> Rates : price_eur_minor
+PostgresRepository ..> ListPrice
+FixedRates ..|> Rates
+baseCard ..|> ListingCard
+Featured ..|> ListingCard
+Highlighted ..|> ListingCard
+Urgent ..|> ListingCard
+Featured *-- ListingCard
+Highlighted *-- ListingCard
+Urgent *-- ListingCard
+PercentFee ..|> FeeStrategy
+FlatFee ..|> FeeStrategy
+FeeSchedule --> FeeStrategy
+Service --> FeeSchedule
+Service ..> Photo
+Service ..> ListingApproved : publishes
+Service ..> ListingRejected : publishes
+
+EnglishAuction ..|> Listing
+ReserveAuction ..|> Listing
+BuyItNow ..|> Listing
+EnglishAuction --> Core
+ReserveAuction --> Core
+BuyItNow --> Core
+EnglishAuctionFactory ..|> ListingFactory
+ReserveAuctionFactory ..|> ListingFactory
+BuyItNowFactory ..|> ListingFactory
+ListingFactory ..> Listing : creates
+ListingFactory ..> ValidationError : returns
+Listing ..> Prices
+Listing ..> ListingType
+PostgresRepository ..> ListingFactory : rebuilds rows via NewListing
+
+package storage {
+  interface Storage <<interface>> {
+    +Put(ctx, key, r io.Reader) error
+    +Delete(ctx, key) error
+    +URL(key) string
+  }
+  class LocalDisk
+}
+LocalDisk ..|> Storage
+Service --> Storage
+package eventbus {
+  interface Publisher <<interface>> {
+    +Publish(ctx, e Event) error
+  }
+}
+Service --> Publisher
+
+package money {
+  interface Rates <<interface>> {
+    +ToEUR(ctx, m Money) (Money, error)
+  }
+  class FixedRates <<map[Currency]Rate>>
+  class Money {
+    +Amount int64
+    +Currency Currency
+    +Cmp(o Money) (int, error)
+    +String() string
+  }
+  enum Currency <<string>> {
+    EUR
+    USD
+    MDL
+  }
+}
+EnglishAuction --> Money
+ReserveAuction --> Money
+BuyItNow --> Money
+Money --> Currency
+@enduml

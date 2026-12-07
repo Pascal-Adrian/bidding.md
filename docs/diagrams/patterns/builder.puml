@@ -1,0 +1,81 @@
+@startuml builder
+' Builder pattern in bidding.md: backend/internal/vehicle/builder.go.
+' Roles: Builder/ConcreteBuilder = *CarListingBuilder, Product = CarListing,
+' Director = whoever drives the steps (sell-form service, VIN autofill, relisting; later).
+' Build() also uses the catalog's Factory Method (NewListing) and Composite (Category).
+' Go → UML: struct → class, interface → «interface», func field → operation.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title Builder — vehicle CarListingBuilder
+
+class "CarListingBuilder" as Builder <<ConcreteBuilder>> {
+  -cars catalog.Category
+  -listingType catalog.ListingType
+  -core catalog.Core
+  -prices catalog.Prices
+  -car Car
+  -now() time.Time
+  +Seller(userID) *CarListingBuilder
+  +Sale(t, p) *CarListingBuilder
+  +Make(name) / Model(name) / Year(y)
+  +MileageKm(km) / Fuel(f) / Gearbox(g)
+  +Drivetrain(d) / Body(slug) / Engine(cc, hp)
+  +Color(c) / VIN(vin) / Steering(s)
+  +Location(region, sector) / Highlights(h)
+  +Description(d) *CarListingBuilder
+  +Build() (CarListing, error)
+}
+
+class "CarListing" as Product <<Product>> {
+  +Listing catalog.Listing
+  +Car Car
+}
+
+class "Car" as Car {
+  +Make, Model string
+  +Year, MileageKm int
+  +Fuel, Gearbox, Drivetrain
+  +Body string
+  +EngineCC, PowerHP int
+  +Color, VIN, Steering
+  +Location Location
+  +Highlights string
+}
+
+class "Director" as Director <<Director>>
+note left of Director
+  planned: sell-form service,
+  VIN autofill, relisting
+end note
+
+interface "catalog.Listing" as Listing <<interface>>
+interface "catalog.Category" as Category <<interface>> <<Composite>> {
+  +Find(slug) (Category, bool)
+  +LeafSlugs() []string
+}
+class "catalog.NewListing" as NewListing <<Factory Method>> {
+  +NewListing(t, core, p) (Listing, error)
+}
+class "ValidationError" as VErr <<map[string]string>>
+
+Director --> Builder : calls steps in its order
+Builder ..> Product : Build() creates
+Product *-- Car
+Product o-- Listing
+Builder --> Category : body → category id
+Builder ..> NewListing : generic core → listing
+NewListing ..> Listing : creates
+Builder ..> VErr : Build() returns all errors
+
+note right of Builder
+  Setters only record values (a half-filled
+  builder is fine: the sell form has 4 steps).
+  Build(): validate every field, derive the
+  title "2018 Volkswagen Passat B8", resolve
+  the body to a Cars leaf, call the factory
+  for the listing type, merge all errors.
+  Build doesn't change the builder.
+end note
+@enduml

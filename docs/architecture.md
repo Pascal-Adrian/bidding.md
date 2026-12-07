@@ -44,24 +44,37 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `cmd/api` | Entry point and wiring; chi router with `GET /api/health` | implemented |
+| `cmd/api` | Entry point and wiring; chi router with `GET /api/health`, `/api/auth/*`, `GET /api/categories` | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
-| `internal/platform/auth` | Caller identity in the request context (`Identity`, `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
+| `internal/platform/auth` | Caller identity in the request context (`Identity`: user ID, role, `Verified` = email and phone verified; `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented |
 | `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen | implemented (mock only) |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
+| `internal/platform/money` | `Money` value type: `int64` minor units + `Currency` (`EUR` default, `USD`, `MDL`); `ParseCurrency`, `Cmp` (refuses mixed currencies), `String`. Shared by catalog, and later bidding and auction; `Rates` interface (`ToEUR`) with `FixedRates` / `PlaceholderRates` (1 USD = 0.92 EUR, 1 EUR = 19.50 MDL), the stand-in until the BNM adapter implements it | implemented |
+| `internal/platform/storage` | Uploaded files behind the `Storage` interface (`Put`, `Delete`, `URL`); `LocalDisk` writes under `MEDIA_DIR` (temp file + rename, keys can't leave the root) and serves files at `/media/*` (no directory listings, cached for a year). S3 later, same interface | implemented |
 | `internal/platform/ws` | WebSocket hub | planned |
 | `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Password reset endpoints `/api/auth/password-reset/send` and `/api/auth/password-reset`, limited per IP and per email (`httpx.NewKeyLimiter`). Next: expired-session cleanup | in progress |
-| `catalog` | Listings, categories, promotions, fees | planned |
-| `vehicle` | Car data, VIN decoder adapter (mock) | planned |
+| `catalog` | **Generic core**, nothing car-specific: listings, categories, promotions, fees. Done: `categories` table seeded with Vehicles → Cars → body types, category tree (Composite: `Category`, `Leaf`, `Group`, `BuildTree`), `Repository` + `PostgresRepository`, `Service.Categories`, `Handler` (`GET /api/categories`, public). Listings, generic core: `listings` table, listing types (Factory Method: `Listing`, `ListingFactory`, `EnglishAuction`, `ReserveAuction`, `BuyItNow`, `NewListing`), `CreateListing` / `ListingByID` (loaded rows are rebuilt through the factories). Review and photos: `listings.status` (draft → pending_review → approved / rejected; a plain column for now, moves into the auction State pattern later), `listing_photos`; `Service` (delete, submit: verified seller and ≥ 5 photos; photos: upload with image checks, delete, reorder; admin review queue, approve, reject) publishing `ListingApproved` / `ListingRejected`; `Handler`: `DELETE /api/listings/{id}`, `POST …/submit`, `…/photos` (upload, delete, reorder), `/api/admin/listings` (queue, approve, reject). Promotions (Decorator, `promotion.go`): `ListingCard` wrapped by `Featured` / `Highlighted` / `Urgent`, each adding badges, ranking boost and its fee; buying and storing them comes with payments. Sale fee (Strategy, `fee.go`): `FeeSchedule` picks `PercentFee` (cars: 3 %, €50–€500) or `FlatFee` (fallback €25) by category, inherited down the tree; `Service.SaleFee`. Amounts are placeholders | in progress |
+| `vehicle` | What makes a listing a car, on top of catalog's generic core. Done: `Car` (make, model, year, mileage, fuel, gearbox, drivetrain, body, engine cc + hp, colour, VIN, steering, location = region + sector, highlights; **no customs field**), the enums, Moldova's regions and Chișinău's sectors (`regions.go`), `CarListingBuilder` (Builder: validation in `Build()`, title derived from the car, body → Cars category leaf, listing made by catalog's Factory Method). Storage: `cars` table, `Repository` + `PostgresRepository` (`CreateCarListing` writes the `listings` row through the `ListingStore` port and the `cars` row in one transaction; `CarListingByID`). VIN autofill: `VINDecoder` port (Adapter Target), `vinmock` adapter around a fake provider, `Service.PrefillFromVIN` → `CarListingBuilder.Prefill`. Seller endpoints: `Service` (create, update, get, list mine; owner or admin only) and `Handler` (`POST /api/listings`, `GET /api/listings/mine`, `GET`/`PUT /api/listings/{id}`), built with `CarListingBuilder`; photos come from catalog through the `vehicle.Catalog` interface (one query for all of a seller's listings, `PhotosByListings`); `CarListingRequest.Validate` runs the builder's checks without the category tree before the service. `vinmock` is wired in `cmd/api`; no autofill endpoint yet | in progress |
+| `search` | **Read side** for browsing ([ADR 0001](adr/0001-search-read-side.md)): one read-only sqlc query over catalog's `listings` + `listing_photos` and vehicle's `cars` (auction's table later); writes nothing, imports no module. `ParseFilters` (query string → `Filters`, all problems at once), `Service.Search` (photo URLs; until auctions exist every approved listing is `upcoming` and the live / ending today / results tabs are empty), `Handler`: `GET /api/search` (public): filters make, model prefix, year, price in EUR, mileage, fuel, gearbox, drivetrain, region + sector, no reserve, status tab; sorts ending soonest (default), newest, price, year, mileage; page / pageSize, total | in progress (auction fields are placeholders) |
 | `auction` | Auction lifecycle (State pattern) | planned |
 | `bidding` | Bid placement, validation chain, commands | planned |
 | `notification` | Email (Mailpit in dev) and in-app notifications | planned |
 | `messaging` | Buyer–seller deal threads, reports | planned |
 | `admin` | Review, moderation | planned |
 | `payment`, `checkout`, `shipping` | Out of MVP scope (mock implementations only) | planned |
+
+**Generic core vs vehicle.** `catalog` holds what every listing has, whatever is sold (seller,
+category, title, description, sale type, prices) and knows nothing about cars, so the
+deferred general marketplace can reuse it unchanged. `vehicle` adds the car attributes and
+assembles car listings with `CarListingBuilder`, calling catalog's exported API (`NewListing`,
+`Listing`, `Category`). It stores the `listings` row through `vehicle.ListingStore`, a port it
+owns, in the same transaction as its `cars` row; `cmd/api` plugs catalog's repository into that
+port (`carListingStore`), so vehicle never constructs catalog's persistence itself. The dependency goes one way only, vehicle → catalog; it is a synchronous
+call into another module's public domain API, not its internals. Events stay the way modules
+*react* to each other.
 
 Frontend: `web/` (pnpm workspaces).
 
@@ -100,6 +113,8 @@ row's payload matches its struct.
 | `UserRegistered` (`user.registered`) | `user` (`internal/user/events.go`) | `user.verification` (`user.Service.SubscribeVerification`: emails the verification code); planned: notification (welcome email), audit | UserID, Email, RegisteredAt | implemented |
 | `PasswordResetRequested` (`user.password_reset_requested`) | `user` (`internal/user/events.go`) | `user.reset_code` (`user.Service.SubscribePasswordReset`: creates and emails the reset code, so the HTTP answer doesn't reveal whether the email has an account) | UserID, Email, RequestedAt | implemented |
 | `PasswordReset` (`user.password_reset`) | `user` (`internal/user/events.go`) | planned: notification ("your password was changed" email), audit | UserID, ResetAt | implemented |
+| `ListingApproved` (`catalog.listing_approved`) | `catalog` (`internal/catalog/events.go`), after `POST /api/admin/listings/{id}/approve` | planned: notification ("listing approved"), auction (schedules the auction), search (indexes the listing) | ListingID, SellerID, ReviewerID, ApprovedAt | implemented |
+| `ListingRejected` (`catalog.listing_rejected`) | `catalog` (`internal/catalog/events.go`), after `POST /api/admin/listings/{id}/reject` | planned: notification ("listing needs changes", with the reason) | ListingID, SellerID, ReviewerID, Reason, RejectedAt | implemented |
 | `AuctionStarted` | `auction` | notification, ws hub, search | AuctionID, ListingID, SellerID, StartsAt, EndsAt | planned |
 | `BidPlaced` | `bidding` | auction (anti-sniping), ws hub, audit | AuctionID, BidID, BidderID, Amount, Currency, PlacedAt | planned |
 | `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | planned |
@@ -122,9 +137,9 @@ _Stub._
 | PostgreSQL 16 | Primary data store | implemented (connection + health check) |
 | SMTP (Mailpit in dev) | Verification-code email, later all notification email | implemented: `internal/platform/mail.SMTPSender` behind the `mail.Sender` interface, configured by `SMTP_ADDR` / `MAIL_FROM` (Mailpit `mailpit:1025` in docker-compose, no auth). A production relay needs SMTP auth added (planned) |
 | SMS gateway | Phone verification codes | mock only: `internal/platform/sms.LogSender` behind the `sms.Sender` interface writes each message to the log; a real provider adapter is planned (production logs a startup warning while the mock is in use) |
-| BNM exchange rates (XML) | EUR ↔ MDL / USD display | planned (Adapter + caching Proxy) |
-| VIN decoder | Vehicle data | planned (mock adapter) |
-| Photo storage | Listing photos | planned (local disk behind a `Storage` interface, S3 later) |
+| BNM exchange rates (XML) | EUR ↔ MDL / USD display; `listings.price_eur_minor` for search | planned (Adapter + caching Proxy, implementing `money.Rates`; until then `money.PlaceholderRates`). When rates change it must refresh `price_eur_minor` |
+| VIN decoder | Prefill car fields on the sell form | mock only: the `vehicle.VINDecoder` port is implemented by `vehicle/vinmock.Adapter`, which wraps `vinmock.Client`, a fake provider answering in a key/value JSON shape with five sample VINs. A real provider = a new adapter package (not chosen yet). Not wired in `cmd/api` until the sell-listing endpoints exist |
+| Photo storage | Listing photos | implemented: `internal/platform/storage.LocalDisk` behind the `Storage` interface, files under `MEDIA_DIR` (docker-compose: the `media` volume at `/data/media`), served by the backend at `/media/*`. S3-compatible storage later = another `Storage` implementation |
 
 ## 6. Data
 
@@ -138,8 +153,12 @@ own `repository.go`, so domain types never depend on sqlc/pgx types.
 | `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified); `phone` (E.164) is set only by phone verification and is unique (`users_phone_key`; NULLs don't collide) |
 | `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at` (cleanup) |
 | `verification_codes` | `user` | key (`user_id`, `channel` enum `verification_channel`: `email`, `phone`), so one live code per channel and a new code replaces the old; `target` (address the code was sent to), `code_hash`, `attempts`, `expires_at` |
+| `categories` | `catalog` | Adjacency list: `id` (identity), `parent_id` → `categories` (null = top level, `ON DELETE RESTRICT`), `slug` unique and URL-safe (checked), `name`, `position` (order among siblings); index on `parent_id`. Seeded by `00006_categories.sql`: Vehicles → Cars → Sedan, Hatchback, Wagon, SUV, Coupe, Convertible, Minivan, Pickup, Van. Built into a tree in Go (`catalog.BuildTree`) |
+| `listings` | `catalog` | Generic core of a listing (car fields come with the vehicle module): UUID key, `seller_id` → `users`, `category_id` → `categories` (both `ON DELETE RESTRICT`), `type` enum `listing_type` (`english_auction`, `reserve_auction`, `buy_it_now`), `title` (1–120 chars), `description`, `currency` enum `currency_code` (`EUR` default, `USD`, `MDL`), nullable `start_price_minor`, `reserve_minor`, `buy_now_minor` (bigint minor units, > 0); CHECK `listings_prices_match_type` mirrors the factories' price rules; indexes on `seller_id` and `category_id`; review: `status` enum `listing_status` (`draft` default, `pending_review`, `approved`, `rejected`), `rejection_reason` (non-empty exactly when rejected, CHECK `listings_rejection_has_reason`), `submitted_at`, `reviewed_at`, `reviewed_by` → `users`, `updated_at`; partial index on `submitted_at` for pending listings (review queue). Seller changes are conditional updates (`WHERE seller_id = … AND status IN (draft, rejected)`); photo writes, submit and delete first lock the listing row (`LockEditableListing`), so submit's photo count can't miss a delete running at the same time; `price_eur_minor`: the card price (start or buy-now price; current bid later) in EUR, filled by the repository through `money.Rates` so search can filter and sort listings in any currency; partial indexes for search on `price_eur_minor` and `reviewed_at` where `status = approved` |
+| `cars` | `vehicle` | One row per car listing: `listing_id` = PK and FK → `listings` (`ON DELETE CASCADE`); make, model, year, `mileage_km`, enums `car_fuel`, `car_gearbox`, `car_drivetrain`, `car_color`, `car_steering`; `engine_cc` (CHECK `cars_engine_matches_fuel`: 0 for electric, 50–10,000 otherwise), `power_hp`, `vin` (17 chars, no I/O/Q; not unique, a car can be relisted; indexed for search), `region` (slug) + `sector`, `highlights`. **No body column**: the body type is the listing's category (read with a join). **No customs column.** Written together with its `listings` row in one transaction; search indexes: `(lower(make), lower(model) text_pattern_ops)` (exact make, model prefix), `year`, `mileage_km`, `(region, sector)` |
+| `listing_photos` | `catalog` | One row per photo: UUID key, `listing_id` → `listings` (`ON DELETE CASCADE`; the service deletes the files), `storage_key` (unique; `listings/<listing id>/<random>.jpg`), `position` (0 = main photo; unique per listing, **deferrable** so a reorder can swap positions in one transaction), `content_type` (`image/jpeg` or `image/png`), `width`, `height`, `size_bytes` |
 
-Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`).
+Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`): columns named `*_minor` (bigint) next to a `currency` column (enum `currency_code`); in Go, `money.Money` (`internal/platform/money`).
 
 ## 7. Frontend
 
@@ -172,6 +191,18 @@ _Stub._
 - **Errors:** wrapped with `fmt.Errorf("...: %w", err)`. Each module maps its domain errors to
   HTTP in one function (e.g. `user.Handler.writeError`); every error body is
   `{"error":{"code","message","fields?"}}` (`httpx.Error`), where `code` is stable for the frontend.
+- **Photo privacy** (`internal/catalog/photo_clean.go`): phone photos carry the GPS position
+  where they were taken (often the seller's home), the camera serial number and the time. The
+  backend never stores an upload as sent: it decodes it, applies the EXIF orientation to the
+  pixels and encodes it again (Go standard library, JPEG quality 90), so only pixels survive.
+  The client's file name is never read; files get random keys. Re-encoding also removes any
+  payload hidden in the file. At most `maxCleaning` (2) photos are decoded at once, and photos
+  are limited to 30 MP and to `maxDecodedBytes` (90 MB) once decoded, read from the header
+  before decoding (a 16-bit PNG takes 8 bytes per pixel, so a few-KB file can't make the server
+  allocate hundreds of MB). Turning a JPEG upright copies its pixels once more, keeping the
+  decoder's image type (YCbCr, greyscale, CMYK), so cleaning stays under about 180 MB per photo.
+  Colour profiles are dropped too, so wide-gamut (Display P3) photos look slightly less
+  saturated.
 - **Security** (`internal/user`, `internal/platform/auth`):
   - *Passwords:* argon2id with the OWASP minimum (19 MiB, 2 iterations, 1 thread, 16-byte salt),
     stored as a PHC string so parameters can be raised later; compared in constant time. 12–128
@@ -212,3 +243,9 @@ _Stub._
 
 _Stub._ Development: `docker-compose.yml` (Postgres, Mailpit, backend). Production: Caddy as
 reverse proxy in front of the backend, which serves the built SPA (planned).
+
+Uploaded photos live on the backend's disk (`MEDIA_DIR`; in docker-compose the named volume
+`media` mounted at `/data/media`, owned by the image's non-root user) and are served by the
+backend at `/media/*`. The Vite dev server proxies `/media` like `/api`; Caddy must proxy it
+too. A single backend instance is assumed while storage is local; more instances need shared
+(S3-compatible) storage behind the same `Storage` interface.
