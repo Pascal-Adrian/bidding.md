@@ -13,7 +13,7 @@ it. A pattern is only described once it exists in the code.
 |---|---|---|---|
 | Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
 | Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | planned |
-| Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | planned |
+| Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
@@ -168,9 +168,115 @@ stored and loaded back as the same concrete product with the same prices);
   editing existing code.
 - *Abstract Factory*: makes *families* of related objects (it is used for payment providers).
   A listing type produces one object, so a family interface would be empty ceremony.
-- *Builder*: for assembling one complex object step by step (planned as `CarListingBuilder`
-  for the many car fields). It complements this pattern: the builder collects the fields,
-  the factory for the chosen type makes the final listing.
+- *Builder*: for assembling one complex object step by step (`vehicle.CarListingBuilder`, for
+  the many car fields). It complements this pattern: the builder collects the fields, the
+  factory for the chosen type makes the final listing (see the Builder section).
+
+## Builder — Creational
+**Problem:** a car listing has about twenty fields (make, model, year, mileage, fuel, gearbox,
+drivetrain, body, engine cc and hp, colour, VIN, steering, region and sector, highlights,
+description, seller, sale type and prices). They arrive bit by bit: the sell form has four
+steps, the VIN autofill fills some of them first, and relisting starts from an existing car.
+A constructor with twenty parameters would be unreadable and easy to call with two `int`s
+swapped (`year`, `mileage`); a struct literal filled field by field would let an incomplete
+or invalid car into the system. The listing must also be finished from what was collected:
+its title is derived from the car, its category comes from the body type, and the catalog's
+factory for the sale type must make the generic listing. All of that has to happen in one place,
+and the seller needs *every* problem reported at once, not the first one.
+
+**Where:** `backend/internal/vehicle/builder.go` (`CarListingBuilder`, `Build`);
+`backend/internal/vehicle/domain.go` (`Car`, `Location`, the enums, `CarListing`,
+`ValidationError`); `backend/internal/vehicle/regions.go` (`Regions`, `ChisinauSectors`).
+
+**How:**
+
+| Builder role | Go type | Notes |
+|---|---|---|
+| Builder / ConcreteBuilder | `*CarListingBuilder` | one builder for one product, so no separate Builder interface (it would have a single implementation) |
+| Product | `CarListing` | `Listing catalog.Listing` (generic core, made by the catalog's factory) + `Car` |
+| Director | the code that calls the steps in its order | planned: the sell-form service, the VIN autofill, relisting from a template. Tests act as director today |
+
+Each step records one value and returns the builder, so steps can be chained and called in any
+order. Nothing is validated yet, so a half-filled builder (step 2 of the form) is fine:
+
+```go
+cl, err := vehicle.NewCarListingBuilder(cars). // cars = root.Find("cars"), a Composite node
+    Seller(userID).
+    Sale(catalog.TypeReserveAuction, catalog.Prices{Start: 1000000, Reserve: 1500000}).
+    Make("Volkswagen").Model("Passat B8 Variant").Year(2018).MileageKm(148000).
+    Fuel(vehicle.FuelDiesel).Gearbox(vehicle.GearboxAutomatic).Drivetrain(vehicle.DrivetrainFWD).
+    Body("wagon").Engine(1968, 150).Color(vehicle.ColorGrey).VIN("WVWZZZ3CZJE123456").
+    Steering(vehicle.SteeringLeft).Location("chisinau", "botanica").
+    Highlights("2.0 TDI, DSG, full service history, one owner").
+    Build()
+```
+
+`Build` is where the product is finished, and it is the only way to get one:
+
+```go
+func (b *CarListingBuilder) Build() (CarListing, error) {
+    errs := ValidationError{}
+    car := b.checkCar(errs) // every car field; a cleaned copy, b is not changed
+
+    core := b.core
+    core.Title = strings.TrimSpace(fmt.Sprintf("%d %s %s", car.Year, car.Make, car.Model))
+    if id, ok := b.bodyCategory(car.Body); ok { // a leaf under Cars (Composite)
+        core.CategoryID = id
+    } else {
+        errs["body"] = "must be a body type under Cars"
+    }
+
+    listing, err := catalog.NewListing(b.listingType, core, b.prices) // Factory Method
+    // … catalog.ValidationError fields are merged into errs …
+    if err := errs.orNil(); err != nil {
+        return CarListing{}, err
+    }
+    return CarListing{Listing: listing, Car: car}, nil
+}
+```
+
+The rules checked in `Build`: make 1–40 and model 1–60 characters; year 1950 to next year
+(next year's models go on sale in autumn); mileage 0–2,000,000 km; fuel, gearbox, drivetrain,
+colour and steering from fixed lists (one generic `checkEnum[T ~string]` for all of them);
+engine 50–10,000 cc, or exactly 0 for an electric car; power 1–2,000 hp; VIN of 17 characters
+without I, O or Q (ISO 3779; the check digit is only mandatory in North America, so it isn't
+verified); a region from Moldova's list (Chișinău, Bălți, Gagauzia and the 32 raions); in
+Chișinău one of its five sectors, elsewhere an optional locality of up to 60 characters;
+highlights up to 100 characters. There is deliberately **no customs field**: every car sold is
+customs-cleared. All errors come back in one `ValidationError` keyed by JSON field name
+(`vin`, `engineCc`, `reservePrice`…), the car's and the catalog's together, so the form marks
+every field in one round trip. `Build` doesn't change the builder: the seller fixes one field
+and the form calls `Build` again.
+
+The three creational patterns meet here: the **Builder** collects the fields and finishes the
+listing, the **Composite** category tree turns the body slug into a category id, and the
+**Factory Method** for the sale type makes the generic listing.
+
+**Diagram:** `docs/diagrams/patterns/builder.puml` (class diagram of the module:
+`docs/diagrams/class/vehicle.puml`)
+
+**Test:** `backend/internal/vehicle/builder_test.go`: `TestBuildValidCarListing` (all steps →
+title derived, wagon category id, `*catalog.ReserveAuction` from the factory, VIN upper-cased);
+`TestBuildCollectsAllErrors` (an empty builder reports all 15 missing fields at once, car and
+catalog); `TestBuildValidation` (one rule per case: year range, electric engine, VIN, Chișinău
+sector, catalog price rules…); `TestBuildPerListingType` (each sale type gives its own product);
+`TestBuildLeavesBuilderUnchanged` (fix and retry; two builds are independent);
+`TestBuildWithoutCategories`. `backend/internal/vehicle/regions_test.go`: `TestRegions`.
+
+**Why this pattern:**
+- *A constructor `NewCarListing(make, model string, year, mileage, cc, hp int, …)`*: about
+  twenty positional parameters, several of the same type, so swapped arguments compile; and the
+  form can't hold a half-filled car between steps.
+- *A `Car` struct literal plus a `Validate()` method* (the project's usual request style): fine
+  for a single HTTP body, but nothing stops code from using the struct without calling
+  `Validate`, and the derived parts (title, category, catalog listing) would have to be done by
+  every caller. `Build` makes "validated and finished" the only way to get a `CarListing`.
+- *Functional options (`NewCarListing(vehicle.WithMake("VW"), vehicle.WithYear(2018), …)`)*:
+  idiomatic Go for optional settings with defaults, but here almost every field is required,
+  the values arrive over several requests rather than in one call, and there is nothing to
+  default.
+- *A Director type now*: the step order belongs to the sell-form service and the VIN autofill,
+  which don't exist yet; an empty Director would only add ceremony.
 
 ## Structural
 

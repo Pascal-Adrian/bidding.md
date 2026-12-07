@@ -90,7 +90,11 @@ func ListingTypes() []ListingType { return slices.Sorted(maps.Keys(factories)) }
 func NewListing(t ListingType, core Core, p Prices) (Listing, error) {
 	f, ok := factories[t]
 	if !ok {
-		return nil, ValidationError{"type": fmt.Sprintf("must be one of %v", ListingTypes())}
+		// Still check the fields every type has, so a form gets all its errors in one answer.
+		errs := ValidationError{"type": fmt.Sprintf("must be one of %v", ListingTypes())}
+		checkCore(core, errs)
+		checkCurrency(p.Currency, errs)
+		return nil, errs
 	}
 	return f.New(core, p)
 }

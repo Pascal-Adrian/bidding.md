@@ -1,0 +1,133 @@
+@startuml vehicle
+' Class diagram of backend/internal/vehicle (car attributes, CarListingBuilder, repository) and what it
+' uses from catalog. Go → UML: struct → class, interface → «interface»,
+' named string type → «enumeration».
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package vehicle {
+  class Car {
+    +Make string
+    +Model string
+    +Year int
+    +MileageKm int
+    +Fuel Fuel
+    +Gearbox Gearbox
+    +Drivetrain Drivetrain
+    +Body string
+    +EngineCC int
+    +PowerHP int
+    +Color Color
+    +VIN string
+    +Steering Steering
+    +Location Location
+    +Highlights string
+  }
+  class Location {
+    +Region string
+    +Sector string
+  }
+  class Region {
+    +Slug string
+    +Name string
+  }
+  enum Fuel <<string>> {
+    petrol
+    diesel
+    lpg
+    hybrid
+    plug_in_hybrid
+    electric
+  }
+  enum Gearbox <<string>> {
+    manual
+    automatic
+  }
+  enum Drivetrain <<string>> {
+    fwd
+    rwd
+    awd
+  }
+  enum Steering <<string>> {
+    left
+    right
+  }
+  enum Color <<string>> {
+    black, white, silver, grey,
+    blue, red, green, brown, beige,
+    yellow, orange, other
+  }
+  class CarListing {
+    +Listing catalog.Listing
+    +Car Car
+  }
+  class CarListingBuilder {
+    -cars catalog.Category
+    -listingType catalog.ListingType
+    -core catalog.Core
+    -prices catalog.Prices
+    -car Car
+    +Seller(), Sale(), Make(), Model(), Year(),
+    MileageKm(), Fuel(), Gearbox(), Drivetrain(),
+    Body(), Engine(), Color(), VIN(), Steering(),
+    Location(), Highlights(), Description()
+    +Build() (CarListing, error)
+  }
+  class ValidationError <<map[string]string>>
+  interface Repository <<interface>> {
+    +CreateCarListing(ctx, cl CarListing) (CarListing, error)
+    +CarListingByID(ctx, listingID string) (CarListing, error)
+  }
+  interface DB <<interface>> {
+    dbgen.DBTX
+    +Begin(ctx) (pgx.Tx, error)
+  }
+  class PostgresRepository {
+    -db DB
+  }
+  class "regions.go" as Regions <<funcs>> {
+    +Regions() []Region
+    +ChisinauSectors() []Region
+  }
+}
+
+package catalog {
+  interface Listing <<interface>>
+  interface Category <<interface>>
+  class Core
+  class Prices
+  class "NewListing()" as NewListing
+  class "PostgresRepository" as CatalogRepo {
+    +CreateListing(ctx, l Listing) (Listing, error)
+    +ListingByID(ctx, id string) (Listing, error)
+  }
+}
+
+Car *-- Location
+Car --> Fuel
+Car --> Gearbox
+Car --> Drivetrain
+Car --> Steering
+Car --> Color
+Location ..> Region : slugs from
+Regions --> Region
+CarListing *-- Car
+CarListing o-- Listing
+CarListingBuilder --> Car : collects
+CarListingBuilder --> Core : collects
+CarListingBuilder --> Prices : collects
+CarListingBuilder --> Category : body types
+CarListingBuilder ..> NewListing : Build()
+CarListingBuilder ..> CarListing : Build()
+CarListingBuilder ..> ValidationError
+PostgresRepository ..|> Repository
+PostgresRepository --> DB
+PostgresRepository ..> CatalogRepo : listings row (same tx)
+PostgresRepository ..> CarListing : stores / loads
+
+note bottom of catalog
+  vehicle depends on catalog's exported API;
+  catalog knows nothing about cars.
+end note
+@enduml

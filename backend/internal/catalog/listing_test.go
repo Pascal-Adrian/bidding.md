@@ -64,6 +64,8 @@ func TestNewListingValidation(t *testing.T) {
 		wantFields []string
 	}{
 		{name: "unknown type", typ: "dutch_auction", core: validCore(), prices: Prices{Start: 1}, wantFields: []string{"type"}},
+		{name: "unknown type still checks the core", typ: "", core: Core{Title: "x"}, prices: Prices{Currency: "GBP"},
+			wantFields: []string{"categoryId", "currency", "sellerId", "type"}},
 		{name: "english: missing start", typ: TypeEnglishAuction, core: validCore(), wantFields: []string{"startPrice"}},
 		{name: "english: reserve and buy-now not allowed", typ: TypeEnglishAuction, core: validCore(),
 			prices: Prices{Start: 100, Reserve: 200, BuyNow: 300}, wantFields: []string{"buyNowPrice", "reservePrice"}},

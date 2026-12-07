@@ -11,6 +11,231 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type CarColor string
+
+const (
+	CarColorBlack  CarColor = "black"
+	CarColorWhite  CarColor = "white"
+	CarColorSilver CarColor = "silver"
+	CarColorGrey   CarColor = "grey"
+	CarColorBlue   CarColor = "blue"
+	CarColorRed    CarColor = "red"
+	CarColorGreen  CarColor = "green"
+	CarColorBrown  CarColor = "brown"
+	CarColorBeige  CarColor = "beige"
+	CarColorYellow CarColor = "yellow"
+	CarColorOrange CarColor = "orange"
+	CarColorOther  CarColor = "other"
+)
+
+func (e *CarColor) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CarColor(s)
+	case string:
+		*e = CarColor(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CarColor: %T", src)
+	}
+	return nil
+}
+
+type NullCarColor struct {
+	CarColor CarColor
+	Valid    bool // Valid is true if CarColor is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCarColor) Scan(value interface{}) error {
+	if value == nil {
+		ns.CarColor, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CarColor.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCarColor) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CarColor), nil
+}
+
+type CarDrivetrain string
+
+const (
+	CarDrivetrainFwd CarDrivetrain = "fwd"
+	CarDrivetrainRwd CarDrivetrain = "rwd"
+	CarDrivetrainAwd CarDrivetrain = "awd"
+)
+
+func (e *CarDrivetrain) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CarDrivetrain(s)
+	case string:
+		*e = CarDrivetrain(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CarDrivetrain: %T", src)
+	}
+	return nil
+}
+
+type NullCarDrivetrain struct {
+	CarDrivetrain CarDrivetrain
+	Valid         bool // Valid is true if CarDrivetrain is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCarDrivetrain) Scan(value interface{}) error {
+	if value == nil {
+		ns.CarDrivetrain, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CarDrivetrain.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCarDrivetrain) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CarDrivetrain), nil
+}
+
+type CarFuel string
+
+const (
+	CarFuelPetrol       CarFuel = "petrol"
+	CarFuelDiesel       CarFuel = "diesel"
+	CarFuelLpg          CarFuel = "lpg"
+	CarFuelHybrid       CarFuel = "hybrid"
+	CarFuelPlugInHybrid CarFuel = "plug_in_hybrid"
+	CarFuelElectric     CarFuel = "electric"
+)
+
+func (e *CarFuel) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CarFuel(s)
+	case string:
+		*e = CarFuel(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CarFuel: %T", src)
+	}
+	return nil
+}
+
+type NullCarFuel struct {
+	CarFuel CarFuel
+	Valid   bool // Valid is true if CarFuel is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCarFuel) Scan(value interface{}) error {
+	if value == nil {
+		ns.CarFuel, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CarFuel.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCarFuel) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CarFuel), nil
+}
+
+type CarGearbox string
+
+const (
+	CarGearboxManual    CarGearbox = "manual"
+	CarGearboxAutomatic CarGearbox = "automatic"
+)
+
+func (e *CarGearbox) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CarGearbox(s)
+	case string:
+		*e = CarGearbox(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CarGearbox: %T", src)
+	}
+	return nil
+}
+
+type NullCarGearbox struct {
+	CarGearbox CarGearbox
+	Valid      bool // Valid is true if CarGearbox is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCarGearbox) Scan(value interface{}) error {
+	if value == nil {
+		ns.CarGearbox, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CarGearbox.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCarGearbox) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CarGearbox), nil
+}
+
+type CarSteering string
+
+const (
+	CarSteeringLeft  CarSteering = "left"
+	CarSteeringRight CarSteering = "right"
+)
+
+func (e *CarSteering) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CarSteering(s)
+	case string:
+		*e = CarSteering(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CarSteering: %T", src)
+	}
+	return nil
+}
+
+type NullCarSteering struct {
+	CarSteering CarSteering
+	Valid       bool // Valid is true if CarSteering is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCarSteering) Scan(value interface{}) error {
+	if value == nil {
+		ns.CarSteering, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CarSteering.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCarSteering) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CarSteering), nil
+}
+
 type CurrencyCode string
 
 const (
@@ -180,6 +405,25 @@ func (ns NullVerificationChannel) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.VerificationChannel), nil
+}
+
+type Car struct {
+	ListingID  pgtype.UUID
+	Make       string
+	Model      string
+	Year       int32
+	MileageKm  int32
+	Fuel       CarFuel
+	Gearbox    CarGearbox
+	Drivetrain CarDrivetrain
+	EngineCc   int32
+	PowerHp    int32
+	Color      CarColor
+	Vin        string
+	Steering   CarSteering
+	Region     string
+	Sector     string
+	Highlights string
 }
 
 type Category struct {
