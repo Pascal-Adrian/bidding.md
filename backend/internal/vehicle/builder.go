@@ -151,6 +151,33 @@ func (b *CarListingBuilder) Description(d string) *CarListingBuilder {
 	return b
 }
 
+// Prefill copies what a VIN decoder knew into the builder and returns the JSON names of the
+// fields it set (the VIN itself not counted). Known values replace what was there: the seller
+// asked for autofill. Unknown (zero) values leave the builder's field alone. Nothing is
+// validated here; Build does that as usual.
+func (b *CarListingBuilder) Prefill(d DecodedVIN) []string {
+	var filled []string
+	set := func(field string, known bool, apply func()) {
+		if known {
+			apply()
+			filled = append(filled, field)
+		}
+	}
+	if d.VIN != "" {
+		b.car.VIN = d.VIN
+	}
+	set("make", d.Make != "", func() { b.car.Make = d.Make })
+	set("model", d.Model != "", func() { b.car.Model = d.Model })
+	set("year", d.Year != 0, func() { b.car.Year = d.Year })
+	set("fuel", d.Fuel != "", func() { b.car.Fuel = d.Fuel })
+	set("gearbox", d.Gearbox != "", func() { b.car.Gearbox = d.Gearbox })
+	set("drivetrain", d.Drivetrain != "", func() { b.car.Drivetrain = d.Drivetrain })
+	set("body", d.Body != "", func() { b.car.Body = d.Body })
+	set("engineCc", d.EngineCC != 0, func() { b.car.EngineCC = d.EngineCC })
+	set("powerHp", d.PowerHP != 0, func() { b.car.PowerHP = d.PowerHP })
+	return filled
+}
+
 // Build validates every field and returns the car listing, or a ValidationError listing every
 // invalid field (car and catalog fields together).
 func (b *CarListingBuilder) Build() (CarListing, error) {
@@ -233,7 +260,7 @@ func (b *CarListingBuilder) checkCar(errs ValidationError) Car {
 	if c.PowerHP < 1 || c.PowerHP > maxPowerHP {
 		errs["powerHp"] = fmt.Sprintf("must be between 1 and %d", maxPowerHP)
 	}
-	if !vinPattern.MatchString(c.VIN) {
+	if _, ok := NormalizeVIN(c.VIN); !ok {
 		errs["vin"] = fmt.Sprintf("must be %d letters and digits (no I, O or Q)", vinLength)
 	}
 

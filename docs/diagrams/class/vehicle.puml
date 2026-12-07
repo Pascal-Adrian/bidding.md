@@ -1,5 +1,6 @@
 @startuml vehicle
-' Class diagram of backend/internal/vehicle (car attributes, CarListingBuilder, repository) and what it
+' Class diagram of backend/internal/vehicle (car attributes, CarListingBuilder, repository,
+' VIN decoder port + vinmock adapter) and what it
 ' uses from catalog. Go → UML: struct → class, interface → «interface»,
 ' named string type → «enumeration».
 skinparam classAttributeIconSize 0
@@ -72,7 +73,22 @@ package vehicle {
     MileageKm(), Fuel(), Gearbox(), Drivetrain(),
     Body(), Engine(), Color(), VIN(), Steering(),
     Location(), Highlights(), Description()
+    +Prefill(d DecodedVIN) []string
     +Build() (CarListing, error)
+  }
+  interface VINDecoder <<interface>> {
+    +Decode(ctx, vin string) (DecodedVIN, error)
+  }
+  class DecodedVIN {
+    +VIN, Make, Model string
+    +Year int
+    +Fuel, Gearbox, Drivetrain
+    +Body string
+    +EngineCC, PowerHP int
+  }
+  class Service {
+    -vins VINDecoder
+    +PrefillFromVIN(ctx, b, vin) ([]string, error)
   }
   class ValidationError <<map[string]string>>
   interface Repository <<interface>> {
@@ -89,6 +105,16 @@ package vehicle {
   class "regions.go" as Regions <<funcs>> {
     +Regions() []Region
     +ChisinauSectors() []Region
+  }
+}
+
+package vinmock {
+  class Adapter {
+    -client *Client
+    +Decode(ctx, vin) (vehicle.DecodedVIN, error)
+  }
+  class Client {
+    +DecodeVINValues(ctx, vin) ([]byte, error)
   }
 }
 
@@ -121,6 +147,11 @@ CarListingBuilder --> Category : body types
 CarListingBuilder ..> NewListing : Build()
 CarListingBuilder ..> CarListing : Build()
 CarListingBuilder ..> ValidationError
+Service --> VINDecoder
+Service ..> CarListingBuilder : Prefill
+VINDecoder ..> DecodedVIN
+Adapter ..|> VINDecoder
+Adapter --> Client
 PostgresRepository ..|> Repository
 PostgresRepository --> DB
 PostgresRepository ..> CatalogRepo : listings row (same tx)

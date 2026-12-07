@@ -15,7 +15,7 @@ it. A pattern is only described once it exists in the code.
 | Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | planned |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
-| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | planned |
+| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider); BNM, payment, shipping planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
@@ -279,6 +279,106 @@ sector, catalog price rules…); `TestBuildPerListingType` (each sale type gives
   which don't exist yet; an empty Director would only add ceremony.
 
 ## Structural
+
+## Adapter (VIN decoder) — Structural
+**Problem:** the sell form has an "Autofill" button: the seller types the VIN and the form
+fills make, model, year, fuel, gearbox, drivetrain, body, engine and power (design.md: "We
+filled in N fields from the VIN"). That data comes from an external VIN decoding service, and
+no provider is chosen yet (MVP: mock only). Such services answer in their own format, typically
+a JSON list of `{"Variable", "Value"}` pairs where every value is a string in the provider's
+vocabulary (`"Gasoline"`, `"Sedan/Saloon"`, `"Dual-Clutch Transmission (DCT)"`, `"1968.0"`),
+and "VIN not found" arrives as an error code inside a successful answer. The vehicle module
+works with typed values (`vehicle.FuelDiesel`, the `"wagon"` category slug, `1968` cc). It
+must not depend on one provider's format, so the mock can be swapped for a real provider later
+without touching the module.
+
+**Where:** `backend/internal/vehicle/vin.go` (`VINDecoder`, `DecodedVIN`, `ErrVINNotFound`,
+`ErrDecoder`, `NormalizeVIN`); `backend/internal/vehicle/service.go` (`Service.PrefillFromVIN`);
+`backend/internal/vehicle/builder.go` (`CarListingBuilder.Prefill`);
+`backend/internal/vehicle/vinmock/client.go` (the fake provider);
+`backend/internal/vehicle/vinmock/adapter.go` (`Adapter`).
+
+**How:**
+
+| Adapter role | Go type | Notes |
+|---|---|---|
+| Target | `vehicle.VINDecoder` interface | `Decode(ctx, vin) (DecodedVIN, error)`, defined by the module that needs it (a port) |
+| Adaptee | `vinmock.Client` | stand-in for the external provider: `DecodeVINValues(ctx, vin) ([]byte, error)` returns raw JSON in the provider's shape |
+| Adapter | `vinmock.Adapter` | object adapter: holds a `*Client` and implements `VINDecoder` |
+| Client | `vehicle.Service` | calls `Decode` through the interface; never imports `vinmock` |
+
+The interface belongs to the consumer, not the provider (the Go habit "accept interfaces"):
+`vehicle` declares what it needs, and the adapter in its own package implements it. Go
+interfaces are satisfied implicitly, so the Adaptee needs no changes to fit. The adapter does the
+translating in both directions. A `Decode` call becomes a `DecodeVINValues` call, and the answer
+is unmarshalled, turned into a variable → value map and mapped field by field:
+
+```go
+func (a *Adapter) Decode(ctx context.Context, vin string) (vehicle.DecodedVIN, error) {
+    raw, err := a.client.DecodeVINValues(ctx, vin)          // the Adaptee's own call
+    if err != nil {
+        return vehicle.DecodedVIN{}, fmt.Errorf("%w: %w", vehicle.ErrDecoder, err)
+    }
+    var resp response
+    if err := json.Unmarshal(raw, &resp); err != nil { /* ErrDecoder */ }
+    vars := /* Variable → Value, nulls skipped */
+    if vars[varErrorCode] != errorCodeOK {
+        return vehicle.DecodedVIN{}, vehicle.ErrVINNotFound // error code → domain error
+    }
+    return vehicle.DecodedVIN{
+        Make:     makeName(vars[varMake]),                   // "VOLKSWAGEN" → "Volkswagen"
+        Model:    strings.TrimSpace(vars[varModel] + " " + vars[varTrim]),
+        Year:     atoi(vars[varModelYear]),
+        Fuel:     fuel(vars[varFuelPrimary], vars[varFuelSecondary], vars[varElectrified]),
+        Gearbox:  gearbox(vars[varTransmission]),            // DCT, CVT, AMT → automatic
+        Body:     body(vars[varBodyClass]),                  // "Sedan/Saloon" → "sedan"
+        EngineCC: round(vars[varDisplacementCC]),            // "1968.0" → 1968
+        // …
+    }, nil
+}
+```
+
+Translation rules worth noting: the fuel comes from three provider variables (the electrification
+level tells a hybrid from a plug-in hybrid from an electric car; a secondary LPG fuel means
+`lpg`); every non-manual transmission is `automatic`, as on the sell form; body classes map to
+the platform's body-type **category slugs**, so the prefilled body works with the Composite tree
+and `CarListingBuilder.Build`. A value the adapter can't map (a body class with no category, a
+fuel it doesn't know, `"1.6 L"` instead of a number) is left **unknown** (zero) instead of
+failing: the seller fills one more field, the autofill still works. Errors are translated too:
+an unknown VIN is `vehicle.ErrVINNotFound`; a provider failure (timeout, unreadable answer) is
+wrapped in `vehicle.ErrDecoder`, so the form can say "fill it in by hand" or "try again".
+
+The module uses the port in `Service.PrefillFromVIN`. It normalizes the VIN (a malformed one is
+a `ValidationError` and never reaches the provider), calls `Decode`, and hands the result to
+`CarListingBuilder.Prefill`, which sets the known fields and returns their names for the form.
+The Builder still validates everything at `Build`.
+
+**Diagram:** `docs/diagrams/patterns/adapter.puml`
+
+**Test:** `backend/internal/vehicle/vinmock/adapter_test.go`: `TestAdapterDecode` (five sample
+cars: diesel/DCT, electric with no displacement, petrol + LPG, hybrid 4x4, plug-in hybrid with an
+unmapped body class); `TestAdapterUnknownVIN` (error code → `ErrVINNotFound`);
+`TestAdapterProviderFailure` (cancelled context → `ErrDecoder`);
+`TestAdapterUnmappedValuesStayUnknown`; `TestMakeName`, `TestRound`; `TestAutofillThenBuild`
+(service → adapter → builder prefill → `Build` succeeds).
+`backend/internal/vehicle/service_test.go`: `TestPrefillFromVIN` (normalized VIN sent, known
+fields set, the seller's other fields kept), `TestPrefillFromVINErrors` (malformed VIN never
+reaches the decoder; not-found and provider errors leave the builder unchanged).
+
+**Why this pattern:**
+- *Call the provider directly from the vehicle service*: the provider's variable names and
+  string vocabulary would spread into domain code, and replacing the mock with a real provider
+  (or switching providers) would mean editing the module and its tests.
+- *Make the provider return `DecodedVIN` itself*: impossible for a real third-party API; we only
+  control our side, so the translation has to sit on our side, in one place.
+- *Class adapter* (the adapter inherits from the Adaptee): Go has no inheritance. Embedding the
+  `*Client` would also promote `DecodeVINValues` onto the adapter, leaking the provider's API, so
+  the adapter holds it in an unexported field instead (object adapter).
+- *Facade*: simplifies a whole subsystem behind a new interface. Here there is one call to make
+  fit an interface that already exists (the Target), which is what Adapter is for.
+
+The same pattern is planned for the BNM exchange-rate XML, the payment gateways and shipping;
+each will get its own part in this section.
 
 ## Composite — Structural
 **Problem:** listings are filed under categories that nest: Vehicles → Cars → Sedan, Hatchback,
