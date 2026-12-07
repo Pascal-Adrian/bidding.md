@@ -115,6 +115,21 @@ type CarListing struct {
 	Car     Car
 }
 
+// ListingStore is what the vehicle repository needs from the catalog module to store a car
+// listing's generic core (the listings row). It is a port owned by vehicle: catalog's
+// PostgresRepository implements it, and cmd/api connects the two, so vehicle never builds
+// catalog's persistence itself. Errors are catalog's (catalog.ErrNotFound for no row).
+type ListingStore interface {
+	CreateListing(ctx context.Context, l catalog.Listing) (catalog.Listing, error)
+	UpdateListing(ctx context.Context, id string, l catalog.Listing) (catalog.Listing, error)
+	ListingByID(ctx context.Context, id string) (catalog.Listing, error)
+	ListingsBySeller(ctx context.Context, sellerID string) ([]catalog.Listing, error)
+}
+
+// ListingStoreOn returns a ListingStore that works on db: the pool, or the transaction the cars
+// row is written in, so both rows commit or roll back together.
+type ListingStoreOn func(db DB) ListingStore
+
 // Repository stores car listings. PostgresRepository implements it.
 type Repository interface {
 	// CreateCarListing stores the listing and its car together (all or nothing) and returns

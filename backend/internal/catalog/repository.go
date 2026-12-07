@@ -156,18 +156,30 @@ func (r *PostgresRepository) DeleteListing(ctx context.Context, id, sellerID str
 }
 
 func (r *PostgresRepository) SubmitListing(ctx context.Context, id, sellerID string, minPhotos int) (Listing, error) {
-	uid, err := parseUUID(id)
+	lid, sid, err := parseIDs(id, sellerID)
 	if err != nil {
 		return nil, err
 	}
-	sid, err := parseUUID(sellerID)
-	if err != nil {
-		return nil, err
-	}
-	row, err := r.q.SubmitListing(ctx, dbgen.SubmitListingParams{
-		ID: uid, SellerID: sid, MinPhotos: int32(minPhotos),
+	var row dbgen.Listing
+	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		// Lock first, like the photo writes: the UPDATE below then starts after any photo
+		// change in flight has committed, so its photo count sees it.
+		if err := lockEditable(ctx, q, lid, sid); err != nil {
+			return err
+		}
+		row, err = q.SubmitListing(ctx, dbgen.SubmitListingParams{
+			ID: lid, SellerID: sid, MinPhotos: int32(minPhotos),
+		})
+		if errors.Is(err, pgx.ErrNoRows) { // locked, so editable: a photo was deleted since the caller counted
+			return ValidationError{"photos": fmt.Sprintf("add at least %d photos", minPhotos)}
+		}
+		return err
 	})
-	return oneListing("submit listing", row, err)
+	if err != nil {
+		return nil, txError("submit listing", err)
+	}
+	return toListing(row)
 }
 
 func (r *PostgresRepository) ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error) {
@@ -244,6 +256,28 @@ func (r *PostgresRepository) Photos(ctx context.Context, listingID string) ([]Ph
 		return nil, fmt.Errorf("catalog: list photos: %w", err)
 	}
 	return toPhotos(rows), nil
+}
+
+func (r *PostgresRepository) PhotosByListings(ctx context.Context, listingIDs []string) (map[string][]Photo, error) {
+	ids := make([]pgtype.UUID, 0, len(listingIDs))
+	for _, id := range listingIDs {
+		if uid, err := parseUUID(id); err == nil { // a malformed ID has no photos
+			ids = append(ids, uid)
+		}
+	}
+	if len(ids) == 0 {
+		return map[string][]Photo{}, nil
+	}
+	rows, err := r.q.ListPhotosByListingIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("catalog: list photos: %w", err)
+	}
+	photos := make(map[string][]Photo)
+	for _, row := range rows { // ordered by position within each listing
+		p := toPhoto(row)
+		photos[p.ListingID] = append(photos[p.ListingID], p)
+	}
+	return photos, nil
 }
 
 func (r *PostgresRepository) DeletePhoto(ctx context.Context, listingID, sellerID, photoID string) (Photo, error) {

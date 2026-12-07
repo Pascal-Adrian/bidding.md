@@ -31,6 +31,9 @@ type FeeStrategy interface {
 // ErrInvalidPrice is returned for a negative price or one too large to calculate with.
 var ErrInvalidPrice = errors.New("catalog: invalid price for a fee")
 
+// ErrInvalidRate is returned by a PercentFee whose rate isn't between 0 and 100 %.
+var ErrInvalidRate = errors.New("catalog: fee rate must be 0 to 10000 basis points")
+
 // basisPoints is 100 %: a rate of 300 basis points is 3 %.
 const basisPoints = 10_000
 
@@ -45,7 +48,11 @@ func (f PercentFee) Fee(price money.Money) (money.Money, error) {
 	if err := checkFeePrice(price); err != nil {
 		return money.Money{}, err
 	}
-	if price.Amount > math.MaxInt64/basisPoints {
+	if f.BasisPoints < 0 || f.BasisPoints > basisPoints {
+		return money.Money{}, fmt.Errorf("%w: %d basis points", ErrInvalidRate, f.BasisPoints)
+	}
+	// price × rate + rounding must fit in an int64.
+	if f.BasisPoints > 0 && price.Amount > (math.MaxInt64-basisPoints/2)/f.BasisPoints {
 		return money.Money{}, fmt.Errorf("%w: %s is too large", ErrInvalidPrice, price)
 	}
 	fee := (price.Amount*f.BasisPoints + basisPoints/2) / basisPoints // rounded half up, to the cent

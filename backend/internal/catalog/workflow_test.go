@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -300,5 +301,28 @@ func TestDeleteListing(t *testing.T) {
 	}
 	if err := f.svc.DeleteListing(ctx, id, f.seller.UserID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second DeleteListing error = %v, want ErrNotFound", err)
+	}
+}
+
+// TestPhotosByListings loads the photos of several listings in one call, each in its own order.
+func TestPhotosByListings(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	a, b, empty := f.newListing(t, f.seller).Core().ID, f.newListing(t, f.seller).Core().ID, f.newListing(t, f.seller).Core().ID
+	addedA := f.addPhotos(t, a, f.seller, 3)
+	addedB := f.addPhotos(t, b, f.seller, 2)
+
+	got, err := f.svc.PhotosByListings(ctx, []string{a, b, empty, "not-a-uuid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids(got[a]), ids(addedA)) || !slices.Equal(ids(got[b]), ids(addedB)) {
+		t.Errorf("photos = %v / %v, want %v / %v", ids(got[a]), ids(got[b]), ids(addedA), ids(addedB))
+	}
+	if _, ok := got[empty]; ok || len(got) != 2 {
+		t.Errorf("got entries for %d listings, want 2 (none for the listing without photos)", len(got))
+	}
+	if got[a][0].URL == "" {
+		t.Error("photo URL is empty")
 	}
 }

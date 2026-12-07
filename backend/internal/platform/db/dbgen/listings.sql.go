@@ -217,8 +217,8 @@ type LockEditableListingParams struct {
 }
 
 // Locks the seller's draft or rejected listing until the transaction ends, so photo changes,
-// submit and delete of one listing run one after another (SubmitListing's UPDATE takes the
-// same row lock). No row: the listing isn't editable, isn't theirs or doesn't exist.
+// submit and delete of one listing run one after another. No row: the listing isn't
+// editable, isn't theirs or doesn't exist.
 func (q *Queries) LockEditableListing(ctx context.Context, arg LockEditableListingParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, lockEditableListing, arg.ID, arg.SellerID)
 	var id pgtype.UUID
@@ -287,8 +287,10 @@ type SubmitListingParams struct {
 	MinPhotos int32
 }
 
-// Draft or rejected → pending_review, if it has at least @min_photos photos. The conditions are
-// in the statement, so a parallel edit or photo delete can't slip in between check and update.
+// Draft or rejected → pending_review, if it has at least @min_photos photos. Run it after
+// LockEditableListing in the same transaction: the photo count is read from the statement's
+// snapshot, and a photo delete doesn't change the listings row, so without the lock a delete
+// that commits while this UPDATE waits would still be counted.
 func (q *Queries) SubmitListing(ctx context.Context, arg SubmitListingParams) (Listing, error) {
 	row := q.db.QueryRow(ctx, submitListing, arg.ID, arg.SellerID, arg.MinPhotos)
 	var i Listing

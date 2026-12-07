@@ -77,7 +77,7 @@ func run(ctx context.Context) error {
 	}
 	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool), media, bus, logger)
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
-	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool), catalogSvc)
+	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
 
 	deps := routerDeps{
 		DB:       pool,
@@ -133,6 +133,12 @@ func run(ctx context.Context) error {
 }
 
 // newLogger returns a JSON logger in production and a human-readable text logger in development.
+// carListingStore connects the vehicle module's ListingStore port to catalog's repository, on
+// the pool or on the transaction vehicle writes the cars row in.
+func carListingStore(db vehicle.DB) vehicle.ListingStore {
+	return catalog.NewPostgresRepository(db)
+}
+
 func newLogger(cfg config.Config) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
 	if cfg.IsProduction() {

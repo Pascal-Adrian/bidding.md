@@ -20,6 +20,11 @@ type testDB struct {
 	cars     catalog.Category
 }
 
+// newTestRepo is the vehicle repository wired to catalog's, as cmd/api does it.
+func newTestRepo(db DB) *PostgresRepository {
+	return NewPostgresRepository(db, func(db DB) ListingStore { return catalog.NewPostgresRepository(db) })
+}
+
 func newTestDB(t *testing.T) testDB {
 	t.Helper()
 	url := os.Getenv("DATABASE_URL")
@@ -74,7 +79,7 @@ func (d testDB) build(t *testing.T, change func(b *CarListingBuilder)) CarListin
 
 func TestPostgresRepositoryCarListings(t *testing.T) {
 	d := newTestDB(t)
-	repo := NewPostgresRepository(d.tx)
+	repo := newTestRepo(d.tx)
 	ctx := context.Background()
 
 	tests := []struct {
@@ -122,7 +127,7 @@ func TestCreateCarListingIsAtomic(t *testing.T) {
 
 	cl := d.build(t, nil)
 	cl.Car.VIN = "not a vin" // bypasses Build's check, so only the database refuses it
-	if _, err := NewPostgresRepository(d.tx).CreateCarListing(ctx, cl); err == nil {
+	if _, err := newTestRepo(d.tx).CreateCarListing(ctx, cl); err == nil {
 		t.Fatal("CreateCarListing with a bad VIN succeeded")
 	}
 
@@ -137,7 +142,7 @@ func TestCreateCarListingIsAtomic(t *testing.T) {
 
 func TestCarListingByIDNotFound(t *testing.T) {
 	d := newTestDB(t)
-	repo := NewPostgresRepository(d.tx)
+	repo := newTestRepo(d.tx)
 	ctx := context.Background()
 
 	// A listing stored without a car is not a car listing.

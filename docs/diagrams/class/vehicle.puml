@@ -99,6 +99,7 @@ package vehicle {
   interface Catalog <<interface>> {
     +Categories(ctx) (*catalog.Group, error)
     +Photos(ctx, listingID) ([]catalog.Photo, error)
+    +PhotosByListings(ctx, listingIDs) (map[string][]catalog.Photo, error)
   }
   class CarListingView {
     +CarListing
@@ -107,6 +108,7 @@ package vehicle {
   class CarListingRequest {
     +Type, Currency, StartPrice, ReservePrice, BuyNowPrice
     +Make, Model, Year, … (all car fields)
+    +Validate() error
     -apply(b *CarListingBuilder) *CarListingBuilder
   }
   class Handler {
@@ -126,7 +128,15 @@ package vehicle {
   }
   class PostgresRepository {
     -db DB
+    -listings ListingStoreOn
   }
+  interface ListingStore <<interface>> {
+    +CreateListing(ctx, l catalog.Listing) (catalog.Listing, error)
+    +UpdateListing(ctx, id string, l catalog.Listing) (catalog.Listing, error)
+    +ListingByID(ctx, id string) (catalog.Listing, error)
+    +ListingsBySeller(ctx, sellerID string) ([]catalog.Listing, error)
+  }
+  class ListingStoreOn <<func(db DB) ListingStore>>
   class "regions.go" as Regions <<funcs>> {
     +Regions() []Region
     +ChisinauSectors() []Region
@@ -151,7 +161,9 @@ package catalog {
   class "NewListing()" as NewListing
   class "PostgresRepository" as CatalogRepo {
     +CreateListing(ctx, l Listing) (Listing, error)
+    +UpdateListing(ctx, id string, l Listing) (Listing, error)
     +ListingByID(ctx, id string) (Listing, error)
+    +ListingsBySeller(ctx, sellerID string) ([]Listing, error)
   }
 }
 
@@ -186,7 +198,10 @@ Adapter ..|> VINDecoder
 Adapter --> Client
 PostgresRepository ..|> Repository
 PostgresRepository --> DB
-PostgresRepository ..> CatalogRepo : listings row (same tx)
+PostgresRepository --> ListingStoreOn
+ListingStoreOn ..> ListingStore : on the pool or the tx
+PostgresRepository ..> ListingStore : listings row (same tx)
+CatalogRepo ..|> ListingStore : wired in cmd/api
 PostgresRepository ..> CarListing : stores / loads
 
 note bottom of catalog

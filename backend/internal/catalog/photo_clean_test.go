@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -157,6 +158,38 @@ func TestCleanImageOrientation(t *testing.T) {
 		}
 		if jpegOrientation(cleaned) != 1 {
 			t.Errorf("orientation %d: cleaned file still has an Orientation tag", tt.orientation)
+		}
+	}
+}
+
+// TestOrientKeepsType turns greyscale and CMYK images (the JPEG decoder's other types) and
+// checks every pixel against orientPoint, and that the image type stays the same.
+func TestOrientKeepsType(t *testing.T) {
+	const w, h = 3, 2
+	gray := image.NewGray(image.Rect(10, 10, 10+w, 10+h)) // not at (0, 0), like a sub-image
+	cmyk := image.NewCMYK(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			v := uint8(10*y + x + 1)
+			gray.SetGray(10+x, 10+y, color.Gray{Y: v})
+			cmyk.SetCMYK(x, y, color.CMYK{C: v, M: v + 1, Y: v + 2, K: v + 3})
+		}
+	}
+	for o := 2; o <= 8; o++ {
+		for _, src := range []image.Image{gray, cmyk} {
+			dst := orient(src, o)
+			if fmt.Sprintf("%T", dst) != fmt.Sprintf("%T", src) {
+				t.Fatalf("orientation %d: %T became %T", o, src, dst)
+			}
+			b := src.Bounds()
+			for y := range h {
+				for x := range w {
+					dx, dy := orientPoint(o, x, y, w, h)
+					if got, want := dst.At(dx, dy), src.At(b.Min.X+x, b.Min.Y+y); got != want {
+						t.Errorf("orientation %d, %T: pixel (%d,%d) → (%d,%d) = %v, want %v", o, src, x, y, dx, dy, got, want)
+					}
+				}
+			}
 		}
 	}
 }

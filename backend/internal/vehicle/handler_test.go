@@ -26,7 +26,7 @@ func newCarRouter(t *testing.T, d testDB) http.Handler {
 		t.Fatal(err)
 	}
 	cat := catalog.NewService(catalog.NewPostgresRepository(d.tx), disk, nil, logger) // no events here
-	svc := NewService(&stubDecoder{}, NewPostgresRepository(d.tx), cat)
+	svc := NewService(&stubDecoder{}, newTestRepo(d.tx), cat)
 	h := NewHandler(svc, logger)
 
 	r := chi.NewRouter()

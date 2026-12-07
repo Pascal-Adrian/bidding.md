@@ -21,8 +21,10 @@ DELETE FROM listings
 WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected');
 
 -- name: SubmitListing :one
--- Draft or rejected → pending_review, if it has at least @min_photos photos. The conditions are
--- in the statement, so a parallel edit or photo delete can't slip in between check and update.
+-- Draft or rejected → pending_review, if it has at least @min_photos photos. Run it after
+-- LockEditableListing in the same transaction: the photo count is read from the statement's
+-- snapshot, and a photo delete doesn't change the listings row, so without the lock a delete
+-- that commits while this UPDATE waits would still be counted.
 UPDATE listings
 SET status = 'pending_review', rejection_reason = '', submitted_at = now(), updated_at = now()
 WHERE listings.id = @id AND listings.seller_id = @seller_id AND listings.status IN ('draft', 'rejected')
@@ -48,8 +50,8 @@ LIMIT 200;
 
 -- name: LockEditableListing :one
 -- Locks the seller's draft or rejected listing until the transaction ends, so photo changes,
--- submit and delete of one listing run one after another (SubmitListing's UPDATE takes the
--- same row lock). No row: the listing isn't editable, isn't theirs or doesn't exist.
+-- submit and delete of one listing run one after another. No row: the listing isn't
+-- editable, isn't theirs or doesn't exist.
 SELECT id FROM listings
 WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected')
 FOR UPDATE;

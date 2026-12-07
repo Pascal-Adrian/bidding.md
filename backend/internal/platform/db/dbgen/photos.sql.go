@@ -125,6 +125,41 @@ func (q *Queries) ListPhotos(ctx context.Context, listingID pgtype.UUID) ([]List
 	return items, nil
 }
 
+const listPhotosByListingIDs = `-- name: ListPhotosByListingIDs :many
+SELECT id, listing_id, storage_key, position, content_type, width, height, size_bytes, created_at FROM listing_photos WHERE listing_id = ANY($1::uuid[]) ORDER BY listing_id, position
+`
+
+// The photos of several listings in one query (a seller's listings page), in order per listing.
+func (q *Queries) ListPhotosByListingIDs(ctx context.Context, listingIds []pgtype.UUID) ([]ListingPhoto, error) {
+	rows, err := q.db.Query(ctx, listPhotosByListingIDs, listingIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListingPhoto
+	for rows.Next() {
+		var i ListingPhoto
+		if err := rows.Scan(
+			&i.ID,
+			&i.ListingID,
+			&i.StorageKey,
+			&i.Position,
+			&i.ContentType,
+			&i.Width,
+			&i.Height,
+			&i.SizeBytes,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setPhotoPosition = `-- name: SetPhotoPosition :execrows
 UPDATE listing_photos SET position = $1 WHERE id = $2 AND listing_id = $3
 `

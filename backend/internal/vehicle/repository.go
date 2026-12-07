@@ -19,15 +19,17 @@ type DB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// PostgresRepository implements Repository with catalog's repository for the listings row and
-// the sqlc queries in db/queries/cars.sql for the cars row.
+// PostgresRepository implements Repository with a ListingStore for the listings row and the
+// sqlc queries in db/queries/cars.sql for the cars row.
 type PostgresRepository struct {
-	db DB
+	db       DB
+	listings ListingStoreOn
 }
 
-// NewPostgresRepository works on a pool, a connection or a transaction.
-func NewPostgresRepository(db DB) *PostgresRepository {
-	return &PostgresRepository{db: db}
+// NewPostgresRepository works on a pool, a connection or a transaction. listings gives the
+// store for the listings row on db or on a transaction (catalog's repository, in cmd/api).
+func NewPostgresRepository(db DB, listings ListingStoreOn) *PostgresRepository {
+	return &PostgresRepository{db: db, listings: listings}
 }
 
 var _ Repository = (*PostgresRepository)(nil)
@@ -37,7 +39,7 @@ func (r *PostgresRepository) CreateCarListing(ctx context.Context, cl CarListing
 	// One transaction for both rows: if the car can't be stored, the listing isn't either.
 	// BeginFunc commits when the function returns nil and rolls back otherwise.
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		listing, err := catalog.NewPostgresRepository(tx).CreateListing(ctx, cl.Listing)
+		listing, err := r.listings(tx).CreateListing(ctx, cl.Listing)
 		if err != nil {
 			return err
 		}
@@ -77,7 +79,7 @@ func (r *PostgresRepository) CreateCarListing(ctx context.Context, cl CarListing
 }
 
 func (r *PostgresRepository) CarListingByID(ctx context.Context, listingID string) (CarListing, error) {
-	listing, err := catalog.NewPostgresRepository(r.db).ListingByID(ctx, listingID)
+	listing, err := r.listings(r.db).ListingByID(ctx, listingID)
 	if errors.Is(err, catalog.ErrNotFound) {
 		return CarListing{}, ErrNotFound
 	}
@@ -123,7 +125,7 @@ func toCar(row dbgen.Car, body string) Car {
 func (r *PostgresRepository) UpdateCarListing(ctx context.Context, listingID string, cl CarListing) (CarListing, error) {
 	var updated CarListing
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		listing, err := catalog.NewPostgresRepository(tx).UpdateListing(ctx, listingID, cl.Listing)
+		listing, err := r.listings(tx).UpdateListing(ctx, listingID, cl.Listing)
 		if err != nil {
 			return err
 		}
@@ -169,7 +171,7 @@ func (r *PostgresRepository) UpdateCarListing(ctx context.Context, listingID str
 }
 
 func (r *PostgresRepository) CarListingsBySeller(ctx context.Context, sellerID string) ([]CarListing, error) {
-	listings, err := catalog.NewPostgresRepository(r.db).ListingsBySeller(ctx, sellerID)
+	listings, err := r.listings(r.db).ListingsBySeller(ctx, sellerID)
 	if err != nil {
 		return nil, fmt.Errorf("vehicle: list car listings: %w", err)
 	}

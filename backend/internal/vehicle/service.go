@@ -14,6 +14,7 @@ import (
 type Catalog interface {
 	Categories(ctx context.Context) (*catalog.Group, error)
 	Photos(ctx context.Context, listingID string) ([]catalog.Photo, error)
+	PhotosByListings(ctx context.Context, listingIDs []string) (map[string][]catalog.Photo, error)
 }
 
 // CarListingView is a car listing with its photos, as the API shows it.
@@ -131,11 +132,17 @@ func (s *Service) ListMine(ctx context.Context, sellerID string) ([]CarListingVi
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, len(listings))
+	for i, cl := range listings {
+		ids[i] = cl.Listing.Core().ID
+	}
+	photos, err := s.catalog.PhotosByListings(ctx, ids) // one query for every listing
+	if err != nil {
+		return nil, err
+	}
 	views := make([]CarListingView, len(listings))
 	for i, cl := range listings {
-		if views[i], err = s.withPhotos(ctx, cl); err != nil {
-			return nil, err
-		}
+		views[i] = CarListingView{CarListing: cl, Photos: photos[cl.Listing.Core().ID]}
 	}
 	return views, nil
 }

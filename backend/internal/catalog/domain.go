@@ -65,7 +65,8 @@ type Repository interface {
 	// returns the deleted photos, so their files can be removed. ErrNotEditable if it isn't.
 	DeleteListing(ctx context.Context, id, sellerID string) ([]Photo, error)
 	// SubmitListing moves an editable listing of the seller with at least minPhotos photos to
-	// pending_review.
+	// pending_review: ErrNotEditable if it isn't editable, a ValidationError if it has too few
+	// photos. It locks the listing like the photo writes, so it can't race with them.
 	SubmitListing(ctx context.Context, id, sellerID string, minPhotos int) (Listing, error)
 	// ReviewListing moves a pending_review listing to approved or rejected.
 	ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error)
@@ -82,6 +83,9 @@ type Repository interface {
 	CreatePhoto(ctx context.Context, sellerID string, maxPhotos int, p Photo) (Photo, error)
 	// Photos returns the listing's photos in order.
 	Photos(ctx context.Context, listingID string) ([]Photo, error)
+	// PhotosByListings returns the photos of each listing, in order, keyed by listing ID. A
+	// listing without photos has no entry.
+	PhotosByListings(ctx context.Context, listingIDs []string) (map[string][]Photo, error)
 	// DeletePhoto removes the photo and closes the gap in the positions.
 	DeletePhoto(ctx context.Context, listingID, sellerID, photoID string) (Photo, error)
 	// ReorderPhotos sets the photos' positions to the order of photoIDs, which must be exactly

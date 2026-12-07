@@ -134,6 +134,21 @@ func (s *Service) Photos(ctx context.Context, listingID string) ([]Photo, error)
 	return photos, nil
 }
 
+// PhotosByListings returns the photos of several listings with their URLs, keyed by listing
+// ID, in one query. Callers check access first.
+func (s *Service) PhotosByListings(ctx context.Context, listingIDs []string) (map[string][]Photo, error) {
+	photos, err := s.repo.PhotosByListings(ctx, listingIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, ps := range photos {
+		for i := range ps {
+			ps[i].URL = s.store.URL(ps[i].Key)
+		}
+	}
+	return photos, nil
+}
+
 // AddPhoto checks the image, stores the file and appends the photo to the seller's editable
 // listing.
 func (s *Service) AddPhoto(ctx context.Context, listingID, sellerID string, data []byte) (Photo, error) {

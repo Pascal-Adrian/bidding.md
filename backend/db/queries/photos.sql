@@ -10,6 +10,10 @@ RETURNING *;
 -- name: ListPhotos :many
 SELECT * FROM listing_photos WHERE listing_id = $1 ORDER BY position;
 
+-- name: ListPhotosByListingIDs :many
+-- The photos of several listings in one query (a seller's listings page), in order per listing.
+SELECT * FROM listing_photos WHERE listing_id = ANY(@listing_ids::uuid[]) ORDER BY listing_id, position;
+
 -- name: CountPhotos :one
 SELECT count(*)::integer FROM listing_photos WHERE listing_id = $1;
 

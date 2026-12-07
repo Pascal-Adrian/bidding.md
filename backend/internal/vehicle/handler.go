@@ -91,6 +91,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
 		return
 	}
+	if err := req.Validate(); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	v, err := h.svc.Create(r.Context(), id.UserID, req)
 	if err != nil {
 		h.writeError(w, r, err)
@@ -147,6 +151,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	var req CarListingRequest
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	v, err := h.svc.Update(r.Context(), chi.URLParam(r, "listingID"), id.UserID, req)

@@ -12,9 +12,9 @@ import (
 const (
 	jpegQuality = 90 // re-encoding quality; visually lossless for photos
 
-	// maxCleaning is how many photos are decoded at the same time. A decoded 30 MP JPEG
-	// takes about 45 MB, and turning it upright another 90 MB, so this caps the memory
-	// uploads can use.
+	// maxCleaning is how many photos are decoded at the same time. A decoded photo takes at
+	// most maxDecodedBytes (90 MB), and turning a JPEG upright copies it once more, so this
+	// caps the memory uploads can use at about 360 MB.
 	maxCleaning = 2
 )
 
@@ -149,7 +149,19 @@ func orient(img image.Image, o int) image.Image {
 		return dst
 	}
 
-	// Rare JPEGs (greyscale, CMYK): slower, but correct for any image type.
+	// Greyscale and CMYK JPEGs: move each pixel's bytes, keeping the image type (and size).
+	switch src := img.(type) {
+	case *image.Gray:
+		dst := image.NewGray(dstRect)
+		orientPix(o, w, h, 1, src.Pix[src.PixOffset(b.Min.X, b.Min.Y):], src.Stride, dst.Pix, dst.Stride)
+		return dst
+	case *image.CMYK:
+		dst := image.NewCMYK(dstRect)
+		orientPix(o, w, h, 4, src.Pix[src.PixOffset(b.Min.X, b.Min.Y):], src.Stride, dst.Pix, dst.Stride)
+		return dst
+	}
+
+	// The JPEG decoder makes only the three types above; this is a slow, correct fallback.
 	dst := image.NewRGBA(dstRect)
 	for sy := range h {
 		for sx := range w {
@@ -158,6 +170,18 @@ func orient(img image.Image, o int) image.Image {
 		}
 	}
 	return dst
+}
+
+// orientPix copies a w×h image stored with bpp bytes per pixel (src from its top-left pixel,
+// rows srcStride bytes apart) into dst, turned for orientation o.
+func orientPix(o, w, h, bpp int, src []byte, srcStride int, dst []byte, dstStride int) {
+	for sy := range h {
+		row := src[sy*srcStride:]
+		for sx := range w {
+			dx, dy := orientPoint(o, sx, sy, w, h)
+			copy(dst[dy*dstStride+dx*bpp:][:bpp], row[sx*bpp:][:bpp])
+		}
+	}
 }
 
 // orientPoint maps the pixel (sx, sy) of a w×h image to where it goes for orientation o.

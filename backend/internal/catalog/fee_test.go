@@ -11,6 +11,7 @@ import (
 
 func TestFeeStrategies(t *testing.T) {
 	cars := PercentFee{BasisPoints: 300, Min: 5000, Max: 50000} // 3 %, €50–€500
+	const maxFor300 = (math.MaxInt64 - 5000) / 300              // price × 300 + 5000 still fits in an int64
 	tests := []struct {
 		name     string
 		strategy FeeStrategy
@@ -30,7 +31,10 @@ func TestFeeStrategies(t *testing.T) {
 		{"not EUR", cars, money.Money{Amount: 1_000_000, Currency: money.MDL}, 0, money.ErrCurrencyMismatch},
 		{"flat not EUR", FlatFee{Amount: 2500}, money.Money{Amount: 1, Currency: money.USD}, 0, money.ErrCurrencyMismatch},
 		{"negative", cars, eur(-1), 0, ErrInvalidPrice},
-		{"would overflow", cars, eur(math.MaxInt64 / 1000), 0, ErrInvalidPrice},
+		{"largest price that fits", PercentFee{BasisPoints: 300}, eur(maxFor300), (maxFor300*300 + 5000) / 10_000, nil},
+		{"would overflow", cars, eur(maxFor300 + 1), 0, ErrInvalidPrice},
+		{"rate over 100 %", PercentFee{BasisPoints: 20_000}, eur(1000), 0, ErrInvalidRate},
+		{"negative rate", PercentFee{BasisPoints: -1}, eur(1000), 0, ErrInvalidRate},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

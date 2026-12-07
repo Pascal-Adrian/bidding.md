@@ -132,7 +132,7 @@ package catalog {
     +CreateListing() / ListingByID() / UpdateListing()
     +DeleteListing() / SubmitListing() / ReviewListing()
     +ListingsBySeller() / ListingsByStatus()
-    +CreatePhoto() / Photos() / DeletePhoto() / ReorderPhotos()
+    +CreatePhoto() / Photos() / PhotosByListings() / DeletePhoto() / ReorderPhotos()
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -150,7 +150,7 @@ package catalog {
     +Categories(ctx) (*Group, error)
     +DeleteListing(ctx, id, sellerID) error
     +Submit(ctx, id, seller auth.Identity) (Listing, error)
-    +AddPhoto() / DeletePhoto() / ReorderPhotos() / Photos()
+    +AddPhoto() / DeletePhoto() / ReorderPhotos() / Photos() / PhotosByListings()
     +ReviewQueue(ctx, status) ([]Listing, error)
     +Approve(ctx, id, reviewerID) (Listing, error)
     +Reject(ctx, id, reviewerID, reason) (Listing, error)
