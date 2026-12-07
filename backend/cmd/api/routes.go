@@ -15,14 +15,31 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
 )
 
 // routerDeps are the handlers and services the routes need; main builds them.
 type routerDeps struct {
-	DB      httpx.Pinger     // /api/health; the *pgxpool.Pool in production
-	Users   *user.Handler    // /api/auth/*
-	Catalog *catalog.Handler // /api/categories
+	DB       httpx.Pinger     // /api/health; the *pgxpool.Pool in production
+	Users    *user.Handler    // /api/auth/*; RequireAuth for the other protected routes
+	Catalog  *catalog.Handler // /api/categories, listing delete/submit/photos, /api/admin/listings
+	Vehicles *vehicle.Handler // /api/listings (car listing create, read, update)
+	Media    http.Handler     // /media/* (uploaded photos from local disk storage)
 }
+
+// mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
+const mediaURLPrefix = "/media"
+
+// apiTimeout bounds every /api request except photo uploads (catalog.UploadTimeout). Below
+// the server's WriteTimeout (15 s), so the client gets a 504 instead of a cut connection.
+// Handlers must pass r.Context() to the database for it to take effect.
+const apiTimeout = 10 * time.Second
+
+// Per-user limit on photo uploads, so a script can't fill the disk.
+const (
+	uploadUserLimit  = 100
+	uploadUserWindow = time.Hour
+)
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
 // Verification and password reset limits are below.
@@ -78,7 +95,8 @@ const (
 //  6. CORS (only when CORS_ALLOWED_ORIGINS is set): before routing, so a preflight OPTIONS
 //     is answered instead of becoming a 405.
 //
-// Timeout wraps only /api: a WebSocket route (/ws, later) must never get a deadline.
+// Timeout wraps the /api routes in groups (apiTimeout; photo uploads catalog.UploadTimeout), so
+// each route gets exactly one deadline. A WebSocket route (/ws, later) must never get one.
 func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Handler {
 	r := chi.NewRouter()
 
@@ -101,48 +119,97 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 	// Every API route lives under /api; the rest of the URL space is for the SPA
 	// (served by this binary in production).
 	r.Route("/api", func(r chi.Router) {
-		// Below the server's WriteTimeout (15s), so the client gets a 504 instead of a cut
-		// connection. Handlers must pass r.Context() to the database for it to take effect.
-		r.Use(middleware.Timeout(10 * time.Second))
-		r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
-		r.Get("/categories", deps.Catalog.Categories) // public, read-only
-
-		r.Route("/auth", func(r chi.Router) {
-			// JSON only: a cross-site HTML form can't send application/json without a CORS
-			// preflight, which adds a CSRF guard on top of the SameSite=Lax cookie.
-			r.Use(middleware.AllowContentType("application/json"))
-			r.With(httpx.LimitByClientIP(registerLimit, registerWindow)).Post("/register", deps.Users.Register)
-			r.With(httpx.LimitByClientIP(loginLimit, loginWindow)).Post("/login", deps.Users.Login)
-			r.Post("/logout", deps.Users.Logout)
-			r.With(deps.Users.RequireAuth).Get("/me", deps.Users.Me)
-			r.With(
-				httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow),
-				deps.Users.RequireAuth,
-				auth.LimitByUser(sendCodeUserLimit, sendCodeUserWindow),
-			).Post("/verify-email/send", deps.Users.SendEmailCode)
-			r.With(
-				httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow),
-				deps.Users.RequireAuth,
-				auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
-			).Post("/verify-email", deps.Users.VerifyEmail)
-			r.With(
-				httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow),
-				deps.Users.RequireAuth,
-				auth.LimitByUser(sendSMSUserLimit, sendSMSUserWindow),
-			).Post("/verify-phone/send", deps.Users.SendPhoneCode)
-			r.With(
-				httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow),
-				deps.Users.RequireAuth,
-				auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
-			).Post("/verify-phone", deps.Users.VerifyPhone)
-			r.With(httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow)).Post("/password-reset/send",
-				deps.Users.RequestPasswordReset(httpx.NewKeyLimiter(resetSendEmailLimit, resetSendEmailWindow)))
-			r.With(httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow)).Post("/password-reset",
-				deps.Users.ResetPassword(httpx.NewKeyLimiter(resetCheckEmailLimit, checkCodeWindow)))
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(apiTimeout))
+			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
+			r.Get("/categories", deps.Catalog.Categories) // public, read-only
+			authRoutes(r, deps)
+			adminRoutes(r, deps)
 		})
+		listingRoutes(r, deps)
 	})
 
+	// Uploaded photos. Outside /api: static files, cached by browsers, no API timeout.
+	r.Handle(mediaURLPrefix+"/*", http.StripPrefix(mediaURLPrefix, deps.Media))
+
 	return r
+}
+
+// authRoutes registers /api/auth/*.
+func authRoutes(r chi.Router, deps routerDeps) {
+	r.Route("/auth", func(r chi.Router) {
+		// JSON only: a cross-site HTML form can't send application/json without a CORS
+		// preflight, which adds a CSRF guard on top of the SameSite=Lax cookie.
+		r.Use(middleware.AllowContentType("application/json"))
+		r.With(httpx.LimitByClientIP(registerLimit, registerWindow)).Post("/register", deps.Users.Register)
+		r.With(httpx.LimitByClientIP(loginLimit, loginWindow)).Post("/login", deps.Users.Login)
+		r.Post("/logout", deps.Users.Logout)
+		r.With(deps.Users.RequireAuth).Get("/me", deps.Users.Me)
+		r.With(
+			httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow),
+			deps.Users.RequireAuth,
+			auth.LimitByUser(sendCodeUserLimit, sendCodeUserWindow),
+		).Post("/verify-email/send", deps.Users.SendEmailCode)
+		r.With(
+			httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow),
+			deps.Users.RequireAuth,
+			auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
+		).Post("/verify-email", deps.Users.VerifyEmail)
+		r.With(
+			httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow),
+			deps.Users.RequireAuth,
+			auth.LimitByUser(sendSMSUserLimit, sendSMSUserWindow),
+		).Post("/verify-phone/send", deps.Users.SendPhoneCode)
+		r.With(
+			httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow),
+			deps.Users.RequireAuth,
+			auth.LimitByUser(checkCodeUserLimit, checkCodeWindow),
+		).Post("/verify-phone", deps.Users.VerifyPhone)
+		r.With(httpx.LimitByClientIP(sendCodeIPLimit, sendCodeIPWindow)).Post("/password-reset/send",
+			deps.Users.RequestPasswordReset(httpx.NewKeyLimiter(resetSendEmailLimit, resetSendEmailWindow)))
+		r.With(httpx.LimitByClientIP(checkCodeIPLimit, checkCodeWindow)).Post("/password-reset",
+			deps.Users.ResetPassword(httpx.NewKeyLimiter(resetCheckEmailLimit, checkCodeWindow)))
+	})
+}
+
+// listingRoutes registers the seller's /api/listings/*. Car-specific endpoints (create, read,
+// update) are vehicle's; delete, submit and photos are catalog's (the same for every listing
+// type). The routes are registered with full patterns rather than nested r.Route calls,
+// because the upload route needs its own, longer timeout and chi can't mount
+// /{listingID} twice.
+func listingRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.Route("/listings", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(apiTimeout))
+			r.With(jsonOnly).Post("/", deps.Vehicles.Create)
+			r.Get("/mine", deps.Vehicles.ListMine)
+			r.Get("/{listingID}", deps.Vehicles.Get)
+			r.With(jsonOnly).Put("/{listingID}", deps.Vehicles.Update)
+			r.Delete("/{listingID}", deps.Catalog.DeleteListing)
+			r.Post("/{listingID}/submit", deps.Catalog.SubmitListing)
+			r.With(jsonOnly).Put("/{listingID}/photos/order", deps.Catalog.ReorderPhotos)
+			r.Delete("/{listingID}/photos/{photoID}", deps.Catalog.DeletePhoto)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(catalog.UploadTimeout))
+			r.With(
+				middleware.AllowContentType("multipart/form-data"),
+				auth.LimitByUser(uploadUserLimit, uploadUserWindow),
+			).Post("/{listingID}/photos", deps.Catalog.UploadPhoto)
+		})
+	})
+}
+
+// adminRoutes registers /api/admin/* (admins only).
+func adminRoutes(r chi.Router, deps routerDeps) {
+	r.Route("/admin/listings", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
+		r.Get("/", deps.Catalog.ReviewQueue)
+		r.Post("/{listingID}/approve", deps.Catalog.Approve)
+		r.With(middleware.AllowContentType("application/json")).Post("/{listingID}/reject", deps.Catalog.Reject)
+	})
 }
 
 // corsMiddleware allows browser calls from exactly the given origins, with the session cookie.

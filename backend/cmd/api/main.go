@@ -18,7 +18,10 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle/vinmock"
 )
 
 func main() {
@@ -66,12 +69,21 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool))
+	// Listing photos on local disk, served by this binary at /media (S3 later, same interface).
+	media, err := storage.NewLocalDisk(cfg.MediaDir, mediaURLPrefix)
+	if err != nil {
+		return err
+	}
+	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool), media, bus, logger)
+	// No VIN provider yet: the mock adapter answers for a few sample VINs.
+	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool), catalogSvc)
 
 	deps := routerDeps{
-		DB:      pool,
-		Users:   user.NewHandler(users, logger, cfg.IsProduction()),
-		Catalog: catalog.NewHandler(catalogSvc, logger),
+		DB:       pool,
+		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
+		Catalog:  catalog.NewHandler(catalogSvc, logger),
+		Vehicles: vehicle.NewHandler(vehicles, logger),
+		Media:    media.Handler(),
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

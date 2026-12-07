@@ -119,3 +119,82 @@ func toCar(row dbgen.Car, body string) Car {
 		Highlights: row.Highlights,
 	}
 }
+
+func (r *PostgresRepository) UpdateCarListing(ctx context.Context, listingID string, cl CarListing) (CarListing, error) {
+	var updated CarListing
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		listing, err := catalog.NewPostgresRepository(tx).UpdateListing(ctx, listingID, cl.Listing)
+		if err != nil {
+			return err
+		}
+		var id pgtype.UUID
+		if err := id.Scan(listing.Core().ID); err != nil {
+			return fmt.Errorf("listing id: %w", err)
+		}
+		c := cl.Car
+		n, err := dbgen.New(tx).UpdateCar(ctx, dbgen.UpdateCarParams{
+			ListingID:  id,
+			Make:       c.Make,
+			Model:      c.Model,
+			Year:       int32(c.Year),
+			MileageKm:  int32(c.MileageKm),
+			Fuel:       dbgen.CarFuel(c.Fuel),
+			Gearbox:    dbgen.CarGearbox(c.Gearbox),
+			Drivetrain: dbgen.CarDrivetrain(c.Drivetrain),
+			EngineCc:   int32(c.EngineCC),
+			PowerHp:    int32(c.PowerHP),
+			Color:      dbgen.CarColor(c.Color),
+			Vin:        c.VIN,
+			Steering:   dbgen.CarSteering(c.Steering),
+			Region:     c.Location.Region,
+			Sector:     c.Location.Sector,
+			Highlights: c.Highlights,
+		})
+		if err != nil {
+			return fmt.Errorf("update car: %w", err)
+		}
+		if n == 0 { // a listing without a car row isn't a car listing
+			return catalog.ErrNotFound
+		}
+		updated = CarListing{Listing: listing, Car: c}
+		return nil
+	})
+	if errors.Is(err, catalog.ErrNotFound) {
+		return CarListing{}, ErrNotFound
+	}
+	if err != nil {
+		return CarListing{}, fmt.Errorf("vehicle: update car listing: %w", err)
+	}
+	return updated, nil
+}
+
+func (r *PostgresRepository) CarListingsBySeller(ctx context.Context, sellerID string) ([]CarListing, error) {
+	listings, err := catalog.NewPostgresRepository(r.db).ListingsBySeller(ctx, sellerID)
+	if err != nil {
+		return nil, fmt.Errorf("vehicle: list car listings: %w", err)
+	}
+	if len(listings) == 0 {
+		return nil, nil
+	}
+	ids := make([]pgtype.UUID, len(listings))
+	for i, l := range listings {
+		if err := ids[i].Scan(l.Core().ID); err != nil {
+			return nil, fmt.Errorf("vehicle: list car listings: %w", err)
+		}
+	}
+	rows, err := dbgen.New(r.db).ListCarsByListingIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("vehicle: list cars: %w", err)
+	}
+	cars := make(map[string]Car, len(rows))
+	for _, row := range rows {
+		cars[row.Car.ListingID.String()] = toCar(row.Car, row.Body)
+	}
+	out := make([]CarListing, 0, len(listings))
+	for _, l := range listings { // keep the listings' order (newest first)
+		if car, ok := cars[l.Core().ID]; ok {
+			out = append(out, CarListing{Listing: l, Car: car})
+		}
+	}
+	return out, nil
+}

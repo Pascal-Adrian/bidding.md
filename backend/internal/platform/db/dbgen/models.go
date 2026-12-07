@@ -279,6 +279,50 @@ func (ns NullCurrencyCode) Value() (driver.Value, error) {
 	return string(ns.CurrencyCode), nil
 }
 
+type ListingStatus string
+
+const (
+	ListingStatusDraft         ListingStatus = "draft"
+	ListingStatusPendingReview ListingStatus = "pending_review"
+	ListingStatusApproved      ListingStatus = "approved"
+	ListingStatusRejected      ListingStatus = "rejected"
+)
+
+func (e *ListingStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ListingStatus(s)
+	case string:
+		*e = ListingStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ListingStatus: %T", src)
+	}
+	return nil
+}
+
+type NullListingStatus struct {
+	ListingStatus ListingStatus
+	Valid         bool // Valid is true if ListingStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullListingStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.ListingStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ListingStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullListingStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ListingStatus), nil
+}
+
 type ListingType string
 
 const (
@@ -446,6 +490,24 @@ type Listing struct {
 	ReserveMinor    pgtype.Int8
 	BuyNowMinor     pgtype.Int8
 	CreatedAt       pgtype.Timestamptz
+	Status          ListingStatus
+	RejectionReason string
+	SubmittedAt     pgtype.Timestamptz
+	ReviewedAt      pgtype.Timestamptz
+	ReviewedBy      pgtype.UUID
+	UpdatedAt       pgtype.Timestamptz
+}
+
+type ListingPhoto struct {
+	ID          pgtype.UUID
+	ListingID   pgtype.UUID
+	StorageKey  string
+	Position    int32
+	ContentType string
+	Width       int32
+	Height      int32
+	SizeBytes   int32
+	CreatedAt   pgtype.Timestamptz
 }
 
 type Session struct {

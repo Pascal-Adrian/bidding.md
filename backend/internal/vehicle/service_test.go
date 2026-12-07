@@ -27,7 +27,7 @@ func TestPrefillFromVIN(t *testing.T) {
 	}}
 	b := NewCarListingBuilder(carsCategory()).Make("Typed by hand").MileageKm(90000).Color(ColorRed)
 
-	filled, err := NewService(stub).PrefillFromVIN(context.Background(), b, " tmbjj7ne5h0123456 ")
+	filled, err := NewService(stub, nil, nil).PrefillFromVIN(context.Background(), b, " tmbjj7ne5h0123456 ")
 	if err != nil {
 		t.Fatalf("PrefillFromVIN: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestPrefillFromVIN(t *testing.T) {
 func TestPrefillFromVINErrors(t *testing.T) {
 	t.Run("malformed VIN never reaches the decoder", func(t *testing.T) {
 		stub := &stubDecoder{}
-		_, err := NewService(stub).PrefillFromVIN(context.Background(), NewCarListingBuilder(nil), "WVW-123")
+		_, err := NewService(stub, nil, nil).PrefillFromVIN(context.Background(), NewCarListingBuilder(nil), "WVW-123")
 		var verr ValidationError
 		if !errors.As(err, &verr) || verr["vin"] == "" {
 			t.Errorf("error = %v, want ValidationError on vin", err)
@@ -67,7 +67,7 @@ func TestPrefillFromVINErrors(t *testing.T) {
 	for _, wantErr := range []error{ErrVINNotFound, ErrDecoder} {
 		t.Run(wantErr.Error(), func(t *testing.T) {
 			b := NewCarListingBuilder(nil).Make("Kept")
-			_, err := NewService(&stubDecoder{err: wantErr}).PrefillFromVIN(context.Background(), b, "WVWZZZ3CZJE123456")
+			_, err := NewService(&stubDecoder{err: wantErr}, nil, nil).PrefillFromVIN(context.Background(), b, "WVWZZZ3CZJE123456")
 			if !errors.Is(err, wantErr) {
 				t.Errorf("error = %v, want %v", err, wantErr)
 			}

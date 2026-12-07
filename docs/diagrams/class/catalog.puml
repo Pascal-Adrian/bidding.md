@@ -1,5 +1,5 @@
 @startuml catalog
-' Class diagram of backend/internal/catalog (category tree, listings).
+' Class diagram of backend/internal/catalog (category tree, listings, review, photos).
 ' Go → UML: struct → class, interface → «interface», embedding → composition.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -45,6 +45,31 @@ package catalog {
     +Title string
     +Description string
     +CreatedAt time.Time
+    +Status Status
+    +RejectionReason string
+  }
+  enum Status <<string>> {
+    draft
+    pending_review
+    approved
+    rejected
+    +Editable() bool
+  }
+  class Photo {
+    +ID, ListingID string
+    +Key, URL string
+    +Position int
+    +ContentType string
+    +Width, Height, SizeBytes int
+  }
+  class ListingApproved <<event>> {
+    +ListingID, SellerID, ReviewerID string
+    +ApprovedAt time.Time
+  }
+  class ListingRejected <<event>> {
+    +ListingID, SellerID, ReviewerID string
+    +Reason string
+    +RejectedAt time.Time
   }
   class Prices {
     +Currency money.Currency
@@ -73,8 +98,10 @@ package catalog {
 
   interface Repository <<interface>> {
     +ListCategories(ctx) ([]CategoryRecord, error)
-    +CreateListing(ctx, l Listing) (Listing, error)
-    +ListingByID(ctx, id string) (Listing, error)
+    +CreateListing() / ListingByID() / UpdateListing()
+    +DeleteListing() / SubmitListing() / ReviewListing()
+    +ListingsBySeller() / ListingsByStatus()
+    +CreatePhoto() / Photos() / DeletePhoto() / ReorderPhotos()
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -82,13 +109,24 @@ package catalog {
 
   class Service {
     -repo Repository
+    -store storage.Storage
+    -bus eventbus.Publisher
     +Categories(ctx) (*Group, error)
+    +DeleteListing(ctx, id, sellerID) error
+    +Submit(ctx, id, seller auth.Identity) (Listing, error)
+    +AddPhoto() / DeletePhoto() / ReorderPhotos() / Photos()
+    +ReviewQueue(ctx, status) ([]Listing, error)
+    +Approve(ctx, id, reviewerID) (Listing, error)
+    +Reject(ctx, id, reviewerID, reason) (Listing, error)
   }
 
   class Handler {
     -svc *Service
     -logger *slog.Logger
     +Categories(w, r)
+    +DeleteListing() / SubmitListing()
+    +UploadPhoto() / DeletePhoto() / ReorderPhotos()
+    +ReviewQueue() / Approve() / Reject()
   }
 }
 
@@ -102,6 +140,10 @@ Service --> Repository
 Service ..> CategoryRecord : BuildTree
 Service ..> Group : returns root
 Handler --> Service
+Core --> Status
+Service ..> Photo
+Service ..> ListingApproved : publishes
+Service ..> ListingRejected : publishes
 
 EnglishAuction ..|> Listing
 ReserveAuction ..|> Listing
@@ -117,6 +159,23 @@ ListingFactory ..> ValidationError : returns
 Listing ..> Prices
 Listing ..> ListingType
 PostgresRepository ..> ListingFactory : rebuilds rows via NewListing
+
+package storage {
+  interface Storage <<interface>> {
+    +Put(ctx, key, r io.Reader) error
+    +Delete(ctx, key) error
+    +URL(key) string
+  }
+  class LocalDisk
+}
+LocalDisk ..|> Storage
+Service --> Storage
+package eventbus {
+  interface Publisher <<interface>> {
+    +Publish(ctx, e Event) error
+  }
+}
+Service --> Publisher
 
 package money {
   class Money {

@@ -21,6 +21,9 @@ const (
 type Identity struct {
 	UserID string
 	Role   string
+	// Verified is true once both the email and the phone are verified, which selling and
+	// bidding require.
+	Verified bool
 }
 
 // ctxKey is unexported, so no other package can read or overwrite the value by accident.

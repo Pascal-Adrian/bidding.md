@@ -6,3 +6,42 @@ RETURNING *;
 
 -- name: GetListing :one
 SELECT * FROM listings WHERE id = $1;
+
+-- name: UpdateListing :one
+-- Only the seller, and only while the listing is a draft or was rejected.
+UPDATE listings
+SET category_id = @category_id, type = @type, title = @title, description = @description,
+    currency = @currency, start_price_minor = @start_price_minor, reserve_minor = @reserve_minor,
+    buy_now_minor = @buy_now_minor, updated_at = now()
+WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected')
+RETURNING *;
+
+-- name: DeleteListing :execrows
+DELETE FROM listings
+WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected');
+
+-- name: SubmitListing :one
+-- Draft or rejected → pending_review, if it has at least @min_photos photos. The conditions are
+-- in the statement, so a parallel edit or photo delete can't slip in between check and update.
+UPDATE listings
+SET status = 'pending_review', rejection_reason = '', submitted_at = now(), updated_at = now()
+WHERE listings.id = @id AND listings.seller_id = @seller_id AND listings.status IN ('draft', 'rejected')
+  AND (SELECT count(*) FROM listing_photos p WHERE p.listing_id = listings.id) >= @min_photos::integer
+RETURNING *;
+
+-- name: ReviewListing :one
+-- pending_review → approved or rejected. No row: the listing isn't waiting for review.
+UPDATE listings
+SET status = @status, rejection_reason = @rejection_reason, reviewed_at = now(),
+    reviewed_by = @reviewed_by, updated_at = now()
+WHERE id = @id AND status = 'pending_review'
+RETURNING *;
+
+-- name: ListListingsBySeller :many
+SELECT * FROM listings WHERE seller_id = $1 ORDER BY created_at DESC;
+
+-- name: ListListingsByStatus :many
+-- Oldest submission first (the review queue); never-submitted drafts by creation time.
+SELECT * FROM listings WHERE status = $1
+ORDER BY submitted_at NULLS LAST, created_at
+LIMIT 200;

@@ -88,12 +88,37 @@ package vehicle {
   }
   class Service {
     -vins VINDecoder
+    -repo Repository
+    -catalog Catalog
     +PrefillFromVIN(ctx, b, vin) ([]string, error)
+    +Create(ctx, sellerID, req) (CarListingView, error)
+    +Update(ctx, id, sellerID, req) (CarListingView, error)
+    +Get(ctx, id, caller auth.Identity) (CarListingView, error)
+    +ListMine(ctx, sellerID) ([]CarListingView, error)
+  }
+  interface Catalog <<interface>> {
+    +Categories(ctx) (*catalog.Group, error)
+    +Photos(ctx, listingID) ([]catalog.Photo, error)
+  }
+  class CarListingView {
+    +CarListing
+    +Photos []catalog.Photo
+  }
+  class CarListingRequest {
+    +Type, Currency, StartPrice, ReservePrice, BuyNowPrice
+    +Make, Model, Year, … (all car fields)
+    -apply(b *CarListingBuilder) *CarListingBuilder
+  }
+  class Handler {
+    -svc *Service
+    +Create() / ListMine() / Get() / Update()
   }
   class ValidationError <<map[string]string>>
   interface Repository <<interface>> {
     +CreateCarListing(ctx, cl CarListing) (CarListing, error)
     +CarListingByID(ctx, listingID string) (CarListing, error)
+    +UpdateCarListing(ctx, listingID string, cl CarListing) (CarListing, error)
+    +CarListingsBySeller(ctx, sellerID string) ([]CarListing, error)
   }
   interface DB <<interface>> {
     dbgen.DBTX
@@ -148,6 +173,13 @@ CarListingBuilder ..> NewListing : Build()
 CarListingBuilder ..> CarListing : Build()
 CarListingBuilder ..> ValidationError
 Service --> VINDecoder
+Service --> Repository
+Service --> Catalog
+Service ..> CarListingView
+CarListingView *-- CarListing
+Handler --> Service
+Handler ..> CarListingRequest
+CarListingRequest ..> CarListingBuilder : apply (director)
 Service ..> CarListingBuilder : Prefill
 VINDecoder ..> DecodedVIN
 Adapter ..|> VINDecoder

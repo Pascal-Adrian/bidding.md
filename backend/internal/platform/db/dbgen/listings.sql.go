@@ -15,7 +15,7 @@ const createListing = `-- name: CreateListing :one
 INSERT INTO listings (seller_id, category_id, type, title, description, currency,
                       start_price_minor, reserve_minor, buy_now_minor)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at
 `
 
 type CreateListingParams struct {
@@ -55,12 +55,36 @@ func (q *Queries) CreateListing(ctx context.Context, arg CreateListingParams) (L
 		&i.ReserveMinor,
 		&i.BuyNowMinor,
 		&i.CreatedAt,
+		&i.Status,
+		&i.RejectionReason,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
+const deleteListing = `-- name: DeleteListing :execrows
+DELETE FROM listings
+WHERE id = $1 AND seller_id = $2 AND status IN ('draft', 'rejected')
+`
+
+type DeleteListingParams struct {
+	ID       pgtype.UUID
+	SellerID pgtype.UUID
+}
+
+func (q *Queries) DeleteListing(ctx context.Context, arg DeleteListingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteListing, arg.ID, arg.SellerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getListing = `-- name: GetListing :one
-SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at FROM listings WHERE id = $1
+SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at FROM listings WHERE id = $1
 `
 
 func (q *Queries) GetListing(ctx context.Context, id pgtype.UUID) (Listing, error) {
@@ -78,6 +102,245 @@ func (q *Queries) GetListing(ctx context.Context, id pgtype.UUID) (Listing, erro
 		&i.ReserveMinor,
 		&i.BuyNowMinor,
 		&i.CreatedAt,
+		&i.Status,
+		&i.RejectionReason,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listListingsBySeller = `-- name: ListListingsBySeller :many
+SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at FROM listings WHERE seller_id = $1 ORDER BY created_at DESC
+`
+
+func (q *Queries) ListListingsBySeller(ctx context.Context, sellerID pgtype.UUID) ([]Listing, error) {
+	rows, err := q.db.Query(ctx, listListingsBySeller, sellerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Listing
+	for rows.Next() {
+		var i Listing
+		if err := rows.Scan(
+			&i.ID,
+			&i.SellerID,
+			&i.CategoryID,
+			&i.Type,
+			&i.Title,
+			&i.Description,
+			&i.Currency,
+			&i.StartPriceMinor,
+			&i.ReserveMinor,
+			&i.BuyNowMinor,
+			&i.CreatedAt,
+			&i.Status,
+			&i.RejectionReason,
+			&i.SubmittedAt,
+			&i.ReviewedAt,
+			&i.ReviewedBy,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listListingsByStatus = `-- name: ListListingsByStatus :many
+SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at FROM listings WHERE status = $1
+ORDER BY submitted_at NULLS LAST, created_at
+LIMIT 200
+`
+
+// Oldest submission first (the review queue); never-submitted drafts by creation time.
+func (q *Queries) ListListingsByStatus(ctx context.Context, status ListingStatus) ([]Listing, error) {
+	rows, err := q.db.Query(ctx, listListingsByStatus, status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Listing
+	for rows.Next() {
+		var i Listing
+		if err := rows.Scan(
+			&i.ID,
+			&i.SellerID,
+			&i.CategoryID,
+			&i.Type,
+			&i.Title,
+			&i.Description,
+			&i.Currency,
+			&i.StartPriceMinor,
+			&i.ReserveMinor,
+			&i.BuyNowMinor,
+			&i.CreatedAt,
+			&i.Status,
+			&i.RejectionReason,
+			&i.SubmittedAt,
+			&i.ReviewedAt,
+			&i.ReviewedBy,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reviewListing = `-- name: ReviewListing :one
+UPDATE listings
+SET status = $1, rejection_reason = $2, reviewed_at = now(),
+    reviewed_by = $3, updated_at = now()
+WHERE id = $4 AND status = 'pending_review'
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at
+`
+
+type ReviewListingParams struct {
+	Status          ListingStatus
+	RejectionReason string
+	ReviewedBy      pgtype.UUID
+	ID              pgtype.UUID
+}
+
+// pending_review → approved or rejected. No row: the listing isn't waiting for review.
+func (q *Queries) ReviewListing(ctx context.Context, arg ReviewListingParams) (Listing, error) {
+	row := q.db.QueryRow(ctx, reviewListing,
+		arg.Status,
+		arg.RejectionReason,
+		arg.ReviewedBy,
+		arg.ID,
+	)
+	var i Listing
+	err := row.Scan(
+		&i.ID,
+		&i.SellerID,
+		&i.CategoryID,
+		&i.Type,
+		&i.Title,
+		&i.Description,
+		&i.Currency,
+		&i.StartPriceMinor,
+		&i.ReserveMinor,
+		&i.BuyNowMinor,
+		&i.CreatedAt,
+		&i.Status,
+		&i.RejectionReason,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const submitListing = `-- name: SubmitListing :one
+UPDATE listings
+SET status = 'pending_review', rejection_reason = '', submitted_at = now(), updated_at = now()
+WHERE listings.id = $1 AND listings.seller_id = $2 AND listings.status IN ('draft', 'rejected')
+  AND (SELECT count(*) FROM listing_photos p WHERE p.listing_id = listings.id) >= $3::integer
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at
+`
+
+type SubmitListingParams struct {
+	ID        pgtype.UUID
+	SellerID  pgtype.UUID
+	MinPhotos int32
+}
+
+// Draft or rejected → pending_review, if it has at least @min_photos photos. The conditions are
+// in the statement, so a parallel edit or photo delete can't slip in between check and update.
+func (q *Queries) SubmitListing(ctx context.Context, arg SubmitListingParams) (Listing, error) {
+	row := q.db.QueryRow(ctx, submitListing, arg.ID, arg.SellerID, arg.MinPhotos)
+	var i Listing
+	err := row.Scan(
+		&i.ID,
+		&i.SellerID,
+		&i.CategoryID,
+		&i.Type,
+		&i.Title,
+		&i.Description,
+		&i.Currency,
+		&i.StartPriceMinor,
+		&i.ReserveMinor,
+		&i.BuyNowMinor,
+		&i.CreatedAt,
+		&i.Status,
+		&i.RejectionReason,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateListing = `-- name: UpdateListing :one
+UPDATE listings
+SET category_id = $1, type = $2, title = $3, description = $4,
+    currency = $5, start_price_minor = $6, reserve_minor = $7,
+    buy_now_minor = $8, updated_at = now()
+WHERE id = $9 AND seller_id = $10 AND status IN ('draft', 'rejected')
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at
+`
+
+type UpdateListingParams struct {
+	CategoryID      int32
+	Type            ListingType
+	Title           string
+	Description     string
+	Currency        CurrencyCode
+	StartPriceMinor pgtype.Int8
+	ReserveMinor    pgtype.Int8
+	BuyNowMinor     pgtype.Int8
+	ID              pgtype.UUID
+	SellerID        pgtype.UUID
+}
+
+// Only the seller, and only while the listing is a draft or was rejected.
+func (q *Queries) UpdateListing(ctx context.Context, arg UpdateListingParams) (Listing, error) {
+	row := q.db.QueryRow(ctx, updateListing,
+		arg.CategoryID,
+		arg.Type,
+		arg.Title,
+		arg.Description,
+		arg.Currency,
+		arg.StartPriceMinor,
+		arg.ReserveMinor,
+		arg.BuyNowMinor,
+		arg.ID,
+		arg.SellerID,
+	)
+	var i Listing
+	err := row.Scan(
+		&i.ID,
+		&i.SellerID,
+		&i.CategoryID,
+		&i.Type,
+		&i.Title,
+		&i.Description,
+		&i.Currency,
+		&i.StartPriceMinor,
+		&i.ReserveMinor,
+		&i.BuyNowMinor,
+		&i.CreatedAt,
+		&i.Status,
+		&i.RejectionReason,
+		&i.SubmittedAt,
+		&i.ReviewedAt,
+		&i.ReviewedBy,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

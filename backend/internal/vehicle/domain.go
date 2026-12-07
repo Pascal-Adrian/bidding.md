@@ -122,6 +122,11 @@ type Repository interface {
 	CreateCarListing(ctx context.Context, cl CarListing) (CarListing, error)
 	// CarListingByID returns the car listing, or ErrNotFound (also for a listing without a car).
 	CarListingByID(ctx context.Context, listingID string) (CarListing, error)
+	// UpdateCarListing replaces the listing row and the car row together, if the listing's
+	// seller owns it and it is editable; otherwise ErrNotFound.
+	UpdateCarListing(ctx context.Context, listingID string, cl CarListing) (CarListing, error)
+	// CarListingsBySeller returns the seller's car listings, newest first.
+	CarListingsBySeller(ctx context.Context, sellerID string) ([]CarListing, error)
 }
 
 // ErrNotFound means there is no car listing with that ID.

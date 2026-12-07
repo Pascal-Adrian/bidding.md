@@ -24,7 +24,7 @@ func (f fakeRepo) ListCategories(context.Context) ([]CategoryRecord, error) { re
 
 func getCategories(t *testing.T, repo Repository) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewHandler(NewService(repo), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := NewHandler(NewService(repo, nil, nil, nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	rec := httptest.NewRecorder()
 	h.Categories(rec, httptest.NewRequest(http.MethodGet, "/api/categories", nil))
 	return rec

@@ -253,7 +253,11 @@ func (h *Handler) RequireAuth(next http.Handler) http.Handler {
 			h.writeError(w, r, err)
 			return
 		}
-		ctx := auth.NewContext(r.Context(), auth.Identity{UserID: u.ID, Role: string(u.Role)})
+		ctx := auth.NewContext(r.Context(), auth.Identity{
+			UserID:   u.ID,
+			Role:     string(u.Role),
+			Verified: u.EmailVerifiedAt != nil && u.PhoneVerifiedAt != nil,
+		})
 		ctx = context.WithValue(ctx, userCtxKey{}, u)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

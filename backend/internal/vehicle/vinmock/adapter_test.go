@@ -119,7 +119,7 @@ func TestRound(t *testing.T) {
 func TestAutofillThenBuild(t *testing.T) {
 	cars := catalog.NewGroup(2, "cars", "Cars", catalog.NewLeaf(3, "sedan", "Sedan"), catalog.NewLeaf(4, "wagon", "Wagon"))
 	b := vehicle.NewCarListingBuilder(cars)
-	svc := vehicle.NewService(NewAdapter(NewClient()))
+	svc := vehicle.NewService(NewAdapter(NewClient()), nil, nil)
 
 	filled, err := svc.PrefillFromVIN(context.Background(), b, " wvwzzz3czje123456 ")
 	if err != nil {

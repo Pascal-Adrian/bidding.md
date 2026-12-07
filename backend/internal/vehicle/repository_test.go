@@ -45,7 +45,7 @@ func newTestDB(t *testing.T) testDB {
 		RETURNING id::text`).Scan(&sellerID); err != nil {
 		t.Fatalf("insert seller: %v", err)
 	}
-	root, err := catalog.NewService(catalog.NewPostgresRepository(tx)).Categories(ctx)
+	root, err := catalog.NewService(catalog.NewPostgresRepository(tx), nil, nil, nil).Categories(ctx)
 	if err != nil {
 		t.Fatalf("categories: %v", err)
 	}

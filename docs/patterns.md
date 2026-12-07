@@ -21,7 +21,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
-| Behavioral | State | `auction`: lifecycle, one type per state | planned |
+| Behavioral | State | `auction`: lifecycle, one type per state | planned (the review part, draft → pending_review → approved/rejected, is a plain `listings.status` column in `catalog` for now and moves into the State pattern when it is built) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | planned |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
 | Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |

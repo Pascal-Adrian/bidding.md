@@ -47,8 +47,7 @@ type categoriesResponse struct {
 func (h *Handler) Categories(w http.ResponseWriter, r *http.Request) {
 	root, err := h.svc.Categories(r.Context())
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "catalog handler", "err", err)
-		httpx.WriteError(w, http.StatusInternalServerError, httpx.Error{Code: "internal", Message: "something went wrong"})
+		h.writeError(w, r, err)
 		return
 	}
 	// The root itself is unnamed; the client gets its children.

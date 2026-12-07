@@ -36,6 +36,7 @@ type Config struct {
 	TrustedProxies []string
 	SMTPAddr       string // SMTP_ADDR: host:port of the mail server. Default: Mailpit on localhost:1025
 	MailFrom       string // MAIL_FROM: From header of outgoing email, e.g. "bidding.md <no-reply@bidding.md>"
+	MediaDir       string // MEDIA_DIR: directory for uploaded photos (local disk storage). Default: ./data/media
 }
 
 // defaultTrustedProxies is used when TRUSTED_PROXIES is not set: only a proxy on this machine.
@@ -57,6 +58,7 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		ShutdownTimeout: 10 * time.Second,
 		SMTPAddr:        valueOr(getenv("SMTP_ADDR"), "localhost:1025"),
 		MailFrom:        valueOr(getenv("MAIL_FROM"), "bidding.md <no-reply@bidding.md>"),
+		MediaDir:        valueOr(getenv("MEDIA_DIR"), "./data/media"),
 	}
 
 	if s := getenv("LOG_LEVEL"); s != "" {

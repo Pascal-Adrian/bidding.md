@@ -35,15 +35,17 @@ const (
 // maxTitleLen is the longest title in characters (runes); the database checks it too.
 const maxTitleLen = 120
 
-// Core is what every listing has, whatever its type. ID and CreatedAt are empty until the
-// listing is stored.
+// Core is what every listing has, whatever its type. ID, CreatedAt and Status are set by the
+// repository; a listing that isn't stored yet has them empty.
 type Core struct {
-	ID          string // UUID
-	SellerID    string // UUID of the user selling
-	CategoryID  int32
-	Title       string
-	Description string
-	CreatedAt   time.Time
+	ID              string // UUID
+	SellerID        string // UUID of the user selling
+	CategoryID      int32
+	Title           string
+	Description     string
+	CreatedAt       time.Time
+	Status          Status
+	RejectionReason string // set while Status is StatusRejected
 }
 
 // Prices is the flat, storable form of a listing's prices: minor units in Currency, 0 = not

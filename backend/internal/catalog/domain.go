@@ -20,14 +20,68 @@ type CategoryRecord struct {
 	Position int32 // order among siblings
 }
 
+// Status is where a listing is in review. Stored in listings.status (enum listing_status).
+// It is a plain field for now and moves into the auction module's State pattern later.
+//
+//	draft → pending_review → approved
+//	                       → rejected → (seller edits) → pending_review
+type Status string
+
+const (
+	StatusDraft         Status = "draft"
+	StatusPendingReview Status = "pending_review"
+	StatusApproved      Status = "approved"
+	StatusRejected      Status = "rejected"
+)
+
+// Editable reports whether the seller may still change or delete the listing.
+func (s Status) Editable() bool { return s == StatusDraft || s == StatusRejected }
+
+// Valid reports whether s is a known status.
+func (s Status) Valid() bool {
+	switch s {
+	case StatusDraft, StatusPendingReview, StatusApproved, StatusRejected:
+		return true
+	}
+	return false
+}
+
 // Repository is the storage the catalog service needs. PostgresRepository implements it.
+// Methods that change a listing check the seller and the status in the same statement, so a
+// parallel request can't slip in between a check and the change; they return ErrNotFound when
+// no row matched.
 type Repository interface {
 	// ListCategories returns every category, flat, in any order.
 	ListCategories(ctx context.Context) ([]CategoryRecord, error)
-	// CreateListing stores l and returns it with its ID and CreatedAt set.
+
+	// CreateListing stores l as a draft and returns it with its ID, CreatedAt and Status set.
 	CreateListing(ctx context.Context, l Listing) (Listing, error)
 	// ListingByID returns the listing, rebuilt through its type's factory, or ErrNotFound.
 	ListingByID(ctx context.Context, id string) (Listing, error)
+	// UpdateListing replaces the listing's core fields and prices, if l's seller owns it and it
+	// is editable.
+	UpdateListing(ctx context.Context, id string, l Listing) (Listing, error)
+	// DeleteListing deletes an editable listing of the seller (its photo rows go with it).
+	DeleteListing(ctx context.Context, id, sellerID string) error
+	// SubmitListing moves an editable listing of the seller with at least minPhotos photos to
+	// pending_review.
+	SubmitListing(ctx context.Context, id, sellerID string, minPhotos int) (Listing, error)
+	// ReviewListing moves a pending_review listing to approved or rejected.
+	ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error)
+	// ListingsBySeller returns the seller's listings, newest first.
+	ListingsBySeller(ctx context.Context, sellerID string) ([]Listing, error)
+	// ListingsByStatus returns listings in a status, oldest submission first (at most 200).
+	ListingsByStatus(ctx context.Context, status Status) ([]Listing, error)
+
+	// CreatePhoto stores a photo row after the listing's last photo.
+	CreatePhoto(ctx context.Context, p Photo) (Photo, error)
+	// Photos returns the listing's photos in order.
+	Photos(ctx context.Context, listingID string) ([]Photo, error)
+	// DeletePhoto removes the photo and closes the gap in the positions.
+	DeletePhoto(ctx context.Context, listingID, photoID string) (Photo, error)
+	// ReorderPhotos sets the photos' positions to the order of photoIDs, which must be exactly
+	// the listing's photos.
+	ReorderPhotos(ctx context.Context, listingID string, photoIDs []string) error
 }
 
 // ErrBrokenTree means the category rows don't form a tree: a parent that doesn't exist, a
@@ -37,6 +91,12 @@ var ErrBrokenTree = errors.New("catalog: category rows don't form a tree")
 var (
 	ErrNotFound   = errors.New("catalog: not found")
 	ErrNotAuction = errors.New("catalog: listing takes no bids")
+	// ErrNotEditable: the listing is in review or approved, so the seller can't change it.
+	ErrNotEditable = errors.New("catalog: listing can't be changed in its current status")
+	// ErrNotPendingReview: approve/reject on a listing that isn't waiting for review.
+	ErrNotPendingReview = errors.New("catalog: listing is not waiting for review")
+	// ErrVerificationRequired: the seller must verify email and phone before submitting.
+	ErrVerificationRequired = errors.New("catalog: verify your email and phone first")
 )
 
 // ValidationError maps a JSON field name to what is wrong with it. It is an error.

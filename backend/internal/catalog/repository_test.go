@@ -41,7 +41,7 @@ func newTestTx(t *testing.T) pgx.Tx {
 // Vehicles → Cars → the nine body types. Needs a migrated database (DATABASE_URL).
 func TestSeededCategoryTree(t *testing.T) {
 	ctx := context.Background()
-	root, err := NewService(NewPostgresRepository(newTestTx(t))).Categories(ctx)
+	root, err := NewService(NewPostgresRepository(newTestTx(t)), nil, nil, nil).Categories(ctx)
 	if err != nil {
 		t.Fatalf("Categories: %v", err)
 	}
