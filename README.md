@@ -26,6 +26,19 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 | Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
 
+Auth API (documented in `api/openapi.yaml`): `POST /api/auth/register`, `POST /api/auth/login`,
+`POST /api/auth/logout`, `GET /api/auth/me`; the session lives in an HttpOnly `session` cookie.
+Try it with curl (keeps the cookie in a jar; curl sends `Secure` cookies to `localhost`):
+
+```sh
+curl -c jar -H 'Content-Type: application/json' \
+  -d '{"email":"ana@example.md","password":"correct horse battery"}' localhost:8080/api/auth/register
+curl -b jar localhost:8080/api/auth/me
+```
+
+Make a user an admin (no endpoint does this yet):
+`docker compose exec postgres psql -U bidding -d bidding -c "UPDATE users SET role = 'admin' WHERE email = 'ana@example.md';"`
+
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request: `go vet` +
 `go test -race` (with a Postgres 16 service, `DATABASE_URL` set) and `pnpm run lint` + `pnpm run test`.
 

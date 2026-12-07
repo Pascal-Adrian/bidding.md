@@ -58,6 +58,18 @@ package user {
     -startSession(ctx, u User) (Login, error)
   }
 
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +NewHandler(svc, logger) *Handler
+    +Register(w, r)
+    +Login(w, r)
+    +Logout(w, r)
+    +Me(w, r)
+    +RequireAuth(next http.Handler) http.Handler
+    -writeError(w, r, err error)
+  }
+
   class Login {
     +User User
     +Token string
@@ -98,6 +110,13 @@ package user {
   note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nErrors: ErrNotFound, ErrEmailTaken,\nErrInvalidCredentials, ErrUnauthenticated" as Funcs
 }
 
+package auth {
+  class Identity {
+    +UserID string
+    +Role string
+  }
+}
+
 package eventbus {
   interface Publisher <<interface>> {
     +Publish(ctx, e Event) error
@@ -125,6 +144,8 @@ Service ..> RegisterRequest
 Service ..> LoginRequest
 Service ..> UserRegistered : publishes
 Login *--> User
+Handler o--> Service
+Handler ..> Identity : puts in context
 UserRegistered ..|> Event
 RegisterRequest ..> ValidationError : Validate()
 LoginRequest ..> ValidationError : Validate()

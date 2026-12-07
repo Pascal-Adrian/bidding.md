@@ -47,10 +47,11 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `cmd/api` | Entry point and wiring; chi router with `GET /api/health` | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
-| `internal/platform/httpx` | JSON helper (`WriteJSON`), `SecurityHeaders` and `ExposeRequestID` middleware, `Health` handler | implemented |
+| `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
+| `internal/platform/auth` | Caller identity in the request context (`Identity`, `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented (no events published yet) |
 | `internal/platform/ws` | WebSocket hub | planned |
-| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done so far: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate; argon2id passwords, opaque session tokens), `UserRegistered` | in progress |
+| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`. Next: email + phone verification, password reset, expired-session cleanup | in progress |
 | `catalog` | Listings, categories, promotions, fees | planned |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
@@ -162,10 +163,32 @@ _Stub._
   session cookie is sent); handled by `github.com/go-chi/cors`.
 - **Logging:** `log/slog` (text in development, JSON in production); request lines from
   `go-chi/httplog/v3` (ECS field names, short in development) with `http.request.id`.
-- **Errors:** wrapped with `fmt.Errorf("...: %w", err)`; domain errors mapped to HTTP in one place
-  (planned).
-- **Security:** opaque session tokens (hashed in a `sessions` table) in an httpOnly cookie;
-  argon2id/bcrypt passwords (planned).
+- **Errors:** wrapped with `fmt.Errorf("...: %w", err)`. Each module maps its domain errors to
+  HTTP in one function (e.g. `user.Handler.writeError`); every error body is
+  `{"error":{"code","message","fields?"}}` (`httpx.Error`), where `code` is stable for the frontend.
+- **Security** (`internal/user`, `internal/platform/auth`):
+  - *Passwords:* argon2id with the OWASP minimum (19 MiB, 2 iterations, 1 thread, 16-byte salt),
+    stored as a PHC string so parameters can be raised later; compared in constant time. 12–128
+    characters, no composition rules (NIST SP 800-63B).
+  - *Sessions:* opaque 32-byte random token (no JWT) in the `session` cookie (`HttpOnly`,
+    `Secure`, `SameSite=Lax`, `Path=/`, 30 days, fixed). Only its SHA-256 is stored in
+    `sessions`, so a database leak doesn't give working sessions. Logout deletes the row; a ban
+    or password change will delete all of a user's rows.
+  - *Authentication / authorization:* `user.Handler.RequireAuth` resolves the cookie and puts an
+    `auth.Identity` (user ID, role) in the request context; `auth.RequireRole(...)` gives 401
+    without it and 403 with the wrong role. Roles: `user`, `admin` (admins are promoted in SQL
+    for now).
+  - *Account enumeration:* login answers the same 401 for an unknown email and a wrong password,
+    and checks a dummy hash for unknown emails so timing matches. Register does reveal a taken
+    email (409); the register rate limit bounds how fast that can be probed.
+  - *CSRF:* the cookie is `SameSite=Lax` (not sent on cross-site POSTs) and `/api/auth` accepts
+    only `application/json` bodies (chi `AllowContentType`), which a cross-site form can't send;
+    no CORS origins are allowed by default.
+  - *Rate limiting:* `httpx.LimitByClientIP` (`go-chi/httprate`, in memory, keyed by chi's
+    client IP, IPv6 grouped by /64): register 5/hour, login 10/minute per IP; 429 with
+    `Retry-After`. Password reset and verification codes will use it too; bids will be limited
+    per user ID.
+  - *Request bodies:* one JSON object, unknown fields rejected, at most 1 MiB (`httpx.DecodeJSON`).
 - **Concurrency:** bid placement locks the auction row (`SELECT … FOR UPDATE`) (planned).
 - **i18n:** all UI strings in `web/apps/auto/src/locales/en.json`, read through `t()`.
 - **CI:** `.github/workflows/ci.yml` — go vet + go test -race (with Postgres), web lint + test.

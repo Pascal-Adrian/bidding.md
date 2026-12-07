@@ -12,10 +12,25 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
+)
+
+// routerDeps are the handlers and services the routes need; main builds them.
+type routerDeps struct {
+	DB    httpx.Pinger  // /api/health; the *pgxpool.Pool in production
+	Users *user.Handler // /api/auth/*
+}
+
+// Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
+// Password reset joins this list when it is added.
+const (
+	registerLimit  = 5 // per registerWindow
+	registerWindow = time.Hour
+	loginLimit     = 10 // per loginWindow
+	loginWindow    = time.Minute
 )
 
 // newRouter builds the HTTP handler with global middleware and all routes.
-// db is used by /api/health; in production it is the *pgxpool.Pool.
 //
 // Each middleware is a Decorator: a func(http.Handler) http.Handler that wraps the handler
 // registered after it and has the same interface. The first one registered is the outermost:
@@ -35,7 +50,7 @@ import (
 //     is answered instead of becoming a 405.
 //
 // Timeout wraps only /api: a WebSocket route (/ws, later) must never get a deadline.
-func newRouter(logger *slog.Logger, db httpx.Pinger, cfg config.Config) http.Handler {
+func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
@@ -60,7 +75,17 @@ func newRouter(logger *slog.Logger, db httpx.Pinger, cfg config.Config) http.Han
 		// Below the server's WriteTimeout (15s), so the client gets a 504 instead of a cut
 		// connection. Handlers must pass r.Context() to the database for it to take effect.
 		r.Use(middleware.Timeout(10 * time.Second))
-		r.Get("/health", httpx.Health(db, 2*time.Second))
+		r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
+
+		r.Route("/auth", func(r chi.Router) {
+			// JSON only: a cross-site HTML form can't send application/json without a CORS
+			// preflight, which adds a CSRF guard on top of the SameSite=Lax cookie.
+			r.Use(middleware.AllowContentType("application/json"))
+			r.With(httpx.LimitByClientIP(registerLimit, registerWindow)).Post("/register", deps.Users.Register)
+			r.With(httpx.LimitByClientIP(loginLimit, loginWindow)).Post("/login", deps.Users.Login)
+			r.Post("/logout", deps.Users.Logout)
+			r.With(deps.Users.RequireAuth).Get("/me", deps.Users.Me)
+		})
 	})
 
 	return r

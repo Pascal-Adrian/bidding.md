@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
 // testConfig is a development config with the default trusted proxy (loopback) and the
@@ -30,10 +32,20 @@ type okPinger struct{}
 
 func (okPinger) Ping(context.Context) error { return nil }
 
+// noDBRepo satisfies user.Repository by embedding the (nil) interface: calling any method
+// panics. Router tests only send requests that must be answered before the database.
+type noDBRepo struct{ user.Repository }
+
+func testDeps() routerDeps {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := user.NewService(noDBRepo{}, nil, discard)
+	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard)}
+}
+
 // TestRoutes checks that routes are wired to the router; handler behaviour
 // (DB up/down/timeout) is tested in internal/platform/httpx/health_test.go.
 func TestRoutes(t *testing.T) {
-	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), okPinger{}, testConfig(nil))
+	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
 
 	tests := []struct {
 		name       string
@@ -45,6 +57,9 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/health not allowed", method: http.MethodPost, path: "/api/health", wantStatus: http.StatusMethodNotAllowed},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
+		{name: "GET /api/auth/me without session", method: http.MethodGet, path: "/api/auth/me", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/auth/login not allowed", method: http.MethodGet, path: "/api/auth/login", wantStatus: http.StatusMethodNotAllowed},
+		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
 	for _, tt := range tests {
@@ -105,7 +120,7 @@ func TestClientIP(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var got, gotRemote string
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			router := newRouter(logger, okPinger{}, testConfig(nil)).(chi.Router)
+			router := newRouter(logger, testConfig(nil), testDeps()).(chi.Router)
 			router.Get("/ip", func(w http.ResponseWriter, r *http.Request) {
 				got = middleware.GetClientIP(r.Context())
 				gotRemote = r.RemoteAddr
@@ -134,7 +149,7 @@ func serveLogged(t *testing.T, corsOrigins []string, setup func(chi.Router), req
 	t.Helper()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	router := newRouter(logger, okPinger{}, testConfig(corsOrigins)).(chi.Router)
+	router := newRouter(logger, testConfig(corsOrigins), testDeps()).(chi.Router)
 	if setup != nil {
 		setup(router)
 	}
@@ -245,5 +260,66 @@ func TestCORSMiddleware(t *testing.T) {
 				t.Errorf("Allow-Origin = %q, want none", gotOrigin)
 			}
 		})
+	}
+}
+
+// TestAuthRateLimit checks that register and login answer 429 once a client IP has used its
+// budget, and that another IP is unaffected. The bodies are invalid ({} → 422), so no request
+// reaches the database or argon2; the limiter counts them anyway because it runs first.
+func TestAuthRateLimit(t *testing.T) {
+	tests := []struct {
+		path  string
+		limit int
+	}{
+		{path: "/api/auth/register", limit: registerLimit},
+		{path: "/api/auth/login", limit: loginLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+			post := func(remoteAddr string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader("{}"))
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = remoteAddr
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec
+			}
+
+			for i := range tt.limit {
+				if rec := post("203.0.113.7:1000"); rec.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, rec.Code)
+				}
+			}
+			rec := post("203.0.113.7:1001")
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("request %d: status = %d, want 429", tt.limit+1, rec.Code)
+			}
+			if rec.Header().Get("Retry-After") == "" {
+				t.Error("429 without Retry-After")
+			}
+			var body struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error.Code != "rate_limited" {
+				t.Errorf("429 body = %s, want error code rate_limited", rec.Body)
+			}
+
+			if rec := post("198.51.100.9:1000"); rec.Code != http.StatusUnprocessableEntity {
+				t.Errorf("other IP: status = %d, want 422 (own budget)", rec.Code)
+			}
+		})
+	}
+}
+
+// TestAuthRequiresJSON checks the content-type guard on /api/auth (CSRF defence in depth).
+func TestAuthRequiresJSON(t *testing.T) {
+	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader("email=a&password=b"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("status = %d, want 415", rec.Code)
 	}
 }

@@ -5,14 +5,17 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 )
 
 // Role decides what a user may do. Stored in the users.role column (Postgres enum user_role).
 type Role string
 
+// The values come from internal/platform/auth, which other modules check roles against.
 const (
-	RoleUser  Role = "user"
-	RoleAdmin Role = "admin"
+	RoleUser  Role = auth.RoleUser
+	RoleAdmin Role = auth.RoleAdmin
 )
 
 // User is an account. PasswordHash never leaves this module: HTTP responses use their own types.

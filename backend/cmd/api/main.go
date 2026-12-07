@@ -15,6 +15,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
 func main() {
@@ -45,12 +46,14 @@ func run(ctx context.Context) error {
 	defer pool.Close() // runs after the HTTP server has drained, so in-flight queries finish first
 	logger.Info("connected to database")
 
-	// Modules publish and subscribe through the bus; none are wired yet.
+	// Modules publish and subscribe through the bus.
 	bus := eventbus.New(logger, eventbus.DefaultBufferSize)
+
+	users := user.NewService(user.NewPostgresRepository(pool), bus, logger)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           newRouter(logger, pool, cfg),
+		Handler:           newRouter(logger, cfg, routerDeps{DB: pool, Users: user.NewHandler(users, logger)}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
