@@ -14,6 +14,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 )
 
 func main() {
@@ -43,6 +44,9 @@ func run(ctx context.Context) error {
 	}
 	defer pool.Close() // runs after the HTTP server has drained, so in-flight queries finish first
 	logger.Info("connected to database")
+
+	// Modules publish and subscribe through the bus; none are wired yet.
+	bus := eventbus.New(logger, eventbus.DefaultBufferSize)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -78,6 +82,11 @@ func run(ctx context.Context) error {
 	// After Shutdown, ListenAndServe returns http.ErrServerClosed; anything else is a real error.
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
+	}
+	// Drain the bus after HTTP (no more requests can publish) and before the pool closes
+	// (subscribers may still need the database).
+	if err := bus.Shutdown(shutdownCtx); err != nil {
+		return err
 	}
 
 	logger.Info("server stopped cleanly")

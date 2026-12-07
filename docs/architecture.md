@@ -13,8 +13,8 @@ Online auction platform for the Moldovan market, cars first (`auto.bidding.md`),
 marketplace later (`bidding.md`).
 
 - **Style:** event-driven modular monolith. One Go backend; modules never import each other's
-  internals and talk through an in-process event bus (`internal/platform/eventbus`, **planned**)
-  behind an interface, so it can later be replaced by NATS.
+  internals and talk through an in-process event bus (`internal/platform/eventbus`) behind an
+  interface, so it can later be replaced by NATS.
 - **Frontend:** one React 19 SPA (`web/apps/auto`) in a pnpm workspace, served by the Go backend,
   which injects SEO meta tags for listing URLs (**planned**).
 - **API contract:** `api/openapi.yaml` documents the HTTP API; no code generation on either side.
@@ -48,7 +48,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helper (`WriteJSON`), `RequestLogger` middleware, `Health` handler | implemented |
-| `internal/platform/eventbus` | In-process publish/subscribe | planned |
+| `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented (no events published yet) |
 | `internal/platform/ws` | WebSocket hub | planned |
 | `user` | Accounts, sessions, email + phone verification | planned |
 | `catalog` | Listings, categories, promotions, fees | planned |
@@ -70,12 +70,42 @@ Frontend: `web/` (pnpm workspaces).
 
 ## 4. Event catalog
 
-_Stub — no events are published yet._ Each row: event, publisher, subscribers, payload.
+Events travel through `internal/platform/eventbus` (Observer pattern, see
+[`patterns.md`](patterns.md#observer--behavioral); class diagram
+`diagrams/class/eventbus.puml`).
 
-| Event | Publisher | Subscribers | Status |
-|---|---|---|---|
-| `AuctionStarted`, `BidPlaced`, `UserOutbid`, `AuctionExtended`, `AuctionEnded`, `ReserveNotMet`, `BuyerBackedOut`, `AuctionSold` | `auction` / `bidding` | notification, ws hub, search, audit | planned |
-| `MessageSent`, `MessageReported`, `DealOverdue`, `ModeratorActionTaken` | `messaging` / `admin` | notification, ws hub | planned |
+**Delivery semantics.** `Publish` queues the event and returns; each subscriber has its own
+buffered queue (64 by default) and goroutine, so it receives events **in publish order**,
+**asynchronously**, **at most once**. A handler error or panic is logged and does not affect other
+subscribers. On shutdown the bus refuses new events and drains the queues (bounded by
+`SHUTDOWN_TIMEOUT`); events still queued if the process crashes are **lost** — acceptable for
+notifications and live updates, not for state that must survive (that is written to Postgres by
+the publishing module before it publishes). A full queue makes `Publish` wait (back-pressure)
+until the caller's context ends.
+
+**Conventions.** An event is a Go struct declared in the publishing module's `events.go`, passed
+by value, with a value-receiver `EventName()` returning a constant `"<module>.<snake_case>"`
+(e.g. `"auction.bid_placed"`). Payloads carry IDs and the few values subscribers need, never
+whole aggregates; money is minor units + currency code; times are UTC `time.Time`.
+Subscribers register at startup with `eventbus.On`.
+
+_No events are published yet._ The rows below are the planned catalog; each row moves to
+"implemented" in the commit that adds the event, and its payload must then match the struct.
+
+| Event | Publisher | Subscribers | Payload | Status |
+|---|---|---|---|---|
+| `AuctionStarted` | `auction` | notification, ws hub, search | AuctionID, ListingID, SellerID, StartsAt, EndsAt | planned |
+| `BidPlaced` | `bidding` | auction (anti-sniping), ws hub, audit | AuctionID, BidID, BidderID, Amount, Currency, PlacedAt | planned |
+| `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | planned |
+| `AuctionExtended` | `auction` | ws hub, notification | AuctionID, NewEndsAt | planned |
+| `AuctionEnded` | `auction` | notification, ws hub, messaging, search | AuctionID, WinnerID (optional), FinalAmount, Currency, ReserveMet | planned |
+| `ReserveNotMet` | `auction` | notification, messaging | AuctionID, SellerID, HighBidderID, HighAmount, Currency | planned |
+| `BuyerBackedOut` | `auction` / `admin` | user (ban), notification | AuctionID, BuyerID | planned |
+| `AuctionSold` | `auction` | notification, messaging, user (bid limit) | AuctionID, BuyerID, SellerID, Amount, Currency | planned |
+| `MessageSent` | `messaging` | ws hub, notification | ThreadID, MessageID, SenderID, RecipientID | planned |
+| `MessageReported` | `messaging` | admin, notification | ThreadID, MessageID, ReporterID, Reason | planned |
+| `DealOverdue` | `messaging` (scheduler) | admin, notification | ThreadID, AuctionID, Deadline | planned |
+| `ModeratorActionTaken` | `admin` | notification, audit, messaging | ModeratorID, Action, TargetUserID / ThreadID | planned |
 
 ## 5. Integrations
 
