@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
@@ -37,10 +38,21 @@ func (okPinger) Ping(context.Context) error { return nil }
 // panics. Router tests only send requests that must be answered before the database.
 type noDBRepo struct{ user.Repository }
 
+// emptyCatalogRepo has no categories, so GET /api/categories answers 200 without a database.
+type emptyCatalogRepo struct{}
+
+func (emptyCatalogRepo) ListCategories(context.Context) ([]catalog.CategoryRecord, error) {
+	return nil, nil
+}
+
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
-	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard, true)}
+	return routerDeps{
+		DB:      okPinger{},
+		Users:   user.NewHandler(svc, discard, true),
+		Catalog: catalog.NewHandler(catalog.NewService(emptyCatalogRepo{}), discard),
+	}
 }
 
 // TestRoutes checks that routes are wired to the router; handler behaviour
@@ -56,6 +68,8 @@ func TestRoutes(t *testing.T) {
 	}{
 		{name: "GET /api/health", method: http.MethodGet, path: "/api/health", wantStatus: http.StatusOK},
 		{name: "POST /api/health not allowed", method: http.MethodPost, path: "/api/health", wantStatus: http.StatusMethodNotAllowed},
+		{name: "GET /api/categories", method: http.MethodGet, path: "/api/categories", wantStatus: http.StatusOK},
+		{name: "POST /api/categories not allowed", method: http.MethodPost, path: "/api/categories", wantStatus: http.StatusMethodNotAllowed},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
 		{name: "GET /api/auth/me without session", method: http.MethodGet, path: "/api/auth/me", wantStatus: http.StatusUnauthorized},

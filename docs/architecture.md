@@ -44,7 +44,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `cmd/api` | Entry point and wiring; chi router with `GET /api/health` | implemented |
+| `cmd/api` | Entry point and wiring; chi router with `GET /api/health`, `/api/auth/*`, `GET /api/categories` | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
@@ -54,7 +54,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
 | `internal/platform/ws` | WebSocket hub | planned |
 | `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Password reset endpoints `/api/auth/password-reset/send` and `/api/auth/password-reset`, limited per IP and per email (`httpx.NewKeyLimiter`). Next: expired-session cleanup | in progress |
-| `catalog` | Listings, categories, promotions, fees | planned |
+| `catalog` | Listings, categories, promotions, fees. Done: `categories` table seeded with Vehicles → Cars → body types, category tree (Composite: `Category`, `Leaf`, `Group`, `BuildTree`), `Repository` + `PostgresRepository`, `Service.Categories`, `Handler` (`GET /api/categories`, public). Next: listings | in progress |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
 | `bidding` | Bid placement, validation chain, commands | planned |
@@ -138,6 +138,7 @@ own `repository.go`, so domain types never depend on sqlc/pgx types.
 | `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified); `phone` (E.164) is set only by phone verification and is unique (`users_phone_key`; NULLs don't collide) |
 | `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at` (cleanup) |
 | `verification_codes` | `user` | key (`user_id`, `channel` enum `verification_channel`: `email`, `phone`), so one live code per channel and a new code replaces the old; `target` (address the code was sent to), `code_hash`, `attempts`, `expires_at` |
+| `categories` | `catalog` | Adjacency list: `id` (identity), `parent_id` → `categories` (null = top level, `ON DELETE RESTRICT`), `slug` unique and URL-safe (checked), `name`, `position` (order among siblings); index on `parent_id`. Seeded by `00006_categories.sql`: Vehicles → Cars → Sedan, Hatchback, Wagon, SUV, Coupe, Convertible, Minivan, Pickup, Van. Built into a tree in Go (`catalog.BuildTree`) |
 
 Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`).
 

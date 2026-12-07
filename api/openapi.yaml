@@ -28,6 +28,38 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
               example: { status: unavailable, db: down }
+  /categories:
+    get:
+      summary: Category tree
+      description: |
+        Public. The whole category tree (seeded: Vehicles → Cars → body types), top-level
+        categories first, siblings in display order. Every node has `children`; a leaf has `[]`.
+      operationId: getCategories
+      responses:
+        "200":
+          description: The category tree
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CategoriesResponse"
+              example:
+                categories:
+                  - id: 1
+                    slug: vehicles
+                    name: Vehicles
+                    children:
+                      - id: 2
+                        slug: cars
+                        name: Cars
+                        children:
+                          - { id: 3, slug: sedan, name: Sedan, children: [] }
+                          - { id: 4, slug: hatchback, name: Hatchback, children: [] }
+        "500":
+          description: Database error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /auth/register:
     post:
       summary: Create an account and log in
@@ -467,6 +499,34 @@ components:
           type: string
           format: date-time
           description: UTC
+    CategoriesResponse:
+      type: object
+      required: [categories]
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/Category"
+    Category:
+      type: object
+      required: [id, slug, name, children]
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+          description: Stable, URL-safe; use it (not id) in links and filters
+          example: sedan
+        name:
+          type: string
+          description: English display name
+          example: Sedan
+        children:
+          type: array
+          description: Subcategories in display order; empty for a leaf
+          items:
+            $ref: "#/components/schemas/Category"
     ErrorResponse:
       type: object
       required: [error]

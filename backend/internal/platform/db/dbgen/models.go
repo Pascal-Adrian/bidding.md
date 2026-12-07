@@ -96,6 +96,14 @@ func (ns NullVerificationChannel) Value() (driver.Value, error) {
 	return string(ns.VerificationChannel), nil
 }
 
+type Category struct {
+	ID       int32
+	ParentID pgtype.Int4
+	Slug     string
+	Name     string
+	Position int32
+}
+
 type Session struct {
 	TokenHash []byte
 	UserID    pgtype.UUID

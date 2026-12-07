@@ -49,6 +49,9 @@ docker compose logs backend | grep 'sms (mock'
 curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost:8080/api/auth/verify-phone
 ```
 
+Catalog API: `GET /api/categories` (public) returns the category tree seeded by the migrations
+(Vehicles → Cars → body types): `curl localhost:8080/api/categories`.
+
 Make a user an admin (no endpoint does this yet):
 `docker compose exec postgres psql -U bidding -d bidding -c "UPDATE users SET role = 'admin' WHERE email = 'ana@example.md';"`
 

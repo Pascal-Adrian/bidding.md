@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -65,9 +66,16 @@ func run(ctx context.Context) error {
 		return err
 	}
 
+	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool))
+
+	deps := routerDeps{
+		DB:      pool,
+		Users:   user.NewHandler(users, logger, cfg.IsProduction()),
+		Catalog: catalog.NewHandler(catalogSvc, logger),
+	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           newRouter(logger, cfg, routerDeps{DB: pool, Users: user.NewHandler(users, logger, cfg.IsProduction())}),
+		Handler:           newRouter(logger, cfg, deps),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,

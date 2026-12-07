@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/go-chi/httplog/v3"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
@@ -18,8 +19,9 @@ import (
 
 // routerDeps are the handlers and services the routes need; main builds them.
 type routerDeps struct {
-	DB    httpx.Pinger  // /api/health; the *pgxpool.Pool in production
-	Users *user.Handler // /api/auth/*
+	DB      httpx.Pinger     // /api/health; the *pgxpool.Pool in production
+	Users   *user.Handler    // /api/auth/*
+	Catalog *catalog.Handler // /api/categories
 }
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -103,6 +105,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 		// connection. Handlers must pass r.Context() to the database for it to take effect.
 		r.Use(middleware.Timeout(10 * time.Second))
 		r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
+		r.Get("/categories", deps.Catalog.Categories) // public, read-only
 
 		r.Route("/auth", func(r chi.Router) {
 			// JSON only: a cross-site HTML form can't send application/json without a CORS

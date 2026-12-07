@@ -1,0 +1,66 @@
+@startuml catalog
+' Class diagram of backend/internal/catalog (category tree).
+' Go → UML: struct → class, interface → «interface», embedding → composition.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package catalog {
+  class CategoryRecord {
+    +ID int32
+    +ParentID int32
+    +Slug string
+    +Name string
+    +Position int32
+  }
+
+  interface Category <<interface>> {
+    +ID() int32
+    +Slug() string
+    +Name() string
+    +Children() []Category
+    +Find(slug string) (Category, bool)
+    +LeafSlugs() []string
+  }
+  class info {
+    -id int32
+    -slug string
+    -name string
+  }
+  class Leaf
+  class Group {
+    -children []Category
+    +Add(c Category)
+  }
+
+  interface Repository <<interface>> {
+    +ListCategories(ctx) ([]CategoryRecord, error)
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+    +ListCategories(ctx) ([]CategoryRecord, error)
+  }
+
+  class Service {
+    -repo Repository
+    +Categories(ctx) (*Group, error)
+  }
+
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +Categories(w, r)
+  }
+}
+
+Leaf *-- info
+Group *-- info
+Leaf ..|> Category
+Group ..|> Category
+Group o-- "*" Category : children
+PostgresRepository ..|> Repository
+Service --> Repository
+Service ..> CategoryRecord : BuildTree
+Service ..> Group : returns root
+Handler --> Service
+@enduml

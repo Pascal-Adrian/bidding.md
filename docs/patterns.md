@@ -18,7 +18,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
-| Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | planned |
+| Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
 | Behavioral | State | `auction`: lifecycle, one type per state | planned |
@@ -62,6 +62,111 @@ Go has no classes or inheritance, so diagrams follow one fixed mapping:
 _No patterns implemented yet._
 
 ## Structural
+
+## Composite — Structural
+**Problem:** listings are filed under categories that nest: Vehicles → Cars → Sedan, Hatchback,
+SUV… (and later Vehicles → Motorcycles, or other top-level categories for the general
+marketplace). Several features need the same questions answered about *any* category, at any
+depth: render it with its subcategories (`GET /api/categories`, the filter menu), find a
+category by slug (`/cars/suv` in a URL), and turn a chosen category into the set of body types
+it covers (searching "Cars" must match every car, searching "SUV" only SUVs). Without a common
+interface, every caller would need its own recursive walk with "is this a leaf or a branch?"
+checks, and adding a level to the tree would mean changing all of them.
+
+**Where:** `backend/internal/catalog/category.go` (`Category`, `Leaf`, `Group`, `BuildTree`);
+`backend/internal/catalog/handler.go` (`toCategoryResponse`, a client);
+`backend/internal/catalog/service.go` (`Service.Categories`);
+`backend/db/migrations/00006_categories.sql` (the `categories` table and the seed);
+`backend/db/queries/categories.sql`.
+
+**How:**
+
+| Composite role | Go type | Notes |
+|---|---|---|
+| Component | `Category` interface | `ID`, `Slug`, `Name`, `Children`, `Find`, `LeafSlugs` |
+| Leaf | `*Leaf` | a category with no subcategories (a body type); `Children()` is `nil` |
+| Composite | `*Group` | holds `children []Category`; `Add` appends; operations recurse into the children |
+| Client | `catalog.Handler` (`toCategoryResponse`), `BuildTree`, later search | use only `Category` |
+
+Shared fields (`id`, `slug`, `name`) live in an unexported `info` struct that both node types
+embed, so `ID()`, `Slug()` and `Name()` are written once and promoted (Go has no base class).
+The operations that differ are where the pattern happens: a `Group` delegates to its children
+through the same interface, without knowing whether each child is a `Leaf` or another `Group`:
+
+```go
+func (g *Group) Find(slug string) (Category, bool) {
+    if g.slug == slug {
+        return g, true
+    }
+    for _, c := range g.children {
+        if found, ok := c.Find(slug); ok { // the child decides how to search itself
+            return found, true
+        }
+    }
+    return nil, false
+}
+
+func (g *Group) LeafSlugs() []string {
+    var slugs []string
+    for _, c := range g.children {
+        slugs = append(slugs, c.LeafSlugs()...)
+    }
+    return slugs
+}
+
+func (l *Leaf) LeafSlugs() []string { return []string{l.slug} }
+```
+
+The database stores the tree as an adjacency list (`categories.parent_id`), read flat with one
+query. `BuildTree` assembles it: it sorts the rows by `position` then `id`, groups them by parent,
+and recursively makes a `Group` for every row that has children and a `Leaf` for every row that
+doesn't. It returns an unnamed root `Group` whose children are the top-level categories, so the
+whole catalog is itself one `Category` (`root.Find("suv")` works from the top). Rows that don't
+form a tree (missing parent, cycle, duplicate id) are counted as unreachable and rejected with
+`ErrBrokenTree`. The HTTP handler is a client that renders any node the same way:
+
+```go
+func toCategoryResponse(c Category) categoryResponse {
+    children := c.Children()
+    resp := categoryResponse{ID: c.ID(), Slug: c.Slug(), Name: c.Name(),
+        Children: make([]categoryResponse, len(children))}
+    for i, child := range children {
+        resp.Children[i] = toCategoryResponse(child)
+    }
+    return resp
+}
+```
+
+Seeded tree: Vehicles → Cars → Sedan, Hatchback, Wagon, SUV, Coupe, Convertible, Minivan,
+Pickup, Van. Clients refer to categories by `slug` (stable, URL-safe), not by `id`.
+
+**Diagram:** `docs/diagrams/patterns/composite.puml` (class diagram of the module:
+`docs/diagrams/class/catalog.puml`)
+
+**Test:** `backend/internal/catalog/category_test.go`: `TestCompositeUniformTreatment` (`Find`
+and `LeafSlugs` called the same way on the root, a group, a leaf and an empty group);
+`TestBuildTree` (unordered rows → rows with children become `*Group`, others `*Leaf`, siblings
+ordered by position then id); `TestBuildTreeBroken` (missing parent, cycle, self-parent,
+duplicate and zero id → `ErrBrokenTree`); `TestGroupChildrenIsACopy`, `TestLeafHasNoChildren`.
+`backend/internal/catalog/handler_test.go`: `TestCategoriesHandler` (nested JSON, leaves have
+`"children": []`), `TestCategoriesHandlerErrors`. `backend/internal/catalog/repository_test.go`:
+`TestSeededCategoryTree` (the migration's seed read from Postgres gives Vehicles → Cars → the nine
+body types; needs `DATABASE_URL`).
+
+**Why this pattern:**
+- *One node struct with a `Children` slice and no interface*: simpler, and enough to render
+  JSON, but every operation (`Find`, `LeafSlugs`, later counts per category) becomes a free
+  function with its own recursion and `len(children) == 0` checks; the tree can't carry
+  behaviour that differs between leaves and branches (listings attach only to leaves).
+- *A fixed two-level model* (`Category` + `BodyType` tables and structs): matches today's data
+  exactly but breaks as soon as a level is added (Vehicles → Cars → SUV → Compact SUV, or the
+  marketplace's own trees), and every caller hard-codes the depth.
+- *Recursive SQL (`WITH RECURSIVE`) for every question*: works for "all descendants of X", but
+  puts tree logic in many queries and still needs a tree in Go to render the menu. The table is a
+  handful of rows, so reading it flat and building the tree in Go is cheaper and testable without
+  a database.
+- *Storing materialised paths (`vehicles/cars/suv`) or nested sets*: faster subtree queries on
+  big trees, but more complex writes; not needed for a small, rarely changing tree.
 
 ## Decorator (HTTP middleware) — Structural
 **Problem:** every request needs the same cross-cutting work: an ID to match a user's bug report
