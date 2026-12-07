@@ -50,7 +50,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/httpx` | JSON helper (`WriteJSON`), `SecurityHeaders` and `ExposeRequestID` middleware, `Health` handler | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented (no events published yet) |
 | `internal/platform/ws` | WebSocket hub | planned |
-| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done so far: `users`/`sessions` tables, `Repository` + `PostgresRepository` | in progress |
+| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done so far: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate; argon2id passwords, opaque session tokens), `UserRegistered` | in progress |
 | `catalog` | Listings, categories, promotions, fees | planned |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
@@ -89,11 +89,12 @@ by value, with a value-receiver `EventName()` returning a constant `"<module>.<s
 whole aggregates; money is minor units + currency code; times are UTC `time.Time`.
 Subscribers register at startup with `eventbus.On`.
 
-_No events are published yet._ The rows below are the planned catalog; each row moves to
-"implemented" in the commit that adds the event, and its payload must then match the struct.
+Rows move from "planned" to "implemented" in the commit that adds the event; an implemented
+row's payload matches its struct.
 
 | Event | Publisher | Subscribers | Payload | Status |
 |---|---|---|---|---|
+| `UserRegistered` (`user.registered`) | `user` (`internal/user/events.go`) | notification (welcome + verification email), audit — none subscribed yet | UserID, Email, RegisteredAt | implemented |
 | `AuctionStarted` | `auction` | notification, ws hub, search | AuctionID, ListingID, SellerID, StartsAt, EndsAt | planned |
 | `BidPlaced` | `bidding` | auction (anti-sniping), ws hub, audit | AuctionID, BidID, BidderID, Amount, Currency, PlacedAt | planned |
 | `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | planned |

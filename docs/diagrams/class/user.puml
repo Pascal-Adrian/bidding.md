@@ -1,5 +1,5 @@
 @startuml user
-' Class diagram of backend/internal/user (data layer: domain + repository).
+' Class diagram of backend/internal/user (domain, repository, service, events).
 ' Go → UML: struct → class, interface → «interface», named string type → «enumeration».
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -43,7 +43,68 @@ package user {
     +NewPostgresRepository(db dbgen.DBTX) *PostgresRepository
   }
 
-  note "ErrNotFound, ErrEmailTaken\n(domain errors, mapped to HTTP\nin one place)" as Errs
+  class Service {
+    -repo Repository
+    -events eventbus.Publisher
+    -logger *slog.Logger
+    -now func() time.Time
+    -sessionTTL time.Duration
+    -hashParams argonParams
+    +NewService(repo, events, logger) *Service
+    +Register(ctx, req RegisterRequest) (Login, error)
+    +Login(ctx, req LoginRequest) (Login, error)
+    +Logout(ctx, token string) error
+    +Authenticate(ctx, token string) (User, error)
+    -startSession(ctx, u User) (Login, error)
+  }
+
+  class Login {
+    +User User
+    +Token string
+    +ExpiresAt time.Time
+  }
+
+  class RegisterRequest {
+    +Email string
+    +Password string
+    +Validate() error
+  }
+
+  class LoginRequest {
+    +Email string
+    +Password string
+    +Validate() error
+  }
+
+  class ValidationError <<map[string]string>> {
+    +Error() string
+  }
+
+  class UserRegistered {
+    +UserID string
+    +Email string
+    +RegisteredAt time.Time
+    +EventName() string
+  }
+
+  class argonParams {
+    -memoryKiB uint32
+    -time uint32
+    -threads uint8
+    -saltLen uint32
+    -keyLen uint32
+  }
+
+  note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nErrors: ErrNotFound, ErrEmailTaken,\nErrInvalidCredentials, ErrUnauthenticated" as Funcs
+}
+
+package eventbus {
+  interface Publisher <<interface>> {
+    +Publish(ctx, e Event) error
+  }
+  interface Event <<interface>> {
+    +EventName() string
+  }
 }
 
 package dbgen <<sqlc generated>> {
@@ -56,4 +117,15 @@ PostgresRepository ..|> Repository
 PostgresRepository *--> Queries
 Repository ..> User
 Repository ..> Session
+Service o--> Repository
+Service o--> Publisher
+Service *--> argonParams
+Service ..> Login : returns
+Service ..> RegisterRequest
+Service ..> LoginRequest
+Service ..> UserRegistered : publishes
+Login *--> User
+UserRegistered ..|> Event
+RegisterRequest ..> ValidationError : Validate()
+LoginRequest ..> ValidationError : Validate()
 @enduml
