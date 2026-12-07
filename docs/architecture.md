@@ -47,7 +47,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `cmd/api` | Entry point and wiring; chi router with `GET /api/health` | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); sqlc code in `db/dbgen` | implemented |
-| `internal/platform/httpx` | JSON helper (`WriteJSON`), `RequestLogger` middleware, `Health` handler | implemented |
+| `internal/platform/httpx` | JSON helper (`WriteJSON`), `SecurityHeaders` and `ExposeRequestID` middleware, `Health` handler | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented (no events published yet) |
 | `internal/platform/ws` | WebSocket hub | planned |
 | `user` | Accounts, sessions, email + phone verification | planned |
@@ -141,7 +141,20 @@ file names; no barrel files. Tests: Vitest + Testing Library + MSW, Playwright f
 _Stub._
 
 - **Configuration:** environment variables only (`internal/platform/config`).
-- **Logging:** `log/slog` (text in development, JSON in production); `httpx.RequestLogger`.
+- **HTTP middleware** (`cmd/api/routes.go`, Decorator pattern; see `patterns.md`): chi
+  `RequestID` → chi `ClientIPFromXFF(TRUSTED_PROXIES)` → `go-chi/httplog/v3` (request log, level
+  by status, panic recovery) → `httpx.ExposeRequestID` → `httpx.SecurityHeaders` → `go-chi/cors`
+  (only when `CORS_ALLOWED_ORIGINS` is set) → routes; chi `Timeout` on `/api` only (never `/ws`).
+- **Client IP:** `X-Forwarded-For` is believed only for hops inside `TRUSTED_PROXIES` (Caddy's
+  network in production, loopback by default); otherwise the TCP peer is the client.
+  `r.RemoteAddr` is never rewritten (chi's deprecated `RealIP` is not used).
+- **Security headers:** `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy: frame-ancestors 'none'`.
+- **CORS:** the SPA is same-origin (served by the backend, or through the Vite proxy in dev), so
+  CORS is off by default. `CORS_ALLOWED_ORIGINS` lists extra origins (exact, no `*`, because the
+  session cookie is sent); handled by `github.com/go-chi/cors`.
+- **Logging:** `log/slog` (text in development, JSON in production); request lines from
+  `go-chi/httplog/v3` (ECS field names, short in development) with `http.request.id`.
 - **Errors:** wrapped with `fmt.Errorf("...: %w", err)`; domain errors mapped to HTTP in one place
   (planned).
 - **Security:** opaque session tokens (hashed in a `sessions` table) in an httpOnly cookie;

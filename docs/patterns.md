@@ -16,7 +16,7 @@ it. A pattern is only described once it exists in the code.
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | planned |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | planned |
-| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | planned |
+| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | planned |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
@@ -63,7 +63,104 @@ _No patterns implemented yet._
 
 ## Structural
 
-_No patterns implemented yet._
+## Decorator (HTTP middleware) — Structural
+**Problem:** every request needs the same cross-cutting work: an ID to match a user's bug report
+to the logs, the client IP, one structured log line, protection against a panicking handler
+taking down the response, browser security headers, and (later) CORS for extra origins. Copying
+that into each handler (health today, auctions and bids tomorrow) would mix it with business
+code and be easy to forget. It must be added around any handler without changing it, in a
+chosen order, and each concern must be switchable on its own (CORS is off unless origins are
+configured; the timeout applies to `/api` but never to `/ws`).
+
+**Where:** `backend/cmd/api/routes.go` (`newRouter`, `corsMiddleware`: the chain);
+`backend/internal/platform/httpx/middleware.go` (`SecurityHeaders`, `ExposeRequestID`: our own
+decorators). The other concrete decorators are **library code we don't rewrite**: `RequestID`,
+`ClientIPFromXFF` and `Timeout` from `github.com/go-chi/chi/v5/middleware`, `RequestLogger` from
+`github.com/go-chi/httplog/v3` (logging + panic recovery), and `Handler` from
+`github.com/go-chi/cors`. They are still the pattern: what we design is the chain (which
+decorators, in which order, with which settings), and every one of them follows the same
+`func(http.Handler) http.Handler` contract, so ours and the libraries' stack freely.
+
+**How:**
+
+| Decorator role | Go type | Notes |
+|---|---|---|
+| Component | `http.Handler` (`ServeHTTP(w, r)`) | the standard library interface everything implements |
+| ConcreteComponent | a route handler, e.g. `httpx.Health(db, timeout)` (`http.HandlerFunc`) | the chi router itself is also an `http.Handler` |
+| Decorator | middleware: `func(next http.Handler) http.Handler` | the returned closure **is** an `http.Handler` and **holds** `next` |
+| ConcreteDecorator | `middleware.RequestID`, `middleware.ClientIPFromXFF(cidrs...)`, `httplog.RequestLogger(logger, opts)`, `httpx.ExposeRequestID`, `httpx.SecurityHeaders`, `cors.Handler(opts)`, `middleware.Timeout(d)` | each adds one behaviour before and/or after `next.ServeHTTP` |
+
+Go has no classes to subclass, so a decorator is a function that takes the wrapped object and
+returns a new one with the same interface. The closure keeps `next` (the "has-a" link of the
+pattern) and is itself an `http.Handler` (the "is-a" link). Our `SecurityHeaders`:
+
+```go
+func SecurityHeaders(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        h := w.Header()
+        h.Set("X-Content-Type-Options", "nosniff")                  // added behaviour…
+        h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+        h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+        next.ServeHTTP(w, r)                                        // …then the wrapped handler
+    })
+}
+```
+
+Library decorators that need settings are *factories*: `ClientIPFromXFF(cidrs...)` and
+`httplog.RequestLogger(logger, opts)` return the decorator. Stacking, in `newRouter` (chi's
+`r.Use` registers them; the first is the outermost):
+
+```go
+r.Use(middleware.RequestID)                            // 1. ID into the context
+r.Use(middleware.ClientIPFromXFF(cfg.TrustedProxies...)) // 2. client IP; XFF only from Caddy
+r.Use(httplog.RequestLogger(logger, &httplog.Options{RecoverPanics: true /* … */}))
+                                                       // 3. log line + panic → 500; needs 1, 2
+r.Use(httpx.ExposeRequestID)                           // 4. X-Request-Id header + log attribute
+r.Use(httpx.SecurityHeaders)                           // 5. on every response
+if len(cfg.CORSAllowedOrigins) > 0 {
+    r.Use(corsMiddleware(cfg.CORSAllowedOrigins))      // 6. before routing: preflight ≠ 405
+}
+r.Route("/api", func(r chi.Router) {
+    r.Use(middleware.Timeout(10 * time.Second))        // 7. only /api, never /ws
+    // routes…
+})
+// = RequestID(ClientIP(httplog(ExposeRequestID(SecurityHeaders(CORS(router → Timeout(route)))))))
+```
+
+The order is part of the design: httplog must be inside RequestID and ClientIP to log their
+values, and outside everything else so a panic anywhere further in is recovered and logged.
+`ExposeRequestID` must be inside httplog because it writes to httplog's per-request context
+(`httplog.SetAttrs`). Decorators 4 and 5 set headers *before* calling `next`, so the headers
+survive even when the handler panics and httplog writes the 500. The same pattern appears one
+level down: httplog wraps `http.ResponseWriter` with chi's `middleware.NewWrapResponseWriter` to
+record the status and byte count that the plain interface doesn't expose.
+
+**Diagram:** `docs/diagrams/patterns/decorator-middleware.puml`
+
+**Test:** `backend/cmd/api/routes_test.go`: `TestMiddlewareStack` (a panicking route answers
+500, the response has `X-Request-Id` and the security headers, and one ERROR log line carries
+the same ID, which proves the order); `TestRequestIDFromProxy` (an ID from Caddy is kept);
+`TestClientIP` (XFF believed only from a trusted proxy); `TestCORSMiddleware` (allowed origin gets
+`Access-Control-Allow-Origin` + credentials; other origins and an empty list get none).
+`backend/internal/platform/httpx/middleware_test.go`: `TestSecurityHeaders`,
+`TestExposeRequestID`. The library decorators themselves are tested upstream.
+
+**Why this pattern:**
+- *Calling helpers inside every handler* (`logRequest(r)`, `defer recoverPanic(w)`): explicit,
+  but repeated in every handler and easy to forget, and the handler can't stay pure business code.
+- *A base handler struct that every handler embeds* (inheritance-style): Go has no virtual
+  methods, so the base can't call back into the handler that embeds it. That would need Template
+  Method, which this project rules out.
+- *One big middleware doing everything*: fewer layers, but every concern is tied to the others
+  and can't be reordered, reused or switched off (CORS only with origins, Timeout only on `/api`).
+- *Writing our own request ID / logging / recovery / CORS*: possible with the standard library,
+  but chi and go-chi ship tested versions (chi's `RealIP` is a warning: it is deprecated as
+  IP-spoofable, so choosing a decorator still takes care). We write our own only where no
+  library fits: `SecurityHeaders` (three fixed headers) and `ExposeRequestID` (chi's `RequestID`
+  doesn't send the ID back, and httplog doesn't log it).
+
+The listing-promotion half of this pattern (`catalog`: Featured, Highlighted, Urgent stacking
+fee and visibility) is **planned** and will be added to this section with its own diagram.
 
 ## Behavioral
 

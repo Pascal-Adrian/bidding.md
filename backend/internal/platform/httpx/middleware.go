@@ -3,42 +3,43 @@ package httpx
 import (
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/httplog/v3"
 )
 
-// RequestLogger returns middleware that logs one structured line per request.
-// It wraps the next handler and adds behaviour without changing it.
-func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+// SecurityHeaders sets response headers that tell the browser to be strict with our pages:
+//   - X-Content-Type-Options: nosniff — trust Content-Type, never guess (stops a JSON or
+//     uploaded file from being run as a script).
+//   - Referrer-Policy: strict-origin-when-cross-origin — other sites see only our origin,
+//     never the full URL (which can hold IDs or tokens).
+//   - Content-Security-Policy: frame-ancestors 'none' — no site may put us in an iframe
+//     (clickjacking a "Place bid" button).
+//
+// The headers are set before next runs, so they are on every response, including errors.
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
 
-			next.ServeHTTP(ww, r)
-
-			status := ww.Status()
-			clientClosed := false
-			if status == 0 { // handler wrote nothing
-				if r.Context().Err() != nil {
-					// The client went away before an answer was written: nothing
-					// was sent, so don't pretend it was a 200. status stays 0.
-					clientClosed = true
-				} else {
-					status = http.StatusOK // net/http sends 200 for an empty response
-				}
-			}
-			logger.LogAttrs(r.Context(), slog.LevelInfo, "http request",
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", status),
-				slog.Bool("client_closed", clientClosed),
-				slog.Int("bytes", ww.BytesWritten()),
-				slog.Duration("duration", time.Since(start)),
-				slog.String("client_ip", middleware.GetClientIP(r.Context())),
-				slog.String("request_id", middleware.GetReqID(r.Context())),
-			)
-		})
-	}
+// ExposeRequestID makes the ID that chi's middleware.RequestID put in the context visible:
+// it is sent back in the X-Request-Id response header (so a user or the SPA can quote it in a
+// bug report) and added to the httplog request log line as "http.request.id" (the ECS name).
+//
+// It must run inside both middleware.RequestID (which creates the ID) and
+// httplog.RequestLogger (whose context SetAttrs writes to). The header is set before next
+// runs, so it is also on the 500 that httplog writes after a panic.
+func ExposeRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id := middleware.GetReqID(r.Context()); id != "" {
+			w.Header().Set(middleware.RequestIDHeader, id)
+			httplog.SetAttrs(r.Context(), slog.String("http.request.id", id))
+		}
+		next.ServeHTTP(w, r)
+	})
 }

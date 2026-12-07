@@ -96,3 +96,5 @@ every report and slide target).
 | `HTTP_ADDR` | `:8080` | listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SHUTDOWN_TIMEOUT` | `10s` | Go duration; time allowed to drain requests on SIGINT/SIGTERM |
+| `CORS_ALLOWED_ORIGINS` | _(empty)_ | comma-separated origins (`https://host[:port]`) allowed to call the API from a browser; empty = same origin only |
+| `TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` is believed (Caddy's Docker network in production) |
