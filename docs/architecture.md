@@ -53,7 +53,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen | implemented (mock only) |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
 | `internal/platform/ws` | WebSocket hub | planned |
-| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). Next: password reset, expired-session cleanup | in progress |
+| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Next: password reset endpoints, expired-session cleanup | in progress |
 | `catalog` | Listings, categories, promotions, fees | planned |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
@@ -98,6 +98,8 @@ row's payload matches its struct.
 | Event | Publisher | Subscribers | Payload | Status |
 |---|---|---|---|---|
 | `UserRegistered` (`user.registered`) | `user` (`internal/user/events.go`) | `user.verification` (`user.Service.SubscribeVerification`: emails the verification code); planned: notification (welcome email), audit | UserID, Email, RegisteredAt | implemented |
+| `PasswordResetRequested` (`user.password_reset_requested`) | `user` (`internal/user/events.go`) | `user.reset_code` (`user.Service.SubscribePasswordReset`: creates and emails the reset code, so the HTTP answer doesn't reveal whether the email has an account) | UserID, Email, RequestedAt | implemented |
+| `PasswordReset` (`user.password_reset`) | `user` (`internal/user/events.go`) | planned: notification ("your password was changed" email), audit | UserID, ResetAt | implemented |
 | `AuctionStarted` | `auction` | notification, ws hub, search | AuctionID, ListingID, SellerID, StartsAt, EndsAt | planned |
 | `BidPlaced` | `bidding` | auction (anti-sniping), ws hub, audit | AuctionID, BidID, BidderID, Amount, Currency, PlacedAt | planned |
 | `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | planned |

@@ -50,3 +50,22 @@ UPDATE users
 SET phone = used.target, phone_verified_at = @now
 FROM used
 WHERE users.id = @user_id;
+
+-- name: ResetPassword :execrows
+-- Deletes the password reset code, sets the new password hash and logs the user out everywhere,
+-- in one statement. The update only applies if the code was sent to the user's current email.
+-- Receiving the code proves the user owns the address, so an unverified email becomes verified.
+-- 0 rows = the code was already used (e.g. by a parallel request).
+WITH used AS (
+    DELETE FROM verification_codes
+    WHERE verification_codes.user_id = @user_id AND channel = 'password_reset'
+    RETURNING target
+), logged_out AS (
+    DELETE FROM sessions
+    WHERE sessions.user_id = @user_id AND EXISTS (SELECT 1 FROM used)
+)
+UPDATE users
+SET password_hash     = @password_hash,
+    email_verified_at = COALESCE(email_verified_at, @now)
+FROM used
+WHERE users.id = @user_id AND users.email = used.target;

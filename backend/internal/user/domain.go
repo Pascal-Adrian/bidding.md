@@ -41,11 +41,12 @@ type Session struct {
 type Channel string
 
 const (
-	ChannelEmail Channel = "email"
-	ChannelPhone Channel = "phone"
+	ChannelEmail         Channel = "email"
+	ChannelPhone         Channel = "phone"
+	ChannelPasswordReset Channel = "password_reset" // emailed, like ChannelEmail, but for a new password
 )
 
-// VerificationCode is a one-time code sent to Target. Only the hash of the code is kept.
+// VerificationCode is a one-time code sent to Target (also used for password reset). Only the hash of the code is kept.
 type VerificationCode struct {
 	UserID    string
 	Channel   Channel
@@ -92,4 +93,8 @@ type Repository interface {
 	// ConfirmPhone deletes the user's phone code and stores its target as the verified phone.
 	// ErrNotFound if there was no code; ErrPhoneTaken if another user verified the number first.
 	ConfirmPhone(ctx context.Context, userID string, now time.Time) error
+	// ResetPassword deletes the user's password reset code, stores passwordHash and deletes all
+	// of the user's sessions, if the code was sent to the user's current email. It also marks
+	// the email verified (the code proved it). ErrNotFound if there was no such code.
+	ResetPassword(ctx context.Context, userID, passwordHash string, now time.Time) error
 }

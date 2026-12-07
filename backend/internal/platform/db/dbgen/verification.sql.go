@@ -85,6 +85,40 @@ func (q *Queries) PhoneTakenByOther(ctx context.Context, arg PhoneTakenByOtherPa
 	return exists, err
 }
 
+const resetPassword = `-- name: ResetPassword :execrows
+WITH used AS (
+    DELETE FROM verification_codes
+    WHERE verification_codes.user_id = $3 AND channel = 'password_reset'
+    RETURNING target
+), logged_out AS (
+    DELETE FROM sessions
+    WHERE sessions.user_id = $3 AND EXISTS (SELECT 1 FROM used)
+)
+UPDATE users
+SET password_hash     = $1,
+    email_verified_at = COALESCE(email_verified_at, $2)
+FROM used
+WHERE users.id = $3 AND users.email = used.target
+`
+
+type ResetPasswordParams struct {
+	PasswordHash string
+	Now          pgtype.Timestamptz
+	UserID       pgtype.UUID
+}
+
+// Deletes the password reset code, sets the new password hash and logs the user out everywhere,
+// in one statement. The update only applies if the code was sent to the user's current email.
+// Receiving the code proves the user owns the address, so an unverified email becomes verified.
+// 0 rows = the code was already used (e.g. by a parallel request).
+func (q *Queries) ResetPassword(ctx context.Context, arg ResetPasswordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetPassword, arg.PasswordHash, arg.Now, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertVerificationCode = `-- name: UpsertVerificationCode :exec
 INSERT INTO verification_codes (user_id, channel, target, code_hash, expires_at)
 VALUES ($1, $2, $3, $4, $5)

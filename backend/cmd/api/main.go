@@ -61,6 +61,9 @@ func run(ctx context.Context) error {
 	if err := users.SubscribeVerification(bus); err != nil {
 		return err
 	}
+	if err := users.SubscribePasswordReset(bus); err != nil {
+		return err
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

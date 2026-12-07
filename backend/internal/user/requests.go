@@ -29,11 +29,54 @@ func (r RegisterRequest) Validate() error {
 	if msg := checkEmail(r.Email); msg != "" {
 		errs["email"] = msg
 	}
-	switch n := utf8.RuneCountInString(r.Password); {
+	if msg := checkNewPassword(r.Password); msg != "" {
+		errs["password"] = msg
+	}
+	return errs.orNil()
+}
+
+// checkNewPassword returns "" for a password a user may choose (register, reset), otherwise
+// a message.
+func checkNewPassword(pw string) string {
+	switch n := utf8.RuneCountInString(pw); {
 	case n < minPasswordLen:
-		errs["password"] = fmt.Sprintf("must be at least %d characters", minPasswordLen)
+		return fmt.Sprintf("must be at least %d characters", minPasswordLen)
 	case n > maxPasswordLen:
-		errs["password"] = fmt.Sprintf("must be at most %d characters", maxPasswordLen)
+		return fmt.Sprintf("must be at most %d characters", maxPasswordLen)
+	}
+	return ""
+}
+
+// PasswordResetCodeRequest is the body of POST /api/auth/password-reset/send.
+type PasswordResetCodeRequest struct {
+	Email string `json:"email"`
+}
+
+func (r PasswordResetCodeRequest) Validate() error {
+	if msg := checkEmail(r.Email); msg != "" {
+		return ValidationError{"email": msg}
+	}
+	return nil
+}
+
+// ResetPasswordRequest is the body of POST /api/auth/password-reset: the emailed code and
+// the new password.
+type ResetPasswordRequest struct {
+	Email    string `json:"email"`
+	Code     string `json:"code"`
+	Password string `json:"password"`
+}
+
+func (r ResetPasswordRequest) Validate() error {
+	errs := ValidationError{}
+	if msg := checkEmail(r.Email); msg != "" {
+		errs["email"] = msg
+	}
+	if err := (VerifyCodeRequest{Code: r.Code}).Validate(); err != nil {
+		errs["code"] = fmt.Sprintf("must be %d digits", codeDigits)
+	}
+	if msg := checkNewPassword(r.Password); msg != "" {
+		errs["password"] = msg
 	}
 	return errs.orNil()
 }

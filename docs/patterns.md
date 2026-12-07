@@ -176,7 +176,8 @@ must not slow down the HTTP request that placed the bid.
 **Where:** `backend/internal/platform/eventbus/eventbus.go` (bus, `On` helper);
 wired in `backend/cmd/api/main.go`. First concrete observer:
 `backend/internal/user/verification.go` (`Service.SubscribeVerification` emails a verification
-code on `user.UserRegistered`). `notification`, `ws` hub and `audit` are planned; each module
+code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
+(`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`). `notification`, `ws` hub and `audit` are planned; each module
 declares its events in its own `events.go`.
 
 **How:**
@@ -186,7 +187,7 @@ declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`); planned: `notification`, `ws` hub, `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`); planned: `notification`, `ws` hub, `audit` |
 | attach / notify | `Subscribe(eventName, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 

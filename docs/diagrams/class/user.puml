@@ -25,6 +25,7 @@ package user {
   enum Channel <<string>> {
     ChannelEmail = "email"
     ChannelPhone = "phone"
+    ChannelPasswordReset = "password_reset"
   }
 
   class VerificationCode {
@@ -55,6 +56,7 @@ package user {
     +ConfirmEmail(ctx, userID string, now time.Time) error
     +PhoneTakenByOther(ctx, phone, userID string) (bool, error)
     +ConfirmPhone(ctx, userID string, now time.Time) error
+    +ResetPassword(ctx, userID, passwordHash string, now time.Time) error
   }
 
   class PostgresRepository {
@@ -81,8 +83,12 @@ package user {
     +VerifyEmail(ctx, u User, req VerifyCodeRequest) (User, error)
     +SendPhoneCode(ctx, u User, req PhoneRequest) error
     +VerifyPhone(ctx, u User, req VerifyCodeRequest) (User, error)
+    +RequestPasswordReset(ctx, req PasswordResetCodeRequest) error
+    +SubscribePasswordReset(sub eventbus.Subscriber) error
+    +ResetPassword(ctx, req ResetPasswordRequest) error
     -startSession(ctx, u User) (Login, error)
     -sendEmailCode(ctx, userID, email string) error
+    -sendResetCode(ctx, userID, email string) error
     -useCode(ctx, userID string, ch Channel, code string, now time.Time) (VerificationCode, error)
   }
 
@@ -139,6 +145,31 @@ package user {
     +Email string
     +RegisteredAt time.Time
     +EventName() string
+  }
+
+  class PasswordResetRequested {
+    +UserID string
+    +Email string
+    +RequestedAt time.Time
+    +EventName() string
+  }
+
+  class PasswordReset {
+    +UserID string
+    +ResetAt time.Time
+    +EventName() string
+  }
+
+  class PasswordResetCodeRequest {
+    +Email string
+    +Validate() error
+  }
+
+  class ResetPasswordRequest {
+    +Email string
+    +Code string
+    +Password string
+    +Validate() error
   }
 
   class argonParams {
@@ -216,7 +247,11 @@ Service ..> RegisterRequest
 Service ..> LoginRequest
 Service ..> UserRegistered : publishes and observes
 Service o--> Sender
-Service ..> Subscriber : SubscribeVerification
+Service ..> Subscriber : SubscribeVerification, SubscribePasswordReset
+Service ..> PasswordResetRequested : publishes and observes
+Service ..> PasswordReset : publishes
+Service ..> PasswordResetCodeRequest
+Service ..> ResetPasswordRequest
 Service ..> VerifyCodeRequest
 SMTPSender ..|> Sender
 Service o--> SMSSender
@@ -227,8 +262,12 @@ Login *--> User
 Handler o--> Service
 Handler ..> Identity : puts in context
 UserRegistered ..|> Event
+PasswordResetRequested ..|> Event
+PasswordReset ..|> Event
 RegisterRequest ..> ValidationError : Validate()
 LoginRequest ..> ValidationError : Validate()
 VerifyCodeRequest ..> ValidationError : Validate()
 PhoneRequest ..> ValidationError : Validate()
+PasswordResetCodeRequest ..> ValidationError : Validate()
+ResetPasswordRequest ..> ValidationError : Validate()
 @enduml

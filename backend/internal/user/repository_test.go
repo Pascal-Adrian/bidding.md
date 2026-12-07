@@ -217,3 +217,68 @@ func TestPostgresRepositoryPhone(t *testing.T) {
 		t.Errorf("ConfirmPhone(ion) err = %v, want ErrPhoneTaken", err)
 	}
 }
+
+func TestPostgresRepositoryResetPassword(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	u, err := repo.CreateUser(ctx, "rita@example.md", "old-hash")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	other, err := repo.CreateUser(ctx, "other@example.md", "other-hash")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	for i, s := range []Session{
+		{TokenHash: []byte("rita-phone"), UserID: u.ID, ExpiresAt: now.Add(time.Hour)},
+		{TokenHash: []byte("rita-laptop"), UserID: u.ID, ExpiresAt: now.Add(time.Hour)},
+		{TokenHash: []byte("other"), UserID: other.ID, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if err := repo.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession %d: %v", i, err)
+		}
+	}
+
+	// No reset code yet: nothing changes, sessions stay.
+	if err := repo.ResetPassword(ctx, u.ID, "new-hash", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("without a code: err = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.UserBySession(ctx, []byte("rita-phone"), now); err != nil {
+		t.Fatalf("session deleted although no reset happened: %v", err)
+	}
+
+	// An email verification code doesn't count as a reset code.
+	code := VerificationCode{UserID: u.ID, Channel: ChannelEmail, Target: u.Email, CodeHash: []byte("h"), ExpiresAt: now.Add(time.Minute)}
+	if err := repo.SaveVerificationCode(ctx, code); err != nil {
+		t.Fatalf("SaveVerificationCode (email): %v", err)
+	}
+	if err := repo.ResetPassword(ctx, u.ID, "new-hash", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("with only an email code: err = %v, want ErrNotFound", err)
+	}
+
+	code.Channel = ChannelPasswordReset
+	if err := repo.SaveVerificationCode(ctx, code); err != nil {
+		t.Fatalf("SaveVerificationCode (reset): %v", err)
+	}
+	if err := repo.ResetPassword(ctx, u.ID, "new-hash", now); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+
+	got, err := repo.UserByEmail(ctx, u.Email)
+	if err != nil || got.PasswordHash != "new-hash" || got.EmailVerifiedAt == nil {
+		t.Errorf("after reset = %+v, %v; want hash new-hash and email verified", got, err)
+	}
+	for _, token := range []string{"rita-phone", "rita-laptop"} {
+		if _, err := repo.UserBySession(ctx, []byte(token), now); !errors.Is(err, ErrNotFound) {
+			t.Errorf("session %s survived the reset (err = %v)", token, err)
+		}
+	}
+	if _, err := repo.UserBySession(ctx, []byte("other"), now); err != nil {
+		t.Errorf("another user's session was deleted: %v", err)
+	}
+	if err := repo.ResetPassword(ctx, u.ID, "newer-hash", now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("second ResetPassword: err = %v, want ErrNotFound (code deleted)", err)
+	}
+}

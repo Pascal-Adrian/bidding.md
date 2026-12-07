@@ -225,3 +225,22 @@ func timePtr(t pgtype.Timestamptz) *time.Time {
 	}
 	return &t.Time
 }
+
+func (r *PostgresRepository) ResetPassword(ctx context.Context, userID, passwordHash string, now time.Time) error {
+	id, err := parseUUID(userID)
+	if err != nil {
+		return err
+	}
+	n, err := r.q.ResetPassword(ctx, dbgen.ResetPasswordParams{
+		UserID:       id,
+		PasswordHash: passwordHash,
+		Now:          pgtype.Timestamptz{Time: now, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("user: reset password: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

@@ -166,6 +166,32 @@ func (r *fakeRepo) ConfirmPhone(_ context.Context, userID string, now time.Time)
 	return nil
 }
 
+func (r *fakeRepo) ResetPassword(_ context.Context, userID, passwordHash string, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := userID + ":" + string(ChannelPasswordReset)
+	c, ok := r.codes[key]
+	if !ok {
+		return ErrNotFound
+	}
+	delete(r.codes, key)
+	u, ok := r.users[c.Target]
+	if !ok || u.ID != userID {
+		return ErrNotFound
+	}
+	u.PasswordHash = passwordHash
+	if u.EmailVerifiedAt == nil {
+		u.EmailVerifiedAt = &now
+	}
+	r.users[c.Target] = u
+	for k, s := range r.sessions {
+		if s.UserID == userID {
+			delete(r.sessions, k)
+		}
+	}
+	return nil
+}
+
 // fakeSMS keeps sent texts by phone number.
 type fakeSMS struct {
 	mu   sync.Mutex

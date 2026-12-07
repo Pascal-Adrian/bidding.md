@@ -56,8 +56,9 @@ func (ns NullUserRole) Value() (driver.Value, error) {
 type VerificationChannel string
 
 const (
-	VerificationChannelEmail VerificationChannel = "email"
-	VerificationChannelPhone VerificationChannel = "phone"
+	VerificationChannelEmail         VerificationChannel = "email"
+	VerificationChannelPhone         VerificationChannel = "phone"
+	VerificationChannelPasswordReset VerificationChannel = "password_reset"
 )
 
 func (e *VerificationChannel) Scan(src interface{}) error {
