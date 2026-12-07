@@ -1,25 +1,52 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
+
+// testConfig is a development config with the default trusted proxy (loopback) and the
+// given CORS origins.
+func testConfig(corsOrigins []string) config.Config {
+	return config.Config{
+		Env:                config.EnvDevelopment,
+		TrustedProxies:     []string{"127.0.0.1/8", "::1/128"},
+		CORSAllowedOrigins: corsOrigins,
+	}
+}
 
 type okPinger struct{}
 
 func (okPinger) Ping(context.Context) error { return nil }
 
+// noDBRepo satisfies user.Repository by embedding the (nil) interface: calling any method
+// panics. Router tests only send requests that must be answered before the database.
+type noDBRepo struct{ user.Repository }
+
+func testDeps() routerDeps {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
+	return routerDeps{DB: okPinger{}, Users: user.NewHandler(svc, discard, true)}
+}
+
 // TestRoutes checks that routes are wired to the router; handler behaviour
 // (DB up/down/timeout) is tested in internal/platform/httpx/health_test.go.
 func TestRoutes(t *testing.T) {
-	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), okPinger{}, false)
+	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
 
 	tests := []struct {
 		name       string
@@ -31,6 +58,15 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/health not allowed", method: http.MethodPost, path: "/api/health", wantStatus: http.StatusMethodNotAllowed},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
+		{name: "GET /api/auth/me without session", method: http.MethodGet, path: "/api/auth/me", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/auth/login not allowed", method: http.MethodGet, path: "/api/auth/login", wantStatus: http.StatusMethodNotAllowed},
+		{name: "POST /api/auth/verify-email/send without session", method: http.MethodPost, path: "/api/auth/verify-email/send", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/verify-email without session", method: http.MethodPost, path: "/api/auth/verify-email", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/verify-phone/send without session", method: http.MethodPost, path: "/api/auth/verify-phone/send", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/verify-phone without session", method: http.MethodPost, path: "/api/auth/verify-phone", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/auth/password-reset/send needs a body", method: http.MethodPost, path: "/api/auth/password-reset/send", wantStatus: http.StatusBadRequest},
+		{name: "POST /api/auth/password-reset needs a body", method: http.MethodPost, path: "/api/auth/password-reset", wantStatus: http.StatusBadRequest},
+		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
 	for _, tt := range tests {
@@ -47,32 +83,37 @@ func TestRoutes(t *testing.T) {
 // TestClientIP checks which client IP the router records, and that a client
 // can't choose it by sending forwarding headers.
 func TestClientIP(t *testing.T) {
+	const (
+		direct = "192.0.2.1:1234" // a client connecting straight to the backend
+		proxy  = "127.0.0.1:5678" // a trusted proxy (inside testConfig's TRUSTED_PROXIES)
+	)
 	tests := []struct {
-		name        string
-		behindProxy bool
-		headers     map[string]string
-		want        string
+		name       string
+		remoteAddr string
+		headers    map[string]string
+		want       string
 	}{
 		{
-			name:    "direct: TCP peer used, headers ignored",
-			headers: map[string]string{"X-Forwarded-For": "203.0.113.7", "True-Client-IP": "1.2.3.4"},
-			want:    "192.0.2.1",
+			name:       "direct: TCP peer used, headers ignored",
+			remoteAddr: direct,
+			headers:    map[string]string{"X-Forwarded-For": "203.0.113.7", "True-Client-IP": "1.2.3.4"},
+			want:       "192.0.2.1",
 		},
 		{
-			name:        "behind proxy: entry added by Caddy used",
-			behindProxy: true,
-			headers:     map[string]string{"X-Forwarded-For": "203.0.113.7"},
-			want:        "203.0.113.7",
+			name:       "via trusted proxy: entry added by the proxy used",
+			remoteAddr: proxy,
+			headers:    map[string]string{"X-Forwarded-For": "203.0.113.7"},
+			want:       "203.0.113.7",
 		},
 		{
-			name:        "behind proxy: spoofed left XFF entry ignored",
-			behindProxy: true,
-			headers:     map[string]string{"X-Forwarded-For": "1.2.3.4, 203.0.113.7"},
-			want:        "203.0.113.7",
+			name:       "via trusted proxy: spoofed left XFF entry ignored",
+			remoteAddr: proxy,
+			headers:    map[string]string{"X-Forwarded-For": "1.2.3.4, 203.0.113.7"},
+			want:       "203.0.113.7",
 		},
 		{
-			name:        "behind proxy: True-Client-IP and X-Real-IP ignored",
-			behindProxy: true,
+			name:       "via trusted proxy: True-Client-IP and X-Real-IP ignored",
+			remoteAddr: proxy,
 			headers: map[string]string{
 				"X-Forwarded-For": "203.0.113.7",
 				"True-Client-IP":  "1.2.3.4",
@@ -86,14 +127,14 @@ func TestClientIP(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var got, gotRemote string
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			router := newRouter(logger, okPinger{}, tt.behindProxy).(chi.Router)
+			router := newRouter(logger, testConfig(nil), testDeps()).(chi.Router)
 			router.Get("/ip", func(w http.ResponseWriter, r *http.Request) {
 				got = middleware.GetClientIP(r.Context())
 				gotRemote = r.RemoteAddr
 			})
 
 			req := httptest.NewRequest(http.MethodGet, "/ip", nil)
-			req.RemoteAddr = "192.0.2.1:1234"
+			req.RemoteAddr = tt.remoteAddr
 			for k, v := range tt.headers {
 				req.Header.Set(k, v)
 			}
@@ -102,9 +143,279 @@ func TestClientIP(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("client IP = %q, want %q", got, tt.want)
 			}
-			if gotRemote != "192.0.2.1:1234" {
+			if gotRemote != tt.remoteAddr {
 				t.Errorf("RemoteAddr changed to %q", gotRemote)
 			}
 		})
+	}
+}
+
+// serveLogged sends req through a router whose log lines go to a buffer, and returns the
+// response and the decoded log lines. setup can add test routes.
+func serveLogged(t *testing.T, corsOrigins []string, setup func(chi.Router), req *http.Request) (*httptest.ResponseRecorder, []map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	router := newRouter(logger, testConfig(corsOrigins), testDeps()).(chi.Router)
+	if setup != nil {
+		setup(router)
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	var lines []map[string]any
+	for line := range bytes.Lines(buf.Bytes()) {
+		var l map[string]any
+		if err := json.Unmarshal(line, &l); err != nil {
+			t.Fatalf("decode log line %q: %v", line, err)
+		}
+		lines = append(lines, l)
+	}
+	return rec, lines
+}
+
+// TestMiddlewareStack checks the assembled chain, not each library middleware: a panicking
+// handler answers 500 (httplog recovers it), the response carries the request ID and the
+// security headers (set by decorators further out than the panic), and the panic is logged
+// once, as an error, with the same request ID.
+func TestMiddlewareStack(t *testing.T) {
+	setup := func(r chi.Router) {
+		r.Get("/panic", func(http.ResponseWriter, *http.Request) { panic("boom") })
+	}
+	rec, lines := serveLogged(t, nil, setup, httptest.NewRequest(http.MethodGet, "/panic", nil))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	id := rec.Header().Get(middleware.RequestIDHeader)
+	if id == "" {
+		t.Error("response has no X-Request-Id")
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+
+	if len(lines) != 1 {
+		t.Fatalf("got %d log lines, want 1: %v", len(lines), lines)
+	}
+	if lines[0]["level"] != "ERROR" {
+		t.Errorf("log level = %v, want ERROR", lines[0]["level"])
+	}
+	if lines[0]["http.request.id"] != id {
+		t.Errorf("logged request ID = %v, want %q", lines[0]["http.request.id"], id)
+	}
+}
+
+// TestRequestIDFromProxy checks that an X-Request-Id sent by the proxy is kept and echoed,
+// so Caddy's logs and ours share one ID.
+func TestRequestIDFromProxy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Header.Set(middleware.RequestIDHeader, "caddy-7f3a")
+	rec, _ := serveLogged(t, nil, nil, req)
+
+	if got := rec.Header().Get(middleware.RequestIDHeader); got != "caddy-7f3a" {
+		t.Errorf("X-Request-Id = %q, want caddy-7f3a", got)
+	}
+}
+
+// TestCORSMiddleware checks the CORS decorator: only configured origins get CORS headers,
+// preflights are answered before routing, and an empty list never means "allow all".
+func TestCORSMiddleware(t *testing.T) {
+	const allowed = "https://preview.bidding.md"
+	tests := []struct {
+		name        string
+		origins     []string
+		method      string
+		origin      string
+		preflight   bool
+		wantStatus  int
+		wantAllowed bool // Access-Control-Allow-Origin == origin, with credentials
+	}{
+		{name: "simple request, allowed origin", origins: []string{allowed}, method: http.MethodGet, origin: allowed, wantStatus: http.StatusOK, wantAllowed: true},
+		{name: "preflight, allowed origin", origins: []string{allowed}, method: http.MethodOptions, origin: allowed, preflight: true, wantStatus: http.StatusOK, wantAllowed: true},
+		{name: "simple request, other origin", origins: []string{allowed}, method: http.MethodGet, origin: "https://evil.example", wantStatus: http.StatusOK},
+		{name: "preflight, other origin", origins: []string{allowed}, method: http.MethodOptions, origin: "https://evil.example", preflight: true, wantStatus: http.StatusOK},
+		{name: "no origins configured: off, not *", origins: nil, method: http.MethodGet, origin: "https://evil.example", wantStatus: http.StatusOK},
+		{name: "same-origin request (no Origin header)", origins: []string{allowed}, method: http.MethodGet, wantStatus: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, "/api/health", nil)
+			if tt.origin != "" {
+				req.Header.Set("Origin", tt.origin)
+			}
+			if tt.preflight {
+				req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+				req.Header.Set("Access-Control-Request-Headers", "Content-Type")
+			}
+			rec, _ := serveLogged(t, tt.origins, nil, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			gotOrigin := rec.Header().Get("Access-Control-Allow-Origin")
+			gotCreds := rec.Header().Get("Access-Control-Allow-Credentials")
+			if tt.wantAllowed {
+				if gotOrigin != tt.origin || gotCreds != "true" {
+					t.Errorf("Allow-Origin = %q, Allow-Credentials = %q; want %q, true", gotOrigin, gotCreds, tt.origin)
+				}
+				if tt.preflight && rec.Header().Get("Access-Control-Allow-Methods") == "" {
+					t.Error("preflight answer has no Access-Control-Allow-Methods")
+				}
+			} else if gotOrigin != "" {
+				t.Errorf("Allow-Origin = %q, want none", gotOrigin)
+			}
+		})
+	}
+}
+
+// TestAuthRateLimit checks that register and login answer 429 once a client IP has used its
+// budget, and that another IP is unaffected. The bodies are invalid ({} → 422), so no request
+// reaches the database or argon2; the limiter counts them anyway because it runs first.
+func TestAuthRateLimit(t *testing.T) {
+	tests := []struct {
+		path  string
+		limit int
+	}{
+		{path: "/api/auth/register", limit: registerLimit},
+		{path: "/api/auth/login", limit: loginLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+			post := func(remoteAddr string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader("{}"))
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = remoteAddr
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec
+			}
+
+			for i := range tt.limit {
+				if rec := post("203.0.113.7:1000"); rec.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, rec.Code)
+				}
+			}
+			rec := post("203.0.113.7:1001")
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("request %d: status = %d, want 429", tt.limit+1, rec.Code)
+			}
+			if rec.Header().Get("Retry-After") == "" {
+				t.Error("429 without Retry-After")
+			}
+			var body struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error.Code != "rate_limited" {
+				t.Errorf("429 body = %s, want error code rate_limited", rec.Body)
+			}
+
+			if rec := post("198.51.100.9:1000"); rec.Code != http.StatusUnprocessableEntity {
+				t.Errorf("other IP: status = %d, want 422 (own budget)", rec.Code)
+			}
+		})
+	}
+}
+
+// TestVerifyRateLimitByIP checks that the per-IP limit on the verification routes runs before
+// RequireAuth: requests without a session are 401 until the IP's budget is used, then 429.
+// The per-user limit is tested in internal/platform/auth (TestLimitByUser).
+func TestVerifyRateLimitByIP(t *testing.T) {
+	tests := []struct {
+		path  string
+		limit int
+	}{
+		{path: "/api/auth/verify-email/send", limit: sendCodeIPLimit},
+		{path: "/api/auth/verify-email", limit: checkCodeIPLimit},
+		{path: "/api/auth/verify-phone/send", limit: sendCodeIPLimit},
+		{path: "/api/auth/verify-phone", limit: checkCodeIPLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+			post := func() int {
+				req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(`{"code":"123456"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = "203.0.113.7:1000"
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec.Code
+			}
+			for i := range tt.limit {
+				if got := post(); got != http.StatusUnauthorized {
+					t.Fatalf("request %d: status = %d, want 401 (under the limit)", i+1, got)
+				}
+			}
+			if got := post(); got != http.StatusTooManyRequests {
+				t.Errorf("request %d: status = %d, want 429", tt.limit+1, got)
+			}
+		})
+	}
+}
+
+// TestPasswordResetRateLimit checks both limits on the password reset routes: per client IP
+// (each request uses another email, so only the IP budget runs out) and per email (the same
+// email from different IPs). The emails are invalid (→ 422), so nothing reaches the database;
+// the limiters count the requests anyway because they run first.
+func TestPasswordResetRateLimit(t *testing.T) {
+	tests := []struct {
+		path       string
+		ipLimit    int
+		emailLimit int
+	}{
+		{path: "/api/auth/password-reset/send", ipLimit: sendCodeIPLimit, emailLimit: resetSendEmailLimit},
+		{path: "/api/auth/password-reset", ipLimit: checkCodeIPLimit, emailLimit: resetCheckEmailLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+			post := func(remoteAddr, email string) int {
+				req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(`{"email":"`+email+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = remoteAddr
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec.Code
+			}
+
+			t.Run("per IP", func(t *testing.T) {
+				for i := range tt.ipLimit {
+					if got := post("203.0.113.7:1000", fmt.Sprintf("user%d@", i)); got != http.StatusUnprocessableEntity {
+						t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, got)
+					}
+				}
+				if got := post("203.0.113.7:1000", "fresh@"); got != http.StatusTooManyRequests {
+					t.Errorf("request %d from the same IP: status = %d, want 429", tt.ipLimit+1, got)
+				}
+			})
+			t.Run("per email", func(t *testing.T) {
+				for i := range tt.emailLimit {
+					if got := post(fmt.Sprintf("198.51.100.%d:1000", i+1), "Victim@"); got != http.StatusUnprocessableEntity {
+						t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, got)
+					}
+				}
+				// Same email in another case: the key is the normalized email.
+				if got := post("198.51.100.200:1000", " victim@ "); got != http.StatusTooManyRequests {
+					t.Errorf("request %d for the same email: status = %d, want 429", tt.emailLimit+1, got)
+				}
+				if got := post("198.51.100.201:1000", "other@"); got != http.StatusUnprocessableEntity {
+					t.Errorf("other email: status = %d, want 422 (own budget)", got)
+				}
+			})
+		})
+	}
+}
+
+// TestAuthRequiresJSON checks the content-type guard on /api/auth (CSRF defence in depth).
+func TestAuthRequiresJSON(t *testing.T) {
+	router := newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), testDeps())
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader("email=a&password=b"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("status = %d, want 415", rec.Code)
 	}
 }

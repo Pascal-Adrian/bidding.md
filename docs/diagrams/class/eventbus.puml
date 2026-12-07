@@ -1,0 +1,83 @@
+@startuml eventbus
+' Class diagram of backend/internal/platform/eventbus.
+' Go → UML: struct → class, interface → «interface», embedding → composition,
+' func type → class with one operation. See docs/patterns.md "Go → UML mapping".
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package eventbus {
+  interface Event <<interface>> {
+    +EventName() string
+  }
+
+  class Handler <<func type>> {
+    +(ctx context.Context, e Event) error
+  }
+
+  interface Publisher <<interface>> {
+    +Publish(ctx context.Context, e Event) error
+  }
+
+  interface Subscriber <<interface>> {
+    +Subscribe(eventName string, subscriber string, h Handler) error
+  }
+
+  interface Bus <<interface>> {
+    +Shutdown(ctx context.Context) error
+  }
+
+  class InProcessBus {
+    -logger *slog.Logger
+    -bufferSize int
+    -mu sync.RWMutex
+    -subs map[string][]*subscription
+    -closed bool
+    -publishing sync.WaitGroup
+    -workers sync.WaitGroup
+    -closeOnce sync.Once
+    +Publish(ctx context.Context, e Event) error
+    +Subscribe(eventName string, subscriber string, h Handler) error
+    +Shutdown(ctx context.Context) error
+    -run(s *subscription)
+    -deliver(s *subscription, d delivery)
+  }
+
+  class subscription {
+    -eventName string
+    -name string
+    -handler Handler
+    -queue chan delivery
+  }
+
+  class delivery {
+    -ctx context.Context
+    -event Event
+  }
+
+  class "functions" as funcs <<package>> {
+    +New(logger *slog.Logger, bufferSize int) *InProcessBus
+    +On[E Event](s Subscriber, subscriber string, h func(context.Context, E) error) error
+    -wait(ctx context.Context, wg *sync.WaitGroup) error
+  }
+
+  Bus *-- Publisher : embeds
+  Bus *-- Subscriber : embeds
+  InProcessBus ..|> Bus
+  InProcessBus "1" --> "*" subscription : subs
+  subscription --> Handler : handler
+  subscription ..> delivery : queue (buffered chan)
+  delivery --> Event : event
+  Handler ..> Event : receives
+  Publisher ..> Event : publishes
+  funcs ..> InProcessBus : New creates
+  funcs ..> Subscriber : On wraps typed handler
+}
+
+note bottom of InProcessBus
+  One buffered channel + one goroutine per subscription:
+  async delivery, in order per subscriber.
+  Shutdown: closed = true → wait publishers →
+  close queues → wait workers (drain).
+end note
+@enduml

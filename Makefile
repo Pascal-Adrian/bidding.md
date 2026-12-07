@@ -2,7 +2,7 @@
 
 # Docs: PlantUML runs in its pinned Docker image; LaTeX uses the local TeX Live
 # (latexmk + LuaLaTeX). Override LATEXMK to build in a container instead.
-PLANTUML_IMAGE ?= plantuml/plantuml:PLANTUML_TAG
+PLANTUML_IMAGE ?= plantuml/plantuml:1.2026.10
 LATEXMK        ?= latexmk
 LATEXMK_FLAGS  := -lualatex -interaction=nonstopmode -halt-on-error -file-line-error -outdir=build
 DIAGRAM_DIRS   := architecture class patterns state sequence activity
@@ -12,9 +12,9 @@ MIGRATIONS   := backend/db/migrations
 
 .PHONY: dev down test test-e2e lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
 
-## dev: start postgres + mailpit, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
+## dev: start postgres + mailpit + adminer, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
 dev:
-	docker compose up -d --wait postgres mailpit
+	docker compose up -d --wait postgres mailpit adminer
 	$(MAKE) migrate
 	docker compose up --build backend web
 

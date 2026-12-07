@@ -16,11 +16,11 @@ it. A pattern is only described once it exists in the code.
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | planned |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | planned |
-| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | planned |
+| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware); promotions planned |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | planned |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
-| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | planned |
+| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
 | Behavioral | State | `auction`: lifecycle, one type per state | planned |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | planned |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
@@ -63,8 +63,181 @@ _No patterns implemented yet._
 
 ## Structural
 
-_No patterns implemented yet._
+## Decorator (HTTP middleware) — Structural
+**Problem:** every request needs the same cross-cutting work: an ID to match a user's bug report
+to the logs, the client IP, one structured log line, protection against a panicking handler
+taking down the response, browser security headers, and (later) CORS for extra origins. Copying
+that into each handler (health today, auctions and bids tomorrow) would mix it with business
+code and be easy to forget. It must be added around any handler without changing it, in a
+chosen order, and each concern must be switchable on its own (CORS is off unless origins are
+configured; the timeout applies to `/api` but never to `/ws`).
+
+**Where:** `backend/cmd/api/routes.go` (`newRouter`, `corsMiddleware`: the chain);
+`backend/internal/platform/httpx/middleware.go` (`SecurityHeaders`, `ExposeRequestID`: our own
+decorators). The other concrete decorators are **library code we don't rewrite**: `RequestID`,
+`ClientIPFromXFF` and `Timeout` from `github.com/go-chi/chi/v5/middleware`, `RequestLogger` from
+`github.com/go-chi/httplog/v3` (logging + panic recovery), and `Handler` from
+`github.com/go-chi/cors`. They are still the pattern: what we design is the chain (which
+decorators, in which order, with which settings), and every one of them follows the same
+`func(http.Handler) http.Handler` contract, so ours and the libraries' stack freely.
+
+**How:**
+
+| Decorator role | Go type | Notes |
+|---|---|---|
+| Component | `http.Handler` (`ServeHTTP(w, r)`) | the standard library interface everything implements |
+| ConcreteComponent | a route handler, e.g. `httpx.Health(db, timeout)` (`http.HandlerFunc`) | the chi router itself is also an `http.Handler` |
+| Decorator | middleware: `func(next http.Handler) http.Handler` | the returned closure **is** an `http.Handler` and **holds** `next` |
+| ConcreteDecorator | `middleware.RequestID`, `middleware.ClientIPFromXFF(cidrs...)`, `httplog.RequestLogger(logger, opts)`, `httpx.ExposeRequestID`, `httpx.SecurityHeaders`, `cors.Handler(opts)`, `middleware.Timeout(d)` | each adds one behaviour before and/or after `next.ServeHTTP` |
+
+Go has no classes to subclass, so a decorator is a function that takes the wrapped object and
+returns a new one with the same interface. The closure keeps `next` (the "has-a" link of the
+pattern) and is itself an `http.Handler` (the "is-a" link). Our `SecurityHeaders`:
+
+```go
+func SecurityHeaders(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        h := w.Header()
+        h.Set("X-Content-Type-Options", "nosniff")                  // added behaviour…
+        h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+        h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+        next.ServeHTTP(w, r)                                        // …then the wrapped handler
+    })
+}
+```
+
+Library decorators that need settings are *factories*: `ClientIPFromXFF(cidrs...)` and
+`httplog.RequestLogger(logger, opts)` return the decorator. Stacking, in `newRouter` (chi's
+`r.Use` registers them; the first is the outermost):
+
+```go
+r.Use(middleware.RequestID)                            // 1. ID into the context
+r.Use(middleware.ClientIPFromXFF(cfg.TrustedProxies...)) // 2. client IP; XFF only from Caddy
+r.Use(httplog.RequestLogger(logger, &httplog.Options{RecoverPanics: true /* … */}))
+                                                       // 3. log line + panic → 500; needs 1, 2
+r.Use(httpx.ExposeRequestID)                           // 4. X-Request-Id header + log attribute
+r.Use(httpx.SecurityHeaders)                           // 5. on every response
+if len(cfg.CORSAllowedOrigins) > 0 {
+    r.Use(corsMiddleware(cfg.CORSAllowedOrigins))      // 6. before routing: preflight ≠ 405
+}
+r.Route("/api", func(r chi.Router) {
+    r.Use(middleware.Timeout(10 * time.Second))        // 7. only /api, never /ws
+    // routes…
+})
+// = RequestID(ClientIP(httplog(ExposeRequestID(SecurityHeaders(CORS(router → Timeout(route)))))))
+```
+
+The order is part of the design: httplog must be inside RequestID and ClientIP to log their
+values, and outside everything else so a panic anywhere further in is recovered and logged.
+`ExposeRequestID` must be inside httplog because it writes to httplog's per-request context
+(`httplog.SetAttrs`). Decorators 4 and 5 set headers *before* calling `next`, so the headers
+survive even when the handler panics and httplog writes the 500. The same pattern appears one
+level down: httplog wraps `http.ResponseWriter` with chi's `middleware.NewWrapResponseWriter` to
+record the status and byte count that the plain interface doesn't expose.
+
+**Diagram:** `docs/diagrams/patterns/decorator-middleware.puml`
+
+**Test:** `backend/cmd/api/routes_test.go`: `TestMiddlewareStack` (a panicking route answers
+500, the response has `X-Request-Id` and the security headers, and one ERROR log line carries
+the same ID, which proves the order); `TestRequestIDFromProxy` (an ID from Caddy is kept);
+`TestClientIP` (XFF believed only from a trusted proxy); `TestCORSMiddleware` (allowed origin gets
+`Access-Control-Allow-Origin` + credentials; other origins and an empty list get none).
+`backend/internal/platform/httpx/middleware_test.go`: `TestSecurityHeaders`,
+`TestExposeRequestID`. The library decorators themselves are tested upstream.
+
+**Why this pattern:**
+- *Calling helpers inside every handler* (`logRequest(r)`, `defer recoverPanic(w)`): explicit,
+  but repeated in every handler and easy to forget, and the handler can't stay pure business code.
+- *A base handler struct that every handler embeds* (inheritance-style): Go has no virtual
+  methods, so the base can't call back into the handler that embeds it. That would need Template
+  Method, which this project rules out.
+- *One big middleware doing everything*: fewer layers, but every concern is tied to the others
+  and can't be reordered, reused or switched off (CORS only with origins, Timeout only on `/api`).
+- *Writing our own request ID / logging / recovery / CORS*: possible with the standard library,
+  but chi and go-chi ship tested versions (chi's `RealIP` is a warning: it is deprecated as
+  IP-spoofable, so choosing a decorator still takes care). We write our own only where no
+  library fits: `SecurityHeaders` (three fixed headers) and `ExposeRequestID` (chi's `RequestID`
+  doesn't send the ID back, and httplog doesn't log it).
+
+The listing-promotion half of this pattern (`catalog`: Featured, Highlighted, Urgent stacking
+fee and visibility) is **planned** and will be added to this section with its own diagram.
 
 ## Behavioral
 
-_No patterns implemented yet._
+## Observer — Behavioral
+**Problem:** many parts of bidding.md must react when something happens in another module. When a
+bid is placed, the outbid user gets an email and an in-app notification, every browser watching
+the auction gets the new price over WebSocket, and later search and audit update too. If
+`bidding` called each of them directly it would import `notification`, `ws`, `audit`… — the
+modular monolith forbids modules importing each other, and every new listener would mean editing
+the publisher. The publisher must not know who is listening, and a slow listener (sending email)
+must not slow down the HTTP request that placed the bid.
+
+**Where:** `backend/internal/platform/eventbus/eventbus.go` (bus, `On` helper);
+wired in `backend/cmd/api/main.go`. First concrete observer:
+`backend/internal/user/verification.go` (`Service.SubscribeVerification` emails a verification
+code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
+(`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`). `notification`, `ws` hub and `audit` are planned; each module
+declares its events in its own `events.go`.
+
+**How:**
+
+| Observer role | Go type | Notes |
+|---|---|---|
+| Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
+| ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
+| Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`); planned: `notification`, `ws` hub, `audit` |
+| attach / notify | `Subscribe(eventName, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
+| state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
+
+Two Go-specific choices. **Asynchronous notification:** each subscription has its own buffered
+channel and goroutine, so `Publish` returns as soon as the event is queued; one subscriber sees
+events in publish order, a slow or panicking subscriber doesn't affect the others. **Typed
+events:** the generic `On[E Event]` wraps a `func(ctx, E) error` into a `Handler`, so a
+subscriber receives its concrete struct with no type assertion, and the event name comes from
+`E` itself (so it can't be misspelled):
+
+```go
+// Notify (Subject side): queue e for every handler of e.EventName(), don't wait for them.
+d := delivery{ctx: context.WithoutCancel(ctx), event: e}
+for _, s := range subs {
+    select {
+    case s.queue <- d: // buffered channel, drained by the subscription's goroutine
+    case <-ctx.Done():
+        return fmt.Errorf("eventbus: publish %s to %s: %w", name, s.name, ctx.Err())
+    }
+}
+
+// Attach (Observer side), with the typed helper:
+eventbus.On(bus, "notification", func(ctx context.Context, e auction.BidPlaced) error { … })
+```
+
+`Shutdown(ctx)` is the graceful drain: it refuses new events (`ErrClosed`), waits for in-flight
+`Publish` calls, closes the queues, then waits until every subscriber has handled what was
+already queued — or gives up when `ctx` expires. `main` calls it after the HTTP server has
+stopped and before the database pool closes.
+
+**Diagram:** `docs/diagrams/patterns/observer.puml` (pattern roles);
+`docs/diagrams/class/eventbus.puml` (full package).
+
+**Test:** `backend/internal/platform/eventbus/eventbus_test.go`, run with `go test -race`:
+`TestPublishRoutesByEventName` (each event reaches exactly its subscribers),
+`TestOnTypedHandler` (typed payload), `TestPublishIsAsync`, `TestDeliveryOrderPerSubscriber`,
+`TestShutdownDrainsQueuedEvents`, `TestShutdownTimeout`, `TestHandlerFailuresAreIsolated`
+(error and panic), `TestPublishContext`, `TestConcurrentPublishAndShutdown` (no races, nothing
+accepted is lost). With a real subscriber: `TestSubscribeVerificationOnRegister`
+(`backend/internal/user/verification_test.go`) — registering publishes `UserRegistered` and the
+code email is sent asynchronously.
+
+**Why this pattern:**
+- *Direct calls between modules* — simplest, but couples `bidding` to every listener and breaks
+  the "modules don't import each other" rule.
+- *Synchronous observer* (call handlers in a loop inside `Publish`) — no goroutines, but an SMTP
+  timeout in `notification` would block bid placement and a panic would fail the request.
+- *One goroutine per event* (`go h(e)`) — trivial, but loses ordering (a client could see a
+  lower bid after a higher one) and has no back-pressure or clean shutdown.
+- *External broker (NATS) or a Postgres outbox now* — durable, but extra infrastructure the MVP
+  doesn't need. Keeping modules behind `Publisher`/`Subscriber` lets us switch later.
+- *Observer interface with `Notify(Event)`* instead of a `Handler` func type — same pattern, but
+  Go favours function types for one-method observers and they make `On[E]` straightforward.

@@ -13,8 +13,8 @@ Online auction platform for the Moldovan market, cars first (`auto.bidding.md`),
 marketplace later (`bidding.md`).
 
 - **Style:** event-driven modular monolith. One Go backend; modules never import each other's
-  internals and talk through an in-process event bus (`internal/platform/eventbus`, **planned**)
-  behind an interface, so it can later be replaced by NATS.
+  internals and talk through an in-process event bus (`internal/platform/eventbus`) behind an
+  interface, so it can later be replaced by NATS.
 - **Frontend:** one React 19 SPA (`web/apps/auto`) in a pnpm workspace, served by the Go backend,
   which injects SEO meta tags for listing URLs (**planned**).
 - **API contract:** `api/openapi.yaml` documents the HTTP API; no code generation on either side.
@@ -46,11 +46,14 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 |---|---|---|
 | `cmd/api` | Entry point and wiring; chi router with `GET /api/health` | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
-| `internal/platform/db` | pgx connection pool (`NewPool`); sqlc code in `db/dbgen` | implemented |
-| `internal/platform/httpx` | JSON helper (`WriteJSON`), `RequestLogger` middleware, `Health` handler | implemented |
-| `internal/platform/eventbus` | In-process publish/subscribe | planned |
+| `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
+| `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
+| `internal/platform/auth` | Caller identity in the request context (`Identity`, `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
+| `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown | implemented |
+| `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen | implemented (mock only) |
+| `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
 | `internal/platform/ws` | WebSocket hub | planned |
-| `user` | Accounts, sessions, email + phone verification | planned |
+| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Password reset endpoints `/api/auth/password-reset/send` and `/api/auth/password-reset`, limited per IP and per email (`httpx.NewKeyLimiter`). Next: expired-session cleanup | in progress |
 | `catalog` | Listings, categories, promotions, fees | planned |
 | `vehicle` | Car data, VIN decoder adapter (mock) | planned |
 | `auction` | Auction lifecycle (State pattern) | planned |
@@ -70,12 +73,45 @@ Frontend: `web/` (pnpm workspaces).
 
 ## 4. Event catalog
 
-_Stub — no events are published yet._ Each row: event, publisher, subscribers, payload.
+Events travel through `internal/platform/eventbus` (Observer pattern, see
+[`patterns.md`](patterns.md#observer--behavioral); class diagram
+`diagrams/class/eventbus.puml`).
 
-| Event | Publisher | Subscribers | Status |
-|---|---|---|---|
-| `AuctionStarted`, `BidPlaced`, `UserOutbid`, `AuctionExtended`, `AuctionEnded`, `ReserveNotMet`, `BuyerBackedOut`, `AuctionSold` | `auction` / `bidding` | notification, ws hub, search, audit | planned |
-| `MessageSent`, `MessageReported`, `DealOverdue`, `ModeratorActionTaken` | `messaging` / `admin` | notification, ws hub | planned |
+**Delivery semantics.** `Publish` queues the event and returns; each subscriber has its own
+buffered queue (64 by default) and goroutine, so it receives events **in publish order**,
+**asynchronously**, **at most once**. A handler error or panic is logged and does not affect other
+subscribers. On shutdown the bus refuses new events and drains the queues (bounded by
+`SHUTDOWN_TIMEOUT`); events still queued if the process crashes are **lost** — acceptable for
+notifications and live updates, not for state that must survive (that is written to Postgres by
+the publishing module before it publishes). A full queue makes `Publish` wait (back-pressure)
+until the caller's context ends.
+
+**Conventions.** An event is a Go struct declared in the publishing module's `events.go`, passed
+by value, with a value-receiver `EventName()` returning a constant `"<module>.<snake_case>"`
+(e.g. `"auction.bid_placed"`). Payloads carry IDs and the few values subscribers need, never
+whole aggregates; money is minor units + currency code; times are UTC `time.Time`.
+Subscribers register at startup with `eventbus.On`.
+
+Rows move from "planned" to "implemented" in the commit that adds the event; an implemented
+row's payload matches its struct.
+
+| Event | Publisher | Subscribers | Payload | Status |
+|---|---|---|---|---|
+| `UserRegistered` (`user.registered`) | `user` (`internal/user/events.go`) | `user.verification` (`user.Service.SubscribeVerification`: emails the verification code); planned: notification (welcome email), audit | UserID, Email, RegisteredAt | implemented |
+| `PasswordResetRequested` (`user.password_reset_requested`) | `user` (`internal/user/events.go`) | `user.reset_code` (`user.Service.SubscribePasswordReset`: creates and emails the reset code, so the HTTP answer doesn't reveal whether the email has an account) | UserID, Email, RequestedAt | implemented |
+| `PasswordReset` (`user.password_reset`) | `user` (`internal/user/events.go`) | planned: notification ("your password was changed" email), audit | UserID, ResetAt | implemented |
+| `AuctionStarted` | `auction` | notification, ws hub, search | AuctionID, ListingID, SellerID, StartsAt, EndsAt | planned |
+| `BidPlaced` | `bidding` | auction (anti-sniping), ws hub, audit | AuctionID, BidID, BidderID, Amount, Currency, PlacedAt | planned |
+| `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | planned |
+| `AuctionExtended` | `auction` | ws hub, notification | AuctionID, NewEndsAt | planned |
+| `AuctionEnded` | `auction` | notification, ws hub, messaging, search | AuctionID, WinnerID (optional), FinalAmount, Currency, ReserveMet | planned |
+| `ReserveNotMet` | `auction` | notification, messaging | AuctionID, SellerID, HighBidderID, HighAmount, Currency | planned |
+| `BuyerBackedOut` | `auction` / `admin` | user (ban), notification | AuctionID, BuyerID | planned |
+| `AuctionSold` | `auction` | notification, messaging, user (bid limit) | AuctionID, BuyerID, SellerID, Amount, Currency | planned |
+| `MessageSent` | `messaging` | ws hub, notification | ThreadID, MessageID, SenderID, RecipientID | planned |
+| `MessageReported` | `messaging` | admin, notification | ThreadID, MessageID, ReporterID, Reason | planned |
+| `DealOverdue` | `messaging` (scheduler) | admin, notification | ThreadID, AuctionID, Deadline | planned |
+| `ModeratorActionTaken` | `admin` | notification, audit, messaging | ModeratorID, Action, TargetUserID / ThreadID | planned |
 
 ## 5. Integrations
 
@@ -84,7 +120,8 @@ _Stub._
 | Integration | Purpose | Status |
 |---|---|---|
 | PostgreSQL 16 | Primary data store | implemented (connection + health check) |
-| Mailpit (dev SMTP) | Development email | running in docker-compose, not used by code yet |
+| SMTP (Mailpit in dev) | Verification-code email, later all notification email | implemented: `internal/platform/mail.SMTPSender` behind the `mail.Sender` interface, configured by `SMTP_ADDR` / `MAIL_FROM` (Mailpit `mailpit:1025` in docker-compose, no auth). A production relay needs SMTP auth added (planned) |
+| SMS gateway | Phone verification codes | mock only: `internal/platform/sms.LogSender` behind the `sms.Sender` interface writes each message to the log; a real provider adapter is planned (production logs a startup warning while the mock is in use) |
 | BNM exchange rates (XML) | EUR ↔ MDL / USD display | planned (Adapter + caching Proxy) |
 | VIN decoder | Vehicle data | planned (mock adapter) |
 | Photo storage | Listing photos | planned (local disk behind a `Storage` interface, S3 later) |
@@ -93,7 +130,14 @@ _Stub._
 
 _Stub._ PostgreSQL 16; schema changes are goose migrations in `backend/db/migrations/`
 (`00001_init.sql` is an empty baseline), queries are SQL files in `backend/db/queries/`
-compiled by sqlc into `internal/platform/db/dbgen`.
+compiled by sqlc into `internal/platform/db/dbgen`. Each module wraps the generated code in its
+own `repository.go`, so domain types never depend on sqlc/pgx types.
+
+| Table | Owner | Notes |
+|---|---|---|
+| `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified); `phone` (E.164) is set only by phone verification and is unique (`users_phone_key`; NULLs don't collide) |
+| `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at` (cleanup) |
+| `verification_codes` | `user` | key (`user_id`, `channel` enum `verification_channel`: `email`, `phone`), so one live code per channel and a new code replaces the old; `target` (address the code was sent to), `code_hash`, `attempts`, `expires_at` |
 
 Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`).
 
@@ -111,11 +155,55 @@ file names; no barrel files. Tests: Vitest + Testing Library + MSW, Playwright f
 _Stub._
 
 - **Configuration:** environment variables only (`internal/platform/config`).
-- **Logging:** `log/slog` (text in development, JSON in production); `httpx.RequestLogger`.
-- **Errors:** wrapped with `fmt.Errorf("...: %w", err)`; domain errors mapped to HTTP in one place
-  (planned).
-- **Security:** opaque session tokens (hashed in a `sessions` table) in an httpOnly cookie;
-  argon2id/bcrypt passwords (planned).
+- **HTTP middleware** (`cmd/api/routes.go`, Decorator pattern; see `patterns.md`): chi
+  `RequestID` → chi `ClientIPFromXFF(TRUSTED_PROXIES)` → `go-chi/httplog/v3` (request log, level
+  by status, panic recovery) → `httpx.ExposeRequestID` → `httpx.SecurityHeaders` → `go-chi/cors`
+  (only when `CORS_ALLOWED_ORIGINS` is set) → routes; chi `Timeout` on `/api` only (never `/ws`).
+- **Client IP:** `X-Forwarded-For` is believed only for hops inside `TRUSTED_PROXIES` (Caddy's
+  network in production, loopback by default); otherwise the TCP peer is the client.
+  `r.RemoteAddr` is never rewritten (chi's deprecated `RealIP` is not used).
+- **Security headers:** `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy: frame-ancestors 'none'`.
+- **CORS:** the SPA is same-origin (served by the backend, or through the Vite proxy in dev), so
+  CORS is off by default. `CORS_ALLOWED_ORIGINS` lists extra origins (exact, no `*`, because the
+  session cookie is sent); handled by `github.com/go-chi/cors`.
+- **Logging:** `log/slog` (text in development, JSON in production); request lines from
+  `go-chi/httplog/v3` (ECS field names, short in development) with `http.request.id`.
+- **Errors:** wrapped with `fmt.Errorf("...: %w", err)`. Each module maps its domain errors to
+  HTTP in one function (e.g. `user.Handler.writeError`); every error body is
+  `{"error":{"code","message","fields?"}}` (`httpx.Error`), where `code` is stable for the frontend.
+- **Security** (`internal/user`, `internal/platform/auth`):
+  - *Passwords:* argon2id with the OWASP minimum (19 MiB, 2 iterations, 1 thread, 16-byte salt),
+    stored as a PHC string so parameters can be raised later; compared in constant time. 12–128
+    characters, no composition rules (NIST SP 800-63B).
+  - *Sessions:* opaque 32-byte random token (no JWT) in the `session` cookie (`HttpOnly`,
+    `Secure` in production only, `SameSite=Lax`, `Path=/`, 30 days, fixed). Only its SHA-256 is stored in
+    `sessions`, so a database leak doesn't give working sessions. Logout deletes the row; a ban
+    or password change will delete all of a user's rows.
+  - *Authentication / authorization:* `user.Handler.RequireAuth` resolves the cookie and puts an
+    `auth.Identity` (user ID, role) in the request context; `auth.RequireRole(...)` gives 401
+    without it and 403 with the wrong role. Roles: `user`, `admin` (admins are promoted in SQL
+    for now).
+  - *Account enumeration:* login answers the same 401 for an unknown email and a wrong password,
+    and checks a dummy hash for unknown emails so timing matches. Register does reveal a taken
+    email (409); the register rate limit bounds how fast that can be probed.
+  - *CSRF:* the cookie is `SameSite=Lax` (not sent on cross-site POSTs) and `/api/auth` accepts
+    only `application/json` bodies (chi `AllowContentType`), which a cross-site form can't send;
+    no CORS origins are allowed by default.
+  - *Rate limiting:* `httpx.LimitByClientIP` (`go-chi/httprate`, in memory, keyed by chi's
+    client IP, IPv6 grouped by /64) and `auth.LimitByUser` (same, keyed by the session's user
+    ID, after `RequireAuth`): register 5/hour, login 10/minute per IP; sending an email code
+    10/hour per IP and 3/10 minutes per user; sending an SMS code 10/hour per IP and 3/day per
+    user (SMS costs money and can spam a phone); checking a code 30/10 minutes per IP and 10/10
+    minutes per user. 429 with `Retry-After`. Password reset will use them too; bids will be
+    limited per user ID.
+  - *Verification codes:* 6 digits from `crypto/rand`, valid 15 minutes, 5 attempts per code
+    (spent atomically in one `UPDATE`), stored as SHA-256 of user ID + channel + code and
+    compared in constant time. The hash alone wouldn't resist an offline guess of 10^6 values;
+    the expiry, attempt cap and rate limits are the protection. Wrong, expired and used-up codes
+    get the same answer (`invalid_code`). A phone number already verified on another account is
+    refused before any SMS is sent (`phone_taken`, 409); the unique index catches a race.
+  - *Request bodies:* one JSON object, unknown fields rejected, at most 1 MiB (`httpx.DecodeJSON`).
 - **Concurrency:** bid placement locks the auction row (`SELECT … FOR UPDATE`) (planned).
 - **i18n:** all UI strings in `web/apps/auto/src/locales/en.json`, read through `t()`.
 - **CI:** `.github/workflows/ci.yml` — go vet + go test -race (with Postgres), web lint + test.

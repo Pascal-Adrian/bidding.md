@@ -1,0 +1,60 @@
+@startuml observer
+' Observer pattern in bidding.md: backend/internal/platform/eventbus.
+' Roles: Subject = Bus / InProcessBus, Observer = Handler,
+' ConcreteObserver = a module's handler func registered with Subscribe / On,
+' state passed to observers = the Event value (push model).
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title Observer — platform/eventbus
+
+interface "Publisher" as Publisher <<interface>> {
+  +Publish(ctx, e Event) error
+}
+interface "Subscriber" as Subscriber <<interface>> {
+  +Subscribe(eventName, subscriber string, h Handler) error
+}
+interface "Bus" as Bus <<interface>> <<Subject>> {
+  +Shutdown(ctx) error
+}
+class "InProcessBus" as InProcessBus <<ConcreteSubject>> {
+  -subs map[string][]*subscription
+  +Publish(ctx, e Event) error
+  +Subscribe(eventName, subscriber string, h Handler) error
+  +Shutdown(ctx) error
+}
+class "Handler" as Handler <<func type>> <<Observer>> {
+  +(ctx, e Event) error
+}
+interface "Event" as Event <<interface>> {
+  +EventName() string
+}
+class "On[E Event]" as On <<generic func>> {
+  wraps func(ctx, E) error into a Handler
+}
+class "module handler" as Concrete <<ConcreteObserver>> {
+  +func(ctx, e E) error
+}
+
+Bus *-- Publisher
+Bus *-- Subscriber
+InProcessBus ..|> Bus
+InProcessBus "1" o-- "*" Handler : notifies (one goroutine each)
+Handler ..> Event : receives (push)
+Concrete ..> On : registered via
+On ..> Handler : adapts to
+
+note right of Concrete
+  e.g. notification sends an email on BidPlaced,
+  the ws hub pushes it to browsers.
+  (Those subscribers are planned; the tests
+  use recorder handlers.)
+end note
+
+note bottom of InProcessBus
+  Publish(e): for each handler subscribed to
+  e.EventName(), queue e and return
+  without waiting (async).
+end note
+@enduml

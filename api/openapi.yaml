@@ -28,8 +28,465 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
               example: { status: unavailable, db: down }
+  /auth/register:
+    post:
+      summary: Create an account and log in
+      description: >
+        Creates a user with role "user", sets the session cookie and publishes UserRegistered,
+        which emails a verification code (see /auth/verify-email).
+        Rate limit: 5 requests per hour per client IP (429 + Retry-After after that).
+      operationId: register
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: Account created and logged in
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: An account with this email exists (code email_taken)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/login:
+    post:
+      summary: Log in with email and password
+      description: >
+        Starts a new session (30 days) and sets the session cookie. An unknown email and a wrong
+        password give the same 401. Rate limit: 10 requests per minute per client IP.
+      operationId: login
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: Wrong email or password (code invalid_credentials)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/logout:
+    post:
+      summary: Log out
+      description: Deletes the session behind the cookie (if any) and tells the browser to drop the cookie. Always 204.
+      operationId: logout
+      tags: [auth]
+      responses:
+        "204":
+          description: Logged out (Set-Cookie with Max-Age=0 deletes the cookie)
+  /auth/me:
+    get:
+      summary: The logged-in user
+      operationId: getMe
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The user who owns the session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /auth/verify-email/send:
+    post:
+      summary: Email a new verification code
+      description: >
+        Sends a 6-digit code to the user's email, valid 15 minutes, replacing any earlier code.
+        A code is also sent automatically after registration. No request body.
+        Rate limits: 10 per hour per client IP, 3 per 10 minutes per user.
+      operationId: sendEmailCode
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Code sent
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/AlreadyVerified" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/verify-email:
+    post:
+      summary: Verify the email with a code
+      description: >
+        Checks the code from the email. Every call uses one of the code's 5 attempts, right or
+        wrong; after that, or after 15 minutes, the user requests a new code.
+        Rate limits: 30 per 10 minutes per client IP, 10 per 10 minutes per user.
+      operationId: verifyEmail
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyCodeRequest"
+      responses:
+        "200":
+          description: Email verified; the user with emailVerified true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/AlreadyVerified" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: >
+            Code not 6 digits (code validation_failed), or wrong, expired, used up or never sent
+            (code invalid_code: request a new one)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/verify-phone/send:
+    post:
+      summary: Text a verification code to a phone number
+      description: >
+        Sends a 6-digit code (valid 15 minutes) to a Moldovan mobile number, replacing any earlier
+        phone code. The number becomes the user's phone only after /auth/verify-phone. Accepted
+        forms: +373…, 00373…, 373… or national 0… (spaces, dashes, dots, parentheses ignored);
+        stored as E.164. No SMS provider yet: the backend logs the message instead of sending it.
+        Rate limits: 10 per hour per client IP, 3 per day per user.
+      operationId: sendPhoneCode
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneRequest"
+      responses:
+        "204":
+          description: Code sent
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409":
+          description: >
+            The user's phone is verified already (code already_verified), or the number is verified
+            on another account (code phone_taken)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/verify-phone:
+    post:
+      summary: Verify the phone with a code
+      description: >
+        Checks the code from the SMS and stores the number as the user's verified phone. Every
+        call uses one of the code's 5 attempts, right or wrong.
+        Rate limits: 30 per 10 minutes per client IP, 10 per 10 minutes per user.
+      operationId: verifyPhone
+      tags: [auth]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyCodeRequest"
+      responses:
+        "200":
+          description: Phone verified; the user with phone set and phoneVerified true
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409":
+          description: >
+            Already verified (code already_verified), or another account verified the number
+            since the code was sent (code phone_taken)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: >
+            Code not 6 digits (code validation_failed), or wrong, expired, used up or never sent
+            (code invalid_code: request a new one)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/password-reset/send:
+    post:
+      summary: Email a password reset code
+      description: >
+        If the email has an account, emails a 6-digit code (valid 15 minutes, 5 attempts),
+        replacing any earlier reset code. The answer is 204 whether or not the email has an
+        account, and the email is sent after the answer, so neither the status nor the timing
+        tells which emails exist. No session needed.
+        Rate limits: 10 per hour per client IP, 3 per 10 minutes per email (unknown emails count
+        too).
+      operationId: requestPasswordReset
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordResetCodeRequest"
+      responses:
+        "204":
+          description: Code emailed if the account exists
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auth/password-reset:
+    post:
+      summary: Set a new password with the emailed code
+      description: >
+        Checks the code from /auth/password-reset/send, stores the new password, deletes every
+        session of the account (all devices are logged out) and marks the email verified (the
+        code proved it). The browser's session cookie is deleted too: the user logs in again
+        with the new password. Every call uses one of the code's 5 attempts, right or wrong.
+        Rate limits: 30 per 10 minutes per client IP, 10 per 10 minutes per email.
+      operationId: resetPassword
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "204":
+          description: Password changed and every session ended
+          headers:
+            Set-Cookie:
+              description: "session=; Max-Age=0 (deletes the cookie)"
+              schema:
+                type: string
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: >
+            A field is invalid (code validation_failed, with fields), or the code is wrong,
+            expired, used up or never sent, or the email has no account (code invalid_code: the
+            same answer, so it doesn't reveal which emails exist)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Opaque session token (HttpOnly, SameSite=Lax; Secure in production). Only its SHA-256 is stored server-side.
+  headers:
+    SessionCookie:
+      description: "session=<token>; Path=/; Expires=<30 days>; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax (Secure only in production)"
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Body is not one JSON object with known fields (code bad_request)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnsupportedMediaType:
+      description: A body was sent with a Content-Type other than application/json (empty body)
+    ValidationFailed:
+      description: Some fields are invalid (code validation_failed; fields maps field → message)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: validation_failed
+              message: some fields are invalid
+              fields: { email: must be a valid email address, password: must be at least 12 characters }
+    RateLimited:
+      description: Too many requests from this client IP or user (code rate_limited)
+      headers:
+        Retry-After:
+          description: Seconds until the window resets
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AlreadyVerified:
+      description: Already verified; nothing to do (code already_verified)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthenticated:
+      description: No valid session cookie (code unauthenticated)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          description: Trimmed and stored lower-case
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: Characters, not bytes; no composition rules
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+          maxLength: 128
+    PasswordResetCodeRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+    ResetPasswordRequest:
+      type: object
+      required: [email, code, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: The 6 digits from the email
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: The new password; same rules as RegisterRequest.password
+    PhoneRequest:
+      type: object
+      required: [phone]
+      additionalProperties: false
+      properties:
+        phone:
+          type: string
+          example: "+373 69 123 456"
+          description: Moldovan mobile number (starts with 6 or 7 after +373 / 0)
+    VerifyCodeRequest:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          example: "042917"
+    User:
+      type: object
+      required: [id, email, role, emailVerified, phoneVerified, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [user, admin]
+        phone:
+          type: string
+          example: "+37369123456"
+          description: E.164; present only once the phone is verified
+        emailVerified:
+          type: boolean
+        phoneVerified:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+          description: UTC
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable, for the frontend to switch on
+              enum: [bad_request, validation_failed, email_taken, phone_taken, invalid_credentials, invalid_code, already_verified, unauthenticated, forbidden, rate_limited, internal]
+            message:
+              type: string
+              description: For people; may change
+            fields:
+              type: object
+              additionalProperties:
+                type: string
+              description: Only for validation_failed
     HealthResponse:
       type: object
       required: [status, db]

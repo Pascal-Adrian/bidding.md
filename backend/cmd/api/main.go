@@ -14,6 +14,10 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
 func main() {
@@ -44,9 +48,26 @@ func run(ctx context.Context) error {
 	defer pool.Close() // runs after the HTTP server has drained, so in-flight queries finish first
 	logger.Info("connected to database")
 
+	// Modules publish and subscribe through the bus.
+	bus := eventbus.New(logger, eventbus.DefaultBufferSize)
+
+	mailer := mail.NewSMTPSender(cfg.SMTPAddr, cfg.MailFrom)
+	// No SMS provider yet: the mock logs each message (and its code) instead of sending it.
+	smsSender := sms.NewLogSender(logger)
+	if cfg.IsProduction() {
+		logger.Warn("SMS sender is the logging mock: phone codes are written to the log, not sent")
+	}
+	users := user.NewService(user.NewPostgresRepository(pool), bus, mailer, smsSender, logger)
+	if err := users.SubscribeVerification(bus); err != nil {
+		return err
+	}
+	if err := users.SubscribePasswordReset(bus); err != nil {
+		return err
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           newRouter(logger, pool, cfg.Env == config.EnvProduction),
+		Handler:           newRouter(logger, cfg, routerDeps{DB: pool, Users: user.NewHandler(users, logger, cfg.IsProduction())}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -78,6 +99,11 @@ func run(ctx context.Context) error {
 	// After Shutdown, ListenAndServe returns http.ErrServerClosed; anything else is a real error.
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
+	}
+	// Drain the bus after HTTP (no more requests can publish) and before the pool closes
+	// (subscribers may still need the database).
+	if err := bus.Shutdown(shutdownCtx); err != nil {
+		return err
 	}
 
 	logger.Info("server stopped cleanly")

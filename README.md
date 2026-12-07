@@ -5,12 +5,12 @@ See `CLAUDE.md` for architecture and conventions.
 
 ## Requirements
 
-Go 1.27+, Node 24 + pnpm 10, Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
+Go 1.27+, Node 26 LTS + pnpm 10 (pinned for Volta in `web/package.json`), Docker with Compose, and on your `PATH`: `sqlc` (v1.31) and `goose` (v3.30).
 
 ## Development
 
 ```sh
-make dev       # postgres + mailpit, apply migrations, run backend + web (Ctrl-C to stop)
+make dev       # postgres + mailpit + adminer, apply migrations, run backend + web (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
 make test      # go test -race ./... + web unit tests (Vitest)
 make test-e2e  # Playwright smoke tests (web)
@@ -24,12 +24,44 @@ make migrate   # apply goose migrations to $(DATABASE_URL)
 | Web app (Vite) | http://localhost:5173 |
 | Backend health | http://localhost:8080/api/health → `{"status":"ok","db":"ok"}` (503 if DB is down) |
 | Mailpit inbox | http://localhost:8025 (SMTP on `localhost:1025`) |
+| Adminer (DB browser) | http://localhost:8081 — System **PostgreSQL**, server `postgres`, user / password / database `bidding` |
 | PostgreSQL | `postgres://bidding:bidding@localhost:5432/bidding` |
+
+Auth API (documented in `api/openapi.yaml`): `POST /api/auth/register`, `POST /api/auth/login`,
+`POST /api/auth/logout`, `GET /api/auth/me`, and verification: `POST /api/auth/verify-email/send`,
+`POST /api/auth/verify-email`, `POST /api/auth/verify-phone/send`, `POST /api/auth/verify-phone`.
+The session lives in an HttpOnly `session` cookie.
+Try it with curl (keeps the cookie in a jar):
+
+```sh
+curl -c jar -H 'Content-Type: application/json' \
+  -d '{"email":"ana@example.md","password":"correct horse battery"}' localhost:8080/api/auth/register
+curl -b jar localhost:8080/api/auth/me
+```
+
+Verification codes in development: the email code (sent on register) is in the Mailpit inbox;
+there is no SMS provider yet, so the phone code is in the backend log (`sms (mock, not sent)`):
+
+```sh
+curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost:8080/api/auth/verify-email
+curl -b jar -H 'Content-Type: application/json' -d '{"phone":"069 123 456"}' localhost:8080/api/auth/verify-phone/send
+docker compose logs backend | grep 'sms (mock'
+curl -b jar -H 'Content-Type: application/json' -d '{"code":"123456"}' localhost:8080/api/auth/verify-phone
+```
+
+Make a user an admin (no endpoint does this yet):
+`docker compose exec postgres psql -U bidding -d bidding -c "UPDATE users SET role = 'admin' WHERE email = 'ana@example.md';"`
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request: `go vet` +
 `go test -race` (with a Postgres 16 service, `DATABASE_URL` set) and `pnpm run lint` + `pnpm run test`.
 
 New migration: `goose -dir backend/db/migrations create <name> sql`.
+
+Repository tests (e.g. `internal/user/repository_test.go`) run against a real Postgres inside a
+transaction that is rolled back; they are skipped when `DATABASE_URL` is unset. The package's
+`TestMain` applies pending migrations first (`db.Migrate`, goose library), so an empty database
+works too (CI):
+`DATABASE_URL=postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable go test -race ./...`
 
 To run the backend outside Docker (DB from `make dev` still running):
 
@@ -74,7 +106,7 @@ make slides       # docs/presentation-{ass,tpss}/*.pdf (Beamer)
 make docs-clean   # remove LaTeX build directories
 ```
 
-Requirements: Docker with `plantuml/plantuml:PLANTUML_TAG` pulled, and a local TeX Live with
+Requirements: Docker with `plantuml/plantuml:1.2026.10` pulled, and a local TeX Live with
 `latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
 in a container instead, override `LATEXMK`, e.g.
 `make reports LATEXMK='docker run --rm -u $$(id -u):$$(id -g) -v $(CURDIR)/docs:$(CURDIR)/docs -w $$PWD texlive/texlive:TL2025-historic latexmk'`
@@ -92,7 +124,11 @@ every report and slide target).
 | Variable | Default | Values |
 |---|---|---|
 | `DATABASE_URL` | — (required) | PostgreSQL connection URL |
-| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs; client IP = the rightmost `X-Forwarded-For` entry, added by Caddy — the backend must only be reachable through Caddy) |
+| `APP_ENV` | `development` | `development` (text logs; session cookie without `Secure`, so phones on the LAN can log in over plain http), `production` (JSON logs; `Secure` session cookie; client IP = the rightmost `X-Forwarded-For` entry, added by Caddy — the backend must only be reachable through Caddy) |
 | `HTTP_ADDR` | `:8080` | listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SHUTDOWN_TIMEOUT` | `10s` | Go duration; time allowed to drain requests on SIGINT/SIGTERM |
+| `CORS_ALLOWED_ORIGINS` | _(empty)_ | comma-separated origins (`https://host[:port]`) allowed to call the API from a browser; empty = same origin only |
+| `TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` is believed (Caddy's Docker network in production) |
+| `SMTP_ADDR` | `localhost:1025` | `host:port` of the SMTP server (Mailpit in dev; `mailpit:1025` in docker-compose) |
+| `MAIL_FROM` | `bidding.md <no-reply@bidding.md>` | From header of outgoing email |

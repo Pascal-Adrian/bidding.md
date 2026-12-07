@@ -3,3 +3,123 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"database/sql/driver"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type UserRole string
+
+const (
+	UserRoleUser  UserRole = "user"
+	UserRoleAdmin UserRole = "admin"
+)
+
+func (e *UserRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = UserRole(s)
+	case string:
+		*e = UserRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for UserRole: %T", src)
+	}
+	return nil
+}
+
+type NullUserRole struct {
+	UserRole UserRole
+	Valid    bool // Valid is true if UserRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullUserRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.UserRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.UserRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullUserRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.UserRole), nil
+}
+
+type VerificationChannel string
+
+const (
+	VerificationChannelEmail         VerificationChannel = "email"
+	VerificationChannelPhone         VerificationChannel = "phone"
+	VerificationChannelPasswordReset VerificationChannel = "password_reset"
+)
+
+func (e *VerificationChannel) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = VerificationChannel(s)
+	case string:
+		*e = VerificationChannel(s)
+	default:
+		return fmt.Errorf("unsupported scan type for VerificationChannel: %T", src)
+	}
+	return nil
+}
+
+type NullVerificationChannel struct {
+	VerificationChannel VerificationChannel
+	Valid               bool // Valid is true if VerificationChannel is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullVerificationChannel) Scan(value interface{}) error {
+	if value == nil {
+		ns.VerificationChannel, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.VerificationChannel.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullVerificationChannel) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.VerificationChannel), nil
+}
+
+type Session struct {
+	TokenHash []byte
+	UserID    pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
+}
+
+type User struct {
+	ID              pgtype.UUID
+	Email           string
+	PasswordHash    string
+	Role            UserRole
+	Phone           pgtype.Text
+	EmailVerifiedAt pgtype.Timestamptz
+	PhoneVerifiedAt pgtype.Timestamptz
+	CreatedAt       pgtype.Timestamptz
+}
+
+type VerificationCode struct {
+	UserID    pgtype.UUID
+	Channel   VerificationChannel
+	Target    string
+	CodeHash  []byte
+	Attempts  int32
+	ExpiresAt pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}

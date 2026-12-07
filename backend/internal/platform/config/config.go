@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/mail"
+	"net/netip"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -22,7 +27,19 @@ type Config struct {
 	DatabaseURL     string        // DATABASE_URL: postgres://user:pass@host:5432/db?sslmode=disable
 	LogLevel        slog.Level    // LOG_LEVEL: debug, info, warn, error
 	ShutdownTimeout time.Duration // SHUTDOWN_TIMEOUT: e.g. "10s"
+	// CORS_ALLOWED_ORIGINS: comma-separated origins allowed to call the API from a browser,
+	// e.g. "https://preview.bidding.md,http://localhost:4173". Empty (default): same origin only.
+	CORSAllowedOrigins []string
+	// TRUSTED_PROXIES: comma-separated CIDRs of the reverse proxies in front of the backend
+	// (Caddy's Docker network in production). Only X-Forwarded-For entries added by these
+	// proxies are believed. Default: loopback ("127.0.0.1/8,::1/128").
+	TrustedProxies []string
+	SMTPAddr       string // SMTP_ADDR: host:port of the mail server. Default: Mailpit on localhost:1025
+	MailFrom       string // MAIL_FROM: From header of outgoing email, e.g. "bidding.md <no-reply@bidding.md>"
 }
+
+// defaultTrustedProxies is used when TRUSTED_PROXIES is not set: only a proxy on this machine.
+const defaultTrustedProxies = "127.0.0.1/8,::1/128"
 
 // Load reads configuration from the process environment.
 func Load() (Config, error) {
@@ -38,6 +55,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		DatabaseURL:     getenv("DATABASE_URL"),
 		LogLevel:        slog.LevelInfo,
 		ShutdownTimeout: 10 * time.Second,
+		SMTPAddr:        valueOr(getenv("SMTP_ADDR"), "localhost:1025"),
+		MailFrom:        valueOr(getenv("MAIL_FROM"), "bidding.md <no-reply@bidding.md>"),
 	}
 
 	if s := getenv("LOG_LEVEL"); s != "" {
@@ -54,6 +73,9 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		}
 		cfg.ShutdownTimeout = d
 	}
+
+	cfg.CORSAllowedOrigins = splitList(getenv("CORS_ALLOWED_ORIGINS"))
+	cfg.TrustedProxies = splitList(valueOr(getenv("TRUSTED_PROXIES"), defaultTrustedProxies))
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
@@ -76,11 +98,55 @@ func (c Config) Validate() error {
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT must be positive, got %s", c.ShutdownTimeout))
 	}
+	for _, o := range c.CORSAllowedOrigins {
+		if err := validateOrigin(o); err != nil {
+			errs = append(errs, fmt.Errorf("CORS_ALLOWED_ORIGINS: %w", err))
+		}
+	}
+	if len(c.TrustedProxies) == 0 {
+		errs = append(errs, errors.New("TRUSTED_PROXIES must list at least one CIDR"))
+	}
+	for _, p := range c.TrustedProxies {
+		if _, err := netip.ParsePrefix(p); err != nil {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
+		}
+	}
+	if _, port, err := net.SplitHostPort(c.SMTPAddr); err != nil || port == "" {
+		errs = append(errs, fmt.Errorf("SMTP_ADDR must be host:port, got %q", c.SMTPAddr))
+	}
+	if _, err := mail.ParseAddress(c.MailFrom); err != nil {
+		errs = append(errs, fmt.Errorf("MAIL_FROM: %w", err))
+	}
 	return errors.Join(errs...)
+}
+
+// validateOrigin accepts exactly what a browser sends in the Origin header:
+// "http(s)://host[:port]" with nothing after it. "*" is rejected because the API uses cookies.
+func validateOrigin(o string) error {
+	u, err := url.Parse(o)
+	if err != nil {
+		return fmt.Errorf("%q: %w", o, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("%q must look like https://host[:port] (no path, no trailing slash)", o)
+	}
+	return nil
 }
 
 // IsProduction reports whether the app runs in production mode.
 func (c Config) IsProduction() bool { return c.Env == EnvProduction }
+
+// splitList splits a comma-separated value, trimming spaces and dropping empty items.
+func splitList(s string) []string {
+	var out []string
+	for item := range strings.SplitSeq(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
 
 func valueOr(v, fallback string) string {
 	if v == "" {

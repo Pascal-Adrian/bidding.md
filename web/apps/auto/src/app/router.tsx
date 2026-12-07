@@ -8,4 +8,19 @@ export const router = createBrowserRouter([
     lazy: async () => ({ Component: (await import('@/app/routes/home')).HomeRoute }),
     ErrorBoundary: MainErrorFallback,
   },
+  {
+    path: '/login',
+    lazy: async () => ({ Component: (await import('@/app/routes/auth/login')).LoginRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    path: '/register',
+    lazy: async () => ({ Component: (await import('@/app/routes/auth/register')).RegisterRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    path: '/reset-password',
+    lazy: async () => ({ Component: (await import('@/app/routes/auth/reset-password')).ResetPasswordRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
 ])

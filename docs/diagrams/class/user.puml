@@ -1,0 +1,280 @@
+@startuml user
+' Class diagram of backend/internal/user (domain, repository, service, verification, events).
+' Go → UML: struct → class, interface → «interface», named string type → «enumeration».
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package user {
+  enum Role <<string>> {
+    RoleUser = "user"
+    RoleAdmin = "admin"
+  }
+
+  class User {
+    +ID string
+    +Email string
+    +PasswordHash string
+    +Role Role
+    +Phone string
+    +EmailVerifiedAt *time.Time
+    +PhoneVerifiedAt *time.Time
+    +CreatedAt time.Time
+  }
+
+  enum Channel <<string>> {
+    ChannelEmail = "email"
+    ChannelPhone = "phone"
+    ChannelPasswordReset = "password_reset"
+  }
+
+  class VerificationCode {
+    +UserID string
+    +Channel Channel
+    +Target string
+    +CodeHash []byte
+    +Attempts int
+    +ExpiresAt time.Time
+  }
+
+  class Session {
+    +TokenHash []byte
+    +UserID string
+    +ExpiresAt time.Time
+  }
+
+  interface Repository <<interface>> {
+    +CreateUser(ctx, email, passwordHash string) (User, error)
+    +UserByEmail(ctx, email string) (User, error)
+    +CreateSession(ctx, s Session) error
+    +UserBySession(ctx, tokenHash []byte, now time.Time) (User, error)
+    +DeleteSession(ctx, tokenHash []byte) error
+    +DeleteUserSessions(ctx, userID string) error
+    +DeleteExpiredSessions(ctx, now time.Time) (int64, error)
+    +SaveVerificationCode(ctx, c VerificationCode) error
+    +UseVerificationAttempt(ctx, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error)
+    +ConfirmEmail(ctx, userID string, now time.Time) error
+    +PhoneTakenByOther(ctx, phone, userID string) (bool, error)
+    +ConfirmPhone(ctx, userID string, now time.Time) error
+    +ResetPassword(ctx, userID, passwordHash string, now time.Time) error
+  }
+
+  class PostgresRepository {
+    -q *dbgen.Queries
+    +NewPostgresRepository(db dbgen.DBTX) *PostgresRepository
+  }
+
+  class Service {
+    -repo Repository
+    -events eventbus.Publisher
+    -mailer mail.Sender
+    -sms sms.Sender
+    -logger *slog.Logger
+    -now func() time.Time
+    -sessionTTL time.Duration
+    -hashParams argonParams
+    +NewService(repo, events, mailer, smsSender, logger) *Service
+    +Register(ctx, req RegisterRequest) (Login, error)
+    +Login(ctx, req LoginRequest) (Login, error)
+    +Logout(ctx, token string) error
+    +Authenticate(ctx, token string) (User, error)
+    +SubscribeVerification(sub eventbus.Subscriber) error
+    +SendEmailCode(ctx, u User) error
+    +VerifyEmail(ctx, u User, req VerifyCodeRequest) (User, error)
+    +SendPhoneCode(ctx, u User, req PhoneRequest) error
+    +VerifyPhone(ctx, u User, req VerifyCodeRequest) (User, error)
+    +RequestPasswordReset(ctx, req PasswordResetCodeRequest) error
+    +SubscribePasswordReset(sub eventbus.Subscriber) error
+    +ResetPassword(ctx, req ResetPasswordRequest) error
+    -startSession(ctx, u User) (Login, error)
+    -sendEmailCode(ctx, userID, email string) error
+    -sendResetCode(ctx, userID, email string) error
+    -useCode(ctx, userID string, ch Channel, code string, now time.Time) (VerificationCode, error)
+  }
+
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +NewHandler(svc, logger) *Handler
+    +Register(w, r)
+    +Login(w, r)
+    +Logout(w, r)
+    +Me(w, r)
+    +SendEmailCode(w, r)
+    +VerifyEmail(w, r)
+    +SendPhoneCode(w, r)
+    +VerifyPhone(w, r)
+    +RequestPasswordReset(perEmail KeyLimiter) http.HandlerFunc
+    +ResetPassword(perEmail KeyLimiter) http.HandlerFunc
+    +RequireAuth(next http.Handler) http.Handler
+    -writeError(w, r, err error)
+  }
+
+  class Login {
+    +User User
+    +Token string
+    +ExpiresAt time.Time
+  }
+
+  class RegisterRequest {
+    +Email string
+    +Password string
+    +Validate() error
+  }
+
+  class LoginRequest {
+    +Email string
+    +Password string
+    +Validate() error
+  }
+
+  class PhoneRequest {
+    +Phone string
+    +Validate() error
+  }
+
+  class VerifyCodeRequest {
+    +Code string
+    +Validate() error
+  }
+
+  interface KeyLimiter {
+    +RespondOnLimit(w, r, key string) bool
+  }
+
+  class ValidationError <<map[string]string>> {
+    +Error() string
+  }
+
+  class UserRegistered {
+    +UserID string
+    +Email string
+    +RegisteredAt time.Time
+    +EventName() string
+  }
+
+  class PasswordResetRequested {
+    +UserID string
+    +Email string
+    +RequestedAt time.Time
+    +EventName() string
+  }
+
+  class PasswordReset {
+    +UserID string
+    +ResetAt time.Time
+    +EventName() string
+  }
+
+  class PasswordResetCodeRequest {
+    +Email string
+    +Validate() error
+  }
+
+  class ResetPasswordRequest {
+    +Email string
+    +Code string
+    +Password string
+    +Validate() error
+  }
+
+  class argonParams {
+    -memoryKiB uint32
+    -time uint32
+    -threads uint8
+    -saltLen uint32
+    -keyLen uint32
+  }
+
+  note "password.go: hashPassword, verifyPassword (argon2id, PHC string)\ntoken.go: newSessionToken, hashToken (crypto/rand, SHA-256)\nverification.go: newCode, hashCode (crypto/rand, SHA-256)\nrequests.go: normalizePhone (Moldovan mobile → E.164)\nErrors: ErrNotFound, ErrEmailTaken, ErrPhoneTaken, ErrInvalidCredentials,\nErrUnauthenticated, ErrInvalidCode, ErrAlreadyVerified" as Funcs
+}
+
+package auth {
+  class Identity {
+    +UserID string
+    +Role string
+  }
+}
+
+package eventbus {
+  interface Publisher <<interface>> {
+    +Publish(ctx, e Event) error
+  }
+  interface Subscriber <<interface>> {
+    +Subscribe(eventName, subscriber string, h Handler) error
+  }
+  interface Event <<interface>> {
+    +EventName() string
+  }
+}
+
+package sms {
+  interface "Sender" as SMSSender <<interface>> {
+    +Send(ctx, to, text string) error
+  }
+  class LogSender {
+    -logger *slog.Logger
+  }
+}
+
+package mail {
+  interface Sender <<interface>> {
+    +Send(ctx, m Message) error
+  }
+  class SMTPSender {
+    -addr string
+    -from string
+  }
+  class Message {
+    +To string
+    +Subject string
+    +Body string
+  }
+}
+
+package dbgen <<sqlc generated>> {
+  class Queries
+}
+
+User --> Role
+Session ..> User : UserID
+PostgresRepository ..|> Repository
+PostgresRepository *--> Queries
+Repository ..> User
+Repository ..> Session
+Repository ..> VerificationCode
+VerificationCode --> Channel
+VerificationCode ..> User : UserID
+Service o--> Repository
+Service o--> Publisher
+Service *--> argonParams
+Service ..> Login : returns
+Service ..> RegisterRequest
+Service ..> LoginRequest
+Service ..> UserRegistered : publishes and observes
+Service o--> Sender
+Service ..> Subscriber : SubscribeVerification, SubscribePasswordReset
+Service ..> PasswordResetRequested : publishes and observes
+Service ..> PasswordReset : publishes
+Service ..> PasswordResetCodeRequest
+Service ..> ResetPasswordRequest
+Service ..> VerifyCodeRequest
+SMTPSender ..|> Sender
+Service o--> SMSSender
+Service ..> PhoneRequest
+LogSender ..|> SMSSender
+Sender ..> Message
+Login *--> User
+Handler o--> Service
+Handler ..> KeyLimiter : password reset, per email
+Handler ..> Identity : puts in context
+UserRegistered ..|> Event
+PasswordResetRequested ..|> Event
+PasswordReset ..|> Event
+RegisterRequest ..> ValidationError : Validate()
+LoginRequest ..> ValidationError : Validate()
+VerifyCodeRequest ..> ValidationError : Validate()
+PhoneRequest ..> ValidationError : Validate()
+PasswordResetCodeRequest ..> ValidationError : Validate()
+ResetPasswordRequest ..> ValidationError : Validate()
+@enduml
