@@ -13,11 +13,16 @@ import (
 
 // newRouter builds the HTTP handler with global middleware and all routes.
 // db is used by /api/health; in production it is the *pgxpool.Pool.
-func newRouter(logger *slog.Logger, db httpx.Pinger) http.Handler {
+// behindProxy turns on RealIP, which takes the client IP from X-Forwarded-For /
+// X-Real-IP. Only enable it when a trusted reverse proxy (Caddy in production)
+// sets those headers; otherwise any client could fake its IP.
+func newRouter(logger *slog.Logger, db httpx.Pinger, behindProxy bool) http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	if behindProxy {
+		r.Use(middleware.RealIP)
+	}
 	r.Use(httpx.RequestLogger(logger))
 	r.Use(middleware.Recoverer)
 

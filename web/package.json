@@ -6,6 +6,7 @@
     "dev:auto": "pnpm --filter auto run dev",
     "build": "pnpm -r run build",
     "lint": "eslint .",
+    "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
     "test:e2e": "pnpm -r run test:e2e"
   },

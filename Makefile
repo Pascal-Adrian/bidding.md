@@ -31,10 +31,11 @@ test:
 test-e2e:
 	cd web && pnpm run test:e2e
 
-## lint: go vet the backend and ESLint the whole web workspace
+## lint: go vet the backend, ESLint the whole web workspace and type-check it (tsc -b)
 lint:
 	cd backend && go vet ./...
 	cd web && pnpm run lint
+	cd web && pnpm run typecheck
 
 ## gen: regenerate sqlc code from db/queries
 gen:

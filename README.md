@@ -76,8 +76,10 @@ make docs-clean   # remove LaTeX build directories
 Requirements: Docker with `plantuml/plantuml:1` pulled, and a local TeX Live with
 `latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
 in a container instead, override `LATEXMK`, e.g.
-`make reports LATEXMK='docker run --rm -u $(id -u):$(id -g) -v $(PWD)/docs:/docs -w /docs/report-ass texlive/texlive:TL2025-historic latexmk'`
-(one report at a time, since the working directory differs).
+`make reports LATEXMK='docker run --rm -u $$(id -u):$$(id -g) -v $(CURDIR)/docs:$(CURDIR)/docs -w $$PWD texlive/texlive:TL2025-historic latexmk'`
+(`$$` makes make pass `$` through to the shell; `docs/` is mounted at the same path inside the
+container and `-w $$PWD` is the directory each target `cd`s into, so one override works for
+every report and slide target).
 
 - `docs/architecture.md` + `docs/adr/` → ASS report; `docs/patterns.md` → TPSS report.
 - Chapters 01–02 are shared (`docs/shared/chapters/`); the preamble and title page are in `docs/shared/`.
@@ -89,7 +91,7 @@ in a container instead, override `LATEXMK`, e.g.
 | Variable | Default | Values |
 |---|---|---|
 | `DATABASE_URL` | — (required) | PostgreSQL connection URL |
-| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs) |
+| `APP_ENV` | `development` | `development` (text logs), `production` (JSON logs; trusts `X-Forwarded-For` from the Caddy proxy) |
 | `HTTP_ADDR` | `:8080` | listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `SHUTDOWN_TIMEOUT` | `10s` | Go duration; time allowed to drain requests on SIGINT/SIGTERM |

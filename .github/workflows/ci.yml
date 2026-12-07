@@ -89,5 +89,9 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # ESLint and Vitest strip types without checking them; tsc -b does the type check.
+      - name: Type check
+        run: pnpm run typecheck
+
       - name: Unit tests
         run: pnpm run test

@@ -4,12 +4,14 @@ import { t } from '@/lib/i18n'
 
 // HealthStatus shows whether the backend and its database answer GET /api/health.
 export function HealthStatus() {
-  const { data, isFetching, isError, refetch } = useGetHealthQuery()
+  // currentData (not data): after a failed refetch, data still holds the last
+  // successful response, which would keep showing "up" while the server is down.
+  const { currentData, isFetching, isError, refetch } = useGetHealthQuery()
 
   let message = t('health.checking')
   if (!isFetching) {
-    if (data?.status === 'ok') message = t('health.ok')
-    else if (isError) message = t('health.down')
+    if (isError) message = t('health.down')
+    else if (currentData?.status === 'ok') message = t('health.ok')
   }
 
   return (

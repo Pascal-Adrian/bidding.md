@@ -47,4 +47,23 @@ describe('HealthStatus', () => {
     await screen.findByText(en['health.ok'])
     expect(calls).toBe(2)
   })
+
+  it('shows down when a re-check fails after an earlier success', async () => {
+    let calls = 0
+    server.use(
+      http.get('/api/health', () => {
+        calls++
+        return calls === 1
+          ? HttpResponse.json({ status: 'ok', db: 'ok' })
+          : HttpResponse.json({ status: 'unavailable', db: 'down' }, { status: 503 })
+      }),
+    )
+
+    const { user } = renderWithProviders(<HealthStatus />)
+    await screen.findByText(en['health.ok'])
+
+    await user.click(screen.getByRole('button', { name: en['health.recheck'] }))
+
+    expect(await screen.findByText(en['health.down'])).toBeInTheDocument()
+  })
 })

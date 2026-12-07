@@ -56,3 +56,18 @@ func TestHealth(t *testing.T) {
 		})
 	}
 }
+
+// TestHealthClientGone checks that a cancelled request (client disconnected)
+// is not reported as a database failure: nothing is written to the response.
+func TestHealthClientGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/health", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	Health(fakePinger{block: true}, time.Second).ServeHTTP(rec, req)
+
+	if rec.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty", rec.Body.String())
+	}
+}

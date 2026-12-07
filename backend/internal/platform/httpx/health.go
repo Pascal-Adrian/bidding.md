@@ -28,6 +28,11 @@ func Health(db Pinger, timeout time.Duration) http.HandlerFunc {
 		defer cancel()
 
 		if err := db.Ping(ctx); err != nil {
+			// The client went away (cancelled probe, closed tab): the ping failed
+			// because of that, not because of the database, so don't log or answer.
+			if r.Context().Err() != nil {
+				return
+			}
 			slog.WarnContext(r.Context(), "health: database ping failed", "err", err)
 			WriteJSON(w, http.StatusServiceUnavailable, HealthResponse{Status: "unavailable", DB: "down"})
 			return
