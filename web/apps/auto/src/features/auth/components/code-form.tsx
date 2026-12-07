@@ -3,21 +3,19 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Button } from '@bidding/ui/components/button'
-import { Input } from '@bidding/ui/components/input'
 import { Label } from '@bidding/ui/components/label'
+import { CodeInput } from '@/features/auth/components/code-input'
 import { FormError } from '@/features/auth/components/form-error'
 import { FormHeader } from '@/features/auth/components/form-header'
 import { useCountdown } from '@/features/auth/hooks/use-countdown'
 import { apiErrorCode } from '@/features/auth/utils/api-error'
 import { errorMessage } from '@/features/auth/utils/error-message'
+import { codeSchema as code } from '@/features/auth/utils/schemas'
 import { t } from '@/lib/i18n'
 
-// Same rule as VerifyCodeRequest.Validate in the backend: exactly 6 digits.
-const codeSchema = z.object({
-  code: z.string().trim().regex(/^\d{6}$/, t('code.error.format')),
-})
+const codeFormSchema = z.object({ code })
 
-type CodeValues = z.infer<typeof codeSchema>
+type CodeValues = z.infer<typeof codeFormSchema>
 
 type CodeFormProps = {
   eyebrow?: string
@@ -56,7 +54,7 @@ export function CodeForm({
     clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<CodeValues>({
-    resolver: zodResolver(codeSchema),
+    resolver: zodResolver(codeFormSchema),
     defaultValues: { code: '' },
   })
 
@@ -89,12 +87,8 @@ export function CodeForm({
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="code">{label}</Label>
-        <Input
+        <CodeInput
           id="code"
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength={6}
-          className="h-16 border-2 border-accent px-4.5 text-center font-mono text-[30px] font-bold tracking-[0.5em]"
           aria-invalid={errors.code || errors.root?.server ? true : undefined}
           {...register('code')}
         />

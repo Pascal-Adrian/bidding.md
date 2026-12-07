@@ -1,8 +1,10 @@
 import { baseApi } from '@bidding/api/base-api'
 import type {
   LoginRequest,
+  PasswordResetCodeRequest,
   PhoneRequest,
   RegisterRequest,
+  ResetPasswordRequest,
   User,
   VerifyCodeRequest,
 } from '@/features/auth/types/user'
@@ -86,6 +88,24 @@ const authApi = baseApi.injectEndpoints({
         }
       },
     }),
+
+    // Password reset (no session). send always answers 204, known email or not.
+    requestPasswordReset: build.mutation<void, PasswordResetCodeRequest>({
+      query: (body) => ({ url: '/auth/password-reset/send', method: 'POST', body }),
+    }),
+    // A reset ends every session of the account and deletes this browser's cookie, so
+    // whatever is cached belongs to a session that no longer exists: drop it all.
+    resetPassword: build.mutation<void, ResetPasswordRequest>({
+      query: (body) => ({ url: '/auth/password-reset', method: 'POST', body }),
+      async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+        try {
+          await queryFulfilled
+        } catch {
+          return // a failed request is already in the mutation's error state
+        }
+        dispatch(authApi.util.resetApiState())
+      },
+    }),
   }),
 })
 
@@ -98,4 +118,6 @@ export const {
   useVerifyPhoneMutation,
   useSendEmailCodeMutation,
   useVerifyEmailMutation,
+  useRequestPasswordResetMutation,
+  useResetPasswordMutation,
 } = authApi

@@ -11,23 +11,13 @@ import { FormError } from '@/features/auth/components/form-error'
 import { FormHeader } from '@/features/auth/components/form-header'
 import { apiErrorCode } from '@/features/auth/utils/api-error'
 import { errorMessage } from '@/features/auth/utils/error-message'
+import { emailSchema, newPasswordSchema } from '@/features/auth/utils/schemas'
 import { t } from '@/lib/i18n'
 
-// Same rules as RegisterRequest.Validate in backend/internal/user/requests.go:
-// a plain email address of at most 254 characters, and a password of 12–128
-// characters. The backend counts characters (runes), not UTF-16 units, so the
-// length is checked on [...password] to count an emoji as one character.
+// Same rules as RegisterRequest.Validate in backend/internal/user/requests.go (see schemas.ts).
 const registerSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, t('auth.error.emailRequired'))
-    .max(254, t('register.error.emailTooLong'))
-    .pipe(z.email(t('register.error.emailInvalid'))),
-  password: z
-    .string()
-    .refine((pw) => [...pw].length >= 12, t('register.error.passwordTooShort'))
-    .refine((pw) => [...pw].length <= 128, t('auth.error.passwordTooLong')),
+  email: emailSchema,
+  password: newPasswordSchema,
   // Checked only here: the API has no terms field yet.
   terms: z.boolean().refine((accepted) => accepted, t('register.error.termsRequired')),
 })

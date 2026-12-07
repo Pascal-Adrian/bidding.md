@@ -30,6 +30,16 @@ export type VerifyCodeRequest = {
   code: string // exactly 6 digits
 }
 
+export type PasswordResetCodeRequest = {
+  email: string
+}
+
+export type ResetPasswordRequest = {
+  email: string
+  code: string // the 6 digits from the email
+  password: string // the new password
+}
+
 export type ApiErrorCode =
   | 'bad_request'
   | 'validation_failed'
