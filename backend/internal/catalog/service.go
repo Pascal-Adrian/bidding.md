@@ -263,16 +263,54 @@ func (s *Service) ReviewQueue(ctx context.Context, status Status) ([]Listing, er
 	return s.repo.ListingsByStatus(ctx, status)
 }
 
-// Approve publishes a pending listing and announces it with ListingApproved.
-func (s *Service) Approve(ctx context.Context, id, reviewerID string) (Listing, error) {
-	l, err := s.review(ctx, id, reviewerID, StatusApproved, "")
+// Approve publishes a pending listing and announces it with ListingApproved. sched is the
+// admin's auction window; zero confirms the seller's proposal, or DefaultSchedule when the
+// seller left it empty. The confirmed window must start in the future, so a proposal that has
+// passed while the listing waited for review needs new times from the admin.
+func (s *Service) Approve(ctx context.Context, id, reviewerID string, sched Schedule) (Listing, error) {
+	l, err := s.repo.ListingByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	if l.Core().Status != StatusPendingReview {
+		return nil, ErrNotPendingReview
+	}
+	sched, err = confirmSchedule(l, sched, s.now())
+	if err != nil {
+		return nil, err
+	}
+	l, err = s.review(ctx, id, reviewerID, StatusApproved, "", sched)
+	if err != nil {
+		return nil, err
+	}
+	c := l.Core()
 	s.publish(ctx, ListingApproved{
-		ListingID: id, SellerID: l.Core().SellerID, ReviewerID: reviewerID, ApprovedAt: s.now().UTC(),
+		ListingID: id, SellerID: c.SellerID, ReviewerID: reviewerID, ApprovedAt: s.now().UTC(),
+		AuctionStartsAt: c.Schedule.StartsAt, AuctionEndsAt: c.Schedule.EndsAt,
 	})
 	return l, nil
+}
+
+// confirmSchedule picks the auction window an approval stores: the admin's, else the
+// seller's, else the default; zero for a listing without an auction.
+func confirmSchedule(l Listing, admin Schedule, now time.Time) (Schedule, error) {
+	if !l.AcceptsBids() {
+		if !admin.IsZero() {
+			return Schedule{}, ValidationError{"startsAt": "is not allowed for buy_it_now: it has no auction"}
+		}
+		return Schedule{}, nil
+	}
+	sched := admin.UTC()
+	if sched.IsZero() {
+		sched = l.Core().Schedule
+	}
+	if sched.IsZero() {
+		sched = DefaultSchedule(now)
+	}
+	errs := ValidationError{}
+	checkScheduleShape(sched, errs)
+	CheckScheduleStart(sched, now, errs)
+	return sched, errs.orNil()
 }
 
 // Reject sends a pending listing back to the seller with a reason (ListingRejected).
@@ -281,7 +319,7 @@ func (s *Service) Reject(ctx context.Context, id, reviewerID, reason string) (Li
 	if msg := checkReason(reason); msg != "" {
 		return nil, ValidationError{"reason": msg}
 	}
-	l, err := s.review(ctx, id, reviewerID, StatusRejected, reason)
+	l, err := s.review(ctx, id, reviewerID, StatusRejected, reason, Schedule{})
 	if err != nil {
 		return nil, err
 	}
@@ -299,8 +337,8 @@ func checkReason(reason string) string {
 	return ""
 }
 
-func (s *Service) review(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error) {
-	l, err := s.repo.ReviewListing(ctx, id, reviewerID, to, reason)
+func (s *Service) review(ctx context.Context, id, reviewerID string, to Status, reason string, sched Schedule) (Listing, error) {
+	l, err := s.repo.ReviewListing(ctx, id, reviewerID, to, reason, sched)
 	if errors.Is(err, ErrNotFound) {
 		// Tell "no such listing" from "not waiting for review" (already reviewed, a draft…).
 		if _, getErr := s.repo.ListingByID(ctx, id); getErr == nil {

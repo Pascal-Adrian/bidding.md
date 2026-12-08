@@ -21,6 +21,12 @@ func carsCategory() catalog.Category {
 // fixedNow pins "now" to 2026, so the newest allowed model year is 2027.
 func fixedNow() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
 
+// window is an auction window starting startH hours after fixedNow and lasting lenH hours.
+func window(startH, lenH int) catalog.Schedule {
+	start := fixedNow().Add(time.Duration(startH) * time.Hour)
+	return catalog.Schedule{StartsAt: start, EndsAt: start.Add(time.Duration(lenH) * time.Hour)}
+}
+
 // validBuilder returns a builder with every step done, as the sell form's director would.
 func validBuilder() *CarListingBuilder {
 	b := NewCarListingBuilder(carsCategory())
@@ -122,6 +128,13 @@ func TestBuildValidation(t *testing.T) {
 		{name: "bad currency", change: func(b *CarListingBuilder) {
 			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Currency: "RON", BuyNow: 100})
 		}, wantField: "currency"},
+		// The proposed auction window: the shape is catalog's rule, the future start the builder's.
+		{name: "proposed window", change: func(b *CarListingBuilder) { b.Schedule(window(24, 7*24)) }},
+		{name: "window starting in the past", change: func(b *CarListingBuilder) { b.Schedule(window(-1, 7*24)) }, wantField: "startsAt"},
+		{name: "window too short", change: func(b *CarListingBuilder) { b.Schedule(window(24, 1)) }, wantField: "endsAt"},
+		{name: "window on buy-it-now", change: func(b *CarListingBuilder) {
+			b.Sale(catalog.TypeBuyItNow, catalog.Prices{BuyNow: 100}).Schedule(window(24, 7*24))
+		}, wantField: "startsAt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

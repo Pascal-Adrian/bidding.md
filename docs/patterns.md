@@ -21,7 +21,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
-| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain; storage and the scheduler that drives them next). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
+| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (fees per category); bid increments planned |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
 | Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |
@@ -234,6 +234,12 @@ func (b *CarListingBuilder) Build() (CarListing, error) {
     return CarListing{Listing: listing, Car: car}, nil
 }
 ```
+
+The seller's proposed auction window is one more step, `Schedule(catalog.Schedule)`. `Build`
+checks that it starts in the future (`catalog.CheckScheduleStart`, with the builder's clock),
+and the catalog factory checks its shape (both times or neither, 1–14 days, none on
+buy-it-now). The shape check is in the factory because the repository rebuilds stored rows
+through it. The future-start check is not: a stored auction's start does pass.
 
 The rules checked in `Build`: make 1–40 and model 1–60 characters; year 1950 to next year
 (next year's models go on sale in autumn); mileage 0–2,000,000 km; fuel, gearbox, drivetrain,
@@ -753,7 +759,10 @@ all of them.
 **Where:** `backend/internal/auction/state.go` (`State`, `refuseAll`, the twelve concrete
 states), `backend/internal/auction/domain.go` (`Auction`, the Context; `Details`, `Outcome`,
 `StateName`), `backend/internal/auction/events.go` (one event per transition),
-`backend/db/migrations/00011_auctions.sql` (`auctions.state`).
+`backend/db/migrations/00011_auctions.sql` (`auctions.state`). Clients of the context:
+`backend/internal/auction/service.go` (`Advance`, `AcceptBid`), driven by
+`backend/internal/auction/scheduler.go`; `repository.go` stores the state name and rebuilds
+the state with `Restore`.
 
 **How:**
 
@@ -809,9 +818,11 @@ moves `EndsAt` by 2 minutes and the auction to `extended`) and `endBidding`.
 Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, `AuctionEnded`,
 `AuctionWon`, `ReserveNotMet`, `BuyerBackedOut`, `SecondChanceOffered`, `AuctionSold`,
 `AuctionUnsold`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
-`TakeEvents()`, so the service (next step) can publish them only after the new state is saved.
-The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid,
-reserve met) from the caller. `Ended` is a state of its own. Bidding stops there, and `Settle`
+`TakeEvents()`, so the service publishes them only after the new state is committed.
+The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid)
+from the caller, and decides itself whether the hidden reserve was met
+(`HighBid ≥ Details.Reserve`; met whenever there is no reserve). The reserve never leaves the
+module, and events carry only `ReserveMet`. `Ended` is a state of its own. Bidding stops there, and `Settle`
 picks the next state from the stored outcome, so after a crash between the two steps the
 auction is still in `ended` and can be settled again.
 
@@ -835,6 +846,12 @@ auction is created when the listing is approved
 ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)). `Ended → Unsold` (no bids) and
 `BuyerBackedOut → Unsold` (nobody to offer it to) were added so no auction can get stuck.
 
+A stored auction comes back through `Restore(details, stateName)`, which maps the name to its
+state value (`statesByName`) and records no event. Every change goes through
+`Repository.Change`, which locks the row, hands the context to the caller (`Service.Advance`:
+`Start`, then `End` + `Settle` once the deadline has come; `Service.AcceptBid`: `OnBid` +
+the bid), and saves only if a transition was recorded.
+
 The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
 end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), and every
 state after a deal was agreed has a buyer and a price.
@@ -848,9 +865,13 @@ all 12 states (120 cases). The 16 allowed transitions must reach the expected st
 exactly the expected event; every other pair must fail with `ErrInvalidTransition` and leave
 the state, the details and the events unchanged. Also `TestNewScheduled`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
-again), `TestEndAndSettle` (the three outcomes, too early, bad bid), `TestSellPrice` (agreed
+again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),
+`TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (agreed
 price vs. negotiated price ≥ high bid), `TestOfferSecondChance` (not the backed-out buyer, not
-the seller).
+the seller). Driven end to end: `scheduler_test.go` (`TestSchedulerEndsAuctions`, a fake
+clock via `testing/synctest`: starts at `StartsAt`, ends at the possibly extended end, settles
+by the reserve) and `service_test.go` (`TestServiceLifecycle`, `TestBidAndEndAreSerialized` on
+Postgres).
 
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review

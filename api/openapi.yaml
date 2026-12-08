@@ -394,10 +394,23 @@ paths:
       - $ref: "#/components/parameters/ListingID"
     post:
       summary: Approve a pending listing (admins); publishes ListingApproved
+      description: |
+        Confirms the auction window and approves. The window stored is the one in the body,
+        else the seller's proposal, else the default (18:00 Chisinau time the next day, for
+        7 days). It must start in the future (at most 30 days ahead) and last 1 to 14 days, so a
+        proposal that passed during review needs new times here (422 on startsAt). Buy-it-now
+        listings have no window (a body with times is a 422). The auction module creates the
+        scheduled auction from ListingApproved.
       operationId: approveListing
       tags: [admin]
       security:
         - sessionCookie: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuctionWindow"
       responses:
         "200":
           description: The approved listing
@@ -409,6 +422,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/ListingNotFound" }
         "409": { $ref: "#/components/responses/NotPendingReview" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /admin/listings/{listingID}/reject:
     parameters:
       - $ref: "#/components/parameters/ListingID"
@@ -985,6 +999,23 @@ components:
         sector: { type: string, maxLength: 60, description: Required in Chișinău (botanica, buiucani, centru, ciocana, riscani); optional locality elsewhere }
         highlights: { type: string, maxLength: 100, example: "2.0 TDI, DSG, one owner" }
         description: { type: string }
+        startsAt:
+          type: string
+          format: date-time
+          description: |
+            Proposed auction start (auction types only; the form pre-fills 18:00 Chisinau time
+            tomorrow). Must be in the future, at most 30 days ahead. Give both startsAt and
+            endsAt or neither (the admin's approval then applies the default window).
+        endsAt:
+          type: string
+          format: date-time
+          description: Proposed auction end, 1 to 14 days after startsAt (default 7 days)
+    AuctionWindow:
+      type: object
+      description: When an auction runs. Both times or neither (neither = keep the proposal or use the default).
+      properties:
+        startsAt: { type: string, format: date-time, example: "2026-12-09T16:00:00Z" }
+        endsAt: { type: string, format: date-time, example: "2026-12-16T16:00:00Z" }
     Car:
       type: object
       required: [make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region, sector, highlights]
@@ -1030,6 +1061,8 @@ components:
         reservePrice: { type: integer, format: int64 }
         buyNowPrice: { type: integer, format: int64 }
         createdAt: { type: string, format: date-time }
+        startsAt: { type: string, format: date-time, description: "Auction window: the seller's proposal, the confirmed one once approved; absent if none" }
+        endsAt: { type: string, format: date-time }
         car: { $ref: "#/components/schemas/Car" }
         photos:
           type: array
@@ -1051,6 +1084,8 @@ components:
         buyNowPrice: { type: integer, format: int64 }
         rejectionReason: { type: string }
         createdAt: { type: string, format: date-time }
+        startsAt: { type: string, format: date-time, description: "Auction window: the seller's proposal, the confirmed one once approved; absent if none" }
+        endsAt: { type: string, format: date-time }
     SearchCard:
       type: object
       description: What the ListingCard (docs/design.md) shows.

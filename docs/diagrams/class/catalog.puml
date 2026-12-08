@@ -47,6 +47,15 @@ package catalog {
     +CreatedAt time.Time
     +Status Status
     +RejectionReason string
+    +Schedule Schedule
+  }
+  class Schedule {
+    +StartsAt, EndsAt time.Time
+    +IsZero() bool
+    +UTC() Schedule
+    ..schedule.go..
+    +DefaultSchedule(now) Schedule
+    +CheckScheduleStart(s, now, errs)
   }
   enum Status <<string>> {
     draft
@@ -96,6 +105,7 @@ package catalog {
   class ListingApproved <<event>> {
     +ListingID, SellerID, ReviewerID string
     +ApprovedAt time.Time
+    +AuctionStartsAt, AuctionEndsAt time.Time
   }
   class ListingRejected <<event>> {
     +ListingID, SellerID, ReviewerID string
@@ -152,7 +162,7 @@ package catalog {
     +Submit(ctx, id, seller auth.Identity) (Listing, error)
     +AddPhoto() / DeletePhoto() / ReorderPhotos() / Photos() / PhotosByListings()
     +ReviewQueue(ctx, status) ([]Listing, error)
-    +Approve(ctx, id, reviewerID) (Listing, error)
+    +Approve(ctx, id, reviewerID, sched Schedule) (Listing, error)
     +Reject(ctx, id, reviewerID, reason) (Listing, error)
     +SaleFee(ctx, categoryID, priceEUR) (money.Money, error)
   }
@@ -178,6 +188,7 @@ Service ..> CategoryRecord : BuildTree
 Service ..> Group : returns root
 Handler --> Service
 Core --> Status
+Core *-- Schedule
 PostgresRepository --> Rates : price_eur_minor
 PostgresRepository ..> ListPrice
 FixedRates ..|> Rates

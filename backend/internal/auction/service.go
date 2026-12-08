@@ -1,0 +1,162 @@
+package auction
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+)
+
+// Outcomes reads the result of bidding when an auction ends. It is called while the auction
+// row is locked, with q in that transaction; every bid takes the same lock (AcceptBid), so no
+// bid can be placed after the high bid was read. The bidding module implements it; until it
+// exists, NoBids does.
+type Outcomes interface {
+	HighBid(ctx context.Context, q dbgen.DBTX, auctionID string) (Outcome, error)
+}
+
+// NoBids is the Outcomes used until the bidding module exists: every auction ends without bids.
+type NoBids struct{}
+
+func (NoBids) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return Outcome{}, nil }
+
+// PlaceFunc stores a bid while the auction row is locked (see AcceptBid). q is the
+// transaction, d the auction after the anti-sniping rule ran, at the bid's time.
+type PlaceFunc func(ctx context.Context, q dbgen.DBTX, d Details, at time.Time) error
+
+// Service runs auctions: it creates them when a listing is approved, moves them past their
+// deadlines (Advance, driven by the Scheduler) and accepts bids. Every change runs inside
+// Repository.Change, so it holds the auction's row lock, and the events it records are
+// published after the commit.
+type Service struct {
+	repo     Repository
+	outcomes Outcomes
+	bus      eventbus.Publisher
+	logger   *slog.Logger
+	now      func() time.Time
+}
+
+// NewService returns the auction service. outcomes reads the high bid when an auction ends
+// (NoBids until bidding exists); bus receives the lifecycle events.
+func NewService(repo Repository, outcomes Outcomes, bus eventbus.Publisher, logger *slog.Logger) *Service {
+	return &Service{repo: repo, outcomes: outcomes, bus: bus, logger: logger, now: time.Now}
+}
+
+// SubscribeListingApproved makes the service create the auction of every approved listing.
+func (s *Service) SubscribeListingApproved(sub eventbus.Subscriber) error {
+	return eventbus.On(sub, "auction", s.onListingApproved)
+}
+
+// onListingApproved creates the scheduled auction with the window the admin confirmed. A
+// buy-it-now listing (no window) has no auction. A repeated event creates nothing.
+func (s *Service) onListingApproved(ctx context.Context, e catalog.ListingApproved) error {
+	if e.AuctionStartsAt.IsZero() {
+		return nil
+	}
+	if !e.AuctionEndsAt.After(e.AuctionStartsAt) {
+		return fmt.Errorf("%w: listing %s: the end must be after the start", ErrInvalid, e.ListingID)
+	}
+	created, err := s.repo.Create(ctx, e.ListingID, e.AuctionStartsAt.UTC(), e.AuctionEndsAt.UTC())
+	if err != nil {
+		return err
+	}
+	if !created {
+		s.logger.InfoContext(ctx, "auction: listing already has an auction", "listing", e.ListingID)
+	}
+	return nil
+}
+
+// Due returns the auctions whose next deadline is at or before before (the Scheduler's sweep).
+func (s *Service) Due(ctx context.Context, before time.Time) ([]Due, error) {
+	return s.repo.Due(ctx, before)
+}
+
+// Advance moves the auction past a deadline that has come: Scheduled → Active from StartsAt,
+// Active/Extended → Ended → settled from EndsAt (the hidden reserve is evaluated by End). It
+// returns the auction's next deadline, or the zero time when it has none left. Calling it
+// early, or again, changes nothing and returns the deadline, so a timer that fires before an
+// anti-sniping extension was known simply re-arms for the new end.
+func (s *Service) Advance(ctx context.Context, auctionID string) (time.Time, error) {
+	var next time.Time
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		var err error
+		next, err = advance(a, s.now(), func() (Outcome, error) {
+			return s.outcomes.HighBid(ctx, q, a.details.ID)
+		})
+		return err
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	s.publish(ctx, a.TakeEvents())
+	return next, nil
+}
+
+// advance is Advance's decision on an auction that is already locked; the Scheduler's tests
+// use it too, on auctions kept in memory. highBid is only called when bidding ends.
+func advance(a *Auction, now time.Time, highBid func() (Outcome, error)) (time.Time, error) {
+	if a.State() == StateScheduled {
+		if now.Before(a.details.StartsAt) {
+			return a.details.StartsAt, nil
+		}
+		if err := a.Start(now); err != nil {
+			return time.Time{}, err
+		}
+		// Falls through: after downtime longer than the whole auction, it also ends now.
+	}
+	switch a.State() {
+	case StateActive, StateExtended:
+		if now.Before(a.details.EndsAt) {
+			return a.details.EndsAt, nil
+		}
+		o, err := highBid()
+		if err != nil {
+			return time.Time{}, fmt.Errorf("auction: read the high bid: %w", err)
+		}
+		if err := a.End(now, o); err != nil {
+			return time.Time{}, err
+		}
+		if err := a.Settle(now); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return time.Time{}, nil
+}
+
+// AcceptBid is how a bid is placed (the bidding module calls it). With the auction row locked
+// it takes the bid's time, applies the anti-sniping rule (Auction.OnBid: refused once EndsAt
+// has passed, the end moved by 2 minutes for a bid in the last 2) and calls place to store
+// the bid in the same transaction. If place fails, nothing is saved.
+//
+// Because Advance takes the same lock, a bid and the end can't overlap: a bid locked first
+// moves EndsAt before the end looks at it, and a bid locked after the end finds the auction
+// ended. That is why the extension isn't done by a BidPlaced subscriber: an event handled
+// after the end timer has fired would come too late.
+func (s *Service) AcceptBid(ctx context.Context, auctionID string, place PlaceFunc) (Details, error) {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		at := s.now() // after the lock, so the order of bids and the end is the order of the lock
+		if err := a.OnBid(at); err != nil {
+			return err
+		}
+		return place(ctx, q, a.Details(), at)
+	})
+	if err != nil {
+		return Details{}, err
+	}
+	s.publish(ctx, a.TakeEvents())
+	return a.Details(), nil
+}
+
+// publish sends the events of a committed change. Delivery is best effort (see the event
+// catalog): a failure is logged and doesn't undo the change.
+func (s *Service) publish(ctx context.Context, events []eventbus.Event) {
+	for _, e := range events {
+		if err := s.bus.Publish(ctx, e); err != nil {
+			s.logger.ErrorContext(ctx, "auction: publish event", "event", e.EventName(), "err", err)
+		}
+	}
+}

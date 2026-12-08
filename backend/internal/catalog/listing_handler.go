@@ -34,6 +34,9 @@ type listingSummary struct {
 	BuyNowPrice     int64     `json:"buyNowPrice,omitempty"`
 	RejectionReason string    `json:"rejectionReason,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`
+	// The auction window: the seller's proposal, the confirmed one after approval.
+	StartsAt time.Time `json:"startsAt,omitzero"`
+	EndsAt   time.Time `json:"endsAt,omitzero"`
 }
 
 func toListingSummary(l Listing) listingSummary {
@@ -42,7 +45,7 @@ func toListingSummary(l Listing) listingSummary {
 		ID: c.ID, Status: c.Status, Type: string(l.Type()), Title: c.Title, SellerID: c.SellerID,
 		CategoryID: c.CategoryID, Currency: string(p.Currency), StartPrice: p.Start,
 		ReservePrice: p.Reserve, BuyNowPrice: p.BuyNow, RejectionReason: c.RejectionReason,
-		CreatedAt: c.CreatedAt.UTC(),
+		CreatedAt: c.CreatedAt.UTC(), StartsAt: c.Schedule.StartsAt, EndsAt: c.Schedule.EndsAt,
 	}
 }
 
@@ -235,13 +238,28 @@ func (h *Handler) ReviewQueue(w http.ResponseWriter, r *http.Request) {
 	}{out})
 }
 
+// approveRequest is the optional body of POST /api/admin/listings/{listingID}/approve: the
+// auction window the admin confirms. Without a body (or with both times empty) the seller's
+// proposal is kept, or the default window is used.
+type approveRequest struct {
+	StartsAt time.Time `json:"startsAt"`
+	EndsAt   time.Time `json:"endsAt"`
+}
+
 // Approve handles POST /api/admin/listings/{listingID}/approve: 200 + the approved listing.
 func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 	id, ok := identity(w, r)
 	if !ok {
 		return
 	}
-	l, err := h.svc.Approve(r.Context(), chi.URLParam(r, "listingID"), id.UserID)
+	var req approveRequest
+	// An empty body is allowed: the first Decode then returns io.EOF.
+	if err := httpx.DecodeJSON(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	sched := Schedule{StartsAt: req.StartsAt, EndsAt: req.EndsAt}
+	l, err := h.svc.Approve(r.Context(), chi.URLParam(r, "listingID"), id.UserID, sched)
 	if err != nil {
 		h.writeError(w, r, err)
 		return

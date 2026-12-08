@@ -51,6 +51,9 @@ type Core struct {
 	CreatedAt       time.Time
 	Status          Status
 	RejectionReason string // set while Status is StatusRejected
+	// Schedule is the auction window: proposed by the seller, set for good on approval. Zero
+	// when not proposed yet; always zero for a buy-it-now listing.
+	Schedule Schedule
 }
 
 // Prices is the flat, storable form of a listing's prices: minor units in Currency, 0 = not
@@ -126,6 +129,7 @@ func NewListing(t ListingType, core Core, p Prices) (Listing, error) {
 func checkCore(c Core, errs ValidationError) Core {
 	c.Title = strings.TrimSpace(c.Title)
 	c.Description = strings.TrimSpace(c.Description)
+	c.Schedule = c.Schedule.UTC()
 	if n := utf8.RuneCountInString(c.Title); n == 0 || n > maxTitleLen {
 		errs["title"] = fmt.Sprintf("must be 1 to %d characters", maxTitleLen)
 	}
@@ -183,6 +187,7 @@ func (EnglishAuctionFactory) New(core Core, p Prices) (Listing, error) {
 	checkPrice("startPrice", p.Start, errs)
 	requireUnset("reservePrice", p.Reserve, TypeEnglishAuction, errs)
 	requireUnset("buyNowPrice", p.BuyNow, TypeEnglishAuction, errs)
+	checkScheduleShape(core.Schedule, errs)
 	if err := errs.orNil(); err != nil {
 		return nil, err
 	}
@@ -230,6 +235,7 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 		errs["reservePrice"] = "must be higher than the start price"
 	}
 	requireUnset("buyNowPrice", p.BuyNow, TypeReserveAuction, errs)
+	checkScheduleShape(core.Schedule, errs)
 	if err := errs.orNil(); err != nil {
 		return nil, err
 	}
@@ -276,6 +282,9 @@ func (BuyItNowFactory) New(core Core, p Prices) (Listing, error) {
 	checkPrice("buyNowPrice", p.BuyNow, errs)
 	requireUnset("startPrice", p.Start, TypeBuyItNow, errs)
 	requireUnset("reservePrice", p.Reserve, TypeBuyItNow, errs)
+	if !core.Schedule.IsZero() {
+		errs["startsAt"] = "is not allowed for buy_it_now: it has no auction"
+	}
 	if err := errs.orNil(); err != nil {
 		return nil, err
 	}

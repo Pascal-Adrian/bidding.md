@@ -19,6 +19,7 @@ class "CarListingBuilder" as Builder <<ConcreteBuilder>> {
   -now() time.Time
   +Seller(userID) *CarListingBuilder
   +Sale(t, p) *CarListingBuilder
+  +Schedule(s catalog.Schedule) *CarListingBuilder
   +Make(name) / Model(name) / Year(y)
   +MileageKm(km) / Fuel(f) / Gearbox(g)
   +Drivetrain(d) / Body(slug) / Engine(cc, hp)

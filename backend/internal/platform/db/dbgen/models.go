@@ -11,6 +11,58 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AuctionState string
+
+const (
+	AuctionStateScheduled          AuctionState = "scheduled"
+	AuctionStateActive             AuctionState = "active"
+	AuctionStateExtended           AuctionState = "extended"
+	AuctionStateEnded              AuctionState = "ended"
+	AuctionStateAwaitingCompletion AuctionState = "awaiting_completion"
+	AuctionStateNegotiation        AuctionState = "negotiation"
+	AuctionStateBuyerBackedOut     AuctionState = "buyer_backed_out"
+	AuctionStateSecondChanceOffer  AuctionState = "second_chance_offer"
+	AuctionStateSold               AuctionState = "sold"
+	AuctionStateUnsold             AuctionState = "unsold"
+	AuctionStateRelisted           AuctionState = "relisted"
+	AuctionStateCancelled          AuctionState = "cancelled"
+)
+
+func (e *AuctionState) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AuctionState(s)
+	case string:
+		*e = AuctionState(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AuctionState: %T", src)
+	}
+	return nil
+}
+
+type NullAuctionState struct {
+	AuctionState AuctionState
+	Valid        bool // Valid is true if AuctionState is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAuctionState) Scan(value interface{}) error {
+	if value == nil {
+		ns.AuctionState, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AuctionState.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAuctionState) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AuctionState), nil
+}
+
 type CarColor string
 
 const (
@@ -451,6 +503,19 @@ func (ns NullVerificationChannel) Value() (driver.Value, error) {
 	return string(ns.VerificationChannel), nil
 }
 
+type Auction struct {
+	ID         pgtype.UUID
+	ListingID  pgtype.UUID
+	State      AuctionState
+	StartsAt   pgtype.Timestamptz
+	EndsAt     pgtype.Timestamptz
+	BuyerID    pgtype.UUID
+	PriceMinor pgtype.Int8
+	ReserveMet pgtype.Bool
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
 type Car struct {
 	ListingID  pgtype.UUID
 	Make       string
@@ -497,6 +562,8 @@ type Listing struct {
 	ReviewedBy      pgtype.UUID
 	UpdatedAt       pgtype.Timestamptz
 	PriceEurMinor   int64
+	AuctionStartsAt pgtype.Timestamptz
+	AuctionEndsAt   pgtype.Timestamptz
 }
 
 type ListingPhoto struct {

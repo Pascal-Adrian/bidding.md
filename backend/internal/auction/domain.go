@@ -47,6 +47,8 @@ var (
 	// ErrInvalid: bad input for a new auction or a transition (missing IDs, wrong currency,
 	// wrong price, …). The state did not change.
 	ErrInvalid = errors.New("auction: invalid")
+	// ErrNotFound: no auction with that ID.
+	ErrNotFound = errors.New("auction: not found")
 )
 
 // Details is the plain data of an auction, everything but its state. Seller and currency are
@@ -58,6 +60,9 @@ type Details struct {
 	Currency  money.Currency
 	StartsAt  time.Time
 	EndsAt    time.Time // moves later with each extension
+	// Reserve is the listing's hidden reserve; zero Amount = no reserve. It never leaves this
+	// module: events and buyers only learn ReserveMet.
+	Reserve money.Money
 
 	// Set when the auction ends with bids.
 	BuyerID    string      // the high bidder; the next bidder after a second-chance offer
@@ -66,11 +71,11 @@ type Details struct {
 }
 
 // Outcome is what bidding reports when an auction ends. The auction module doesn't read bids
-// itself; the caller passes the result in.
+// itself; the caller passes the result in. Whether the hidden reserve was met is decided by
+// the auction (End), which is the only one that knows the reserve.
 type Outcome struct {
 	HighBidderID string      // "" = there were no bids
 	HighBid      money.Money // in the auction's currency
-	ReserveMet   bool        // always true without a reserve; ignored without bids
 }
 
 // Auction is the State pattern's Context. Every operation is handed to the current state,
@@ -84,25 +89,51 @@ type Auction struct {
 }
 
 // NewScheduled returns an auction for an approved listing, in the Scheduled state.
-func NewScheduled(listingID, sellerID string, currency money.Currency, startsAt, endsAt time.Time) (*Auction, error) {
-	switch {
-	case listingID == "" || sellerID == "":
-		return nil, fmt.Errorf("%w: listing and seller are required", ErrInvalid)
-	case !currency.Valid():
-		return nil, fmt.Errorf("%w: currency %q", ErrInvalid, currency)
-	case startsAt.IsZero() || !endsAt.After(startsAt):
-		return nil, fmt.Errorf("%w: the end must be after the start", ErrInvalid)
+// reserveMinor is the hidden reserve in minor units of currency; 0 = no reserve.
+func NewScheduled(listingID, sellerID string, currency money.Currency, reserveMinor int64, startsAt, endsAt time.Time) (*Auction, error) {
+	d := Details{
+		ListingID: listingID,
+		SellerID:  sellerID,
+		Currency:  currency,
+		StartsAt:  startsAt.UTC(),
+		EndsAt:    endsAt.UTC(),
+		Reserve:   money.Money{Amount: reserveMinor, Currency: currency},
 	}
-	return &Auction{
-		details: Details{
-			ListingID: listingID,
-			SellerID:  sellerID,
-			Currency:  currency,
-			StartsAt:  startsAt.UTC(),
-			EndsAt:    endsAt.UTC(),
-		},
-		state: scheduled{},
-	}, nil
+	if err := checkDetails(d); err != nil {
+		return nil, err
+	}
+	return &Auction{details: d, state: scheduled{}}, nil
+}
+
+// Restore rebuilds a stored auction in its saved state (the repository uses it). It records
+// no event: nothing happened, it was only loaded.
+func Restore(d Details, name StateName) (*Auction, error) {
+	st, ok := statesByName[name]
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown state %q", ErrInvalid, name)
+	}
+	if d.ID == "" {
+		return nil, fmt.Errorf("%w: a stored auction needs its ID", ErrInvalid)
+	}
+	if err := checkDetails(d); err != nil {
+		return nil, err
+	}
+	return &Auction{details: d, state: st}, nil
+}
+
+// checkDetails checks what every auction needs, new or stored.
+func checkDetails(d Details) error {
+	switch {
+	case d.ListingID == "" || d.SellerID == "":
+		return fmt.Errorf("%w: listing and seller are required", ErrInvalid)
+	case !d.Currency.Valid():
+		return fmt.Errorf("%w: currency %q", ErrInvalid, d.Currency)
+	case d.StartsAt.IsZero() || !d.EndsAt.After(d.StartsAt):
+		return fmt.Errorf("%w: the end must be after the start", ErrInvalid)
+	case d.Reserve.Amount < 0 || d.Reserve.Currency != d.Currency:
+		return fmt.Errorf("%w: reserve %s", ErrInvalid, d.Reserve)
+	}
+	return nil
 }
 
 // Details returns a copy of the auction's data.

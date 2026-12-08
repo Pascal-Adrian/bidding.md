@@ -1,12 +1,12 @@
 @startuml auction
-' Class diagram of backend/internal/auction (lifecycle only; repository and scheduler next).
-' The concrete states are in patterns/state.puml.
-' Go → UML: struct → class, interface → «interface», embedding → composition.
+' Class diagram of backend/internal/auction. The concrete states are in patterns/state.puml.
+' Go → UML: struct → class, interface → «interface», embedding → composition,
+' func type → class with one operation.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title auction — lifecycle (State pattern)
+title auction — lifecycle (State), service, repository and scheduler
 
 package auction {
   class Auction <<Context>> {
@@ -14,7 +14,8 @@ package auction {
     -state State
     -events []eventbus.Event
     --
-    +NewScheduled(listingID, sellerID, currency, startsAt, endsAt) (*Auction, error)
+    +NewScheduled(listingID, sellerID, currency, reserveMinor, startsAt, endsAt) (*Auction, error)
+    +Restore(d Details, name StateName) (*Auction, error)
     +Start / OnBid / End / Settle / Sell / BackOut
     +OfferSecondChance / MarkUnsold / Relist / Cancel
     +State() StateName
@@ -25,6 +26,7 @@ package auction {
     +ID, ListingID, SellerID string
     +Currency money.Currency
     +StartsAt, EndsAt time.Time
+    +Reserve money.Money
     +BuyerID string
     +Price money.Money
     +ReserveMet bool
@@ -32,7 +34,6 @@ package auction {
   class Outcome {
     +HighBidderID string
     +HighBid money.Money
-    +ReserveMet bool
   }
   interface State <<interface>> {
     +Name() StateName
@@ -46,11 +47,58 @@ package auction {
   class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nBuyerBackedOut, SecondChanceOffered,\nAuctionSold, AuctionUnsold,\nAuctionRelisted, AuctionCancelled" as Events {
     +EventName() string
   }
+
+  class Service {
+    -repo Repository
+    -outcomes Outcomes
+    -bus eventbus.Publisher
+    {field} -now func() time.Time
+    +SubscribeListingApproved(sub) error
+    +Due(ctx, before) ([]Due, error)
+    +Advance(ctx, auctionID) (time.Time, error)
+    +AcceptBid(ctx, auctionID, place PlaceFunc) (Details, error)
+  }
+  interface Outcomes <<interface>> {
+    +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)
+  }
+  class NoBids
+  class PlaceFunc <<func>> {
+    +(ctx, q dbgen.DBTX, d Details, at time.Time) error
+  }
+  interface Repository <<interface>> {
+    +Create(ctx, listingID, startsAt, endsAt) (bool, error)
+    +ByListing(ctx, listingID) (*Auction, error)
+    +Change(ctx, id, change ChangeFunc) (*Auction, error)
+    +Due(ctx, before) ([]Due, error)
+  }
+  class PostgresRepository {
+    -db DB
+    -q *dbgen.Queries
+  }
+  class Due {
+    +AuctionID string
+    +At time.Time
+  }
+  interface Lifecycle <<interface>> {
+    +Due(ctx, before) ([]Due, error)
+    +Advance(ctx, auctionID) (time.Time, error)
+  }
+  class Scheduler {
+    -lc Lifecycle
+    -interval time.Duration
+    -timers map[string]armedTimer
+    -running sync.WaitGroup
+    +Run(ctx)
+    -sweep(ctx)
+    -arm(ctx, id, at)
+    -fire(ctx, id, at)
+  }
 }
 
 interface "eventbus.Event" as Event <<interface>> {
   +EventName() string
 }
+class "catalog.ListingApproved" as ListingApproved <<event>>
 
 Auction *-- Details
 Auction o--> State
@@ -59,4 +107,15 @@ Auction ..> Events : records
 State ..> StateName
 Events *-- Ref
 Events ..|> Event
+
+Service --> Repository
+Service --> Outcomes
+Service ..> PlaceFunc
+Service ..> Auction : changes under the row lock
+Service ..> ListingApproved : subscribes
+NoBids ..|> Outcomes
+PostgresRepository ..|> Repository
+Repository ..> Due
+Service ..|> Lifecycle
+Scheduler --> Lifecycle : time.Ticker sweep,\ntime.AfterFunc per auction
 @enduml

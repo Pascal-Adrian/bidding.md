@@ -68,8 +68,9 @@ type Repository interface {
 	// pending_review: ErrNotEditable if it isn't editable, a ValidationError if it has too few
 	// photos. It locks the listing like the photo writes, so it can't race with them.
 	SubmitListing(ctx context.Context, id, sellerID string, minPhotos int) (Listing, error)
-	// ReviewListing moves a pending_review listing to approved or rejected.
-	ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error)
+	// ReviewListing moves a pending_review listing to approved or rejected. A non-zero sched
+	// replaces the listing's auction window (approval); a zero one keeps it.
+	ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string, sched Schedule) (Listing, error)
 	// ListingsBySeller returns the seller's listings, newest first.
 	ListingsBySeller(ctx context.Context, sellerID string) ([]Listing, error)
 	// ListingsByStatus returns listings in a status, oldest submission first (at most 200).

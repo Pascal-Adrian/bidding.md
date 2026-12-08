@@ -13,8 +13,12 @@ import (
 var (
 	startsAt = time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
 	endsAt   = startsAt.Add(7 * 24 * time.Hour)
-	highBid  = money.Money{Amount: 1_200_000, Currency: money.EUR} // €12 000
+	highBid  = money.Money{Amount: 1_200_000, Currency: money.EUR} // €12 000, exactly the reserve
+	lowBid   = money.Money{Amount: 1_150_000, Currency: money.EUR} // below the reserve
 )
+
+// reserveMinor is the test auction's hidden reserve (€12 000).
+const reserveMinor = 1_200_000
 
 const (
 	seller     = "seller-1"
@@ -24,7 +28,7 @@ const (
 
 func newAuction(t *testing.T) *Auction {
 	t.Helper()
-	a, err := NewScheduled("listing-1", seller, money.EUR, startsAt, endsAt)
+	a, err := NewScheduled("listing-1", seller, money.EUR, reserveMinor, startsAt, endsAt)
 	if err != nil {
 		t.Fatalf("NewScheduled: %v", err)
 	}
@@ -37,7 +41,7 @@ func newAuction(t *testing.T) *Auction {
 var ops = map[string]func(a *Auction) error{
 	"start":  func(a *Auction) error { return a.Start(a.Details().StartsAt) },
 	"onBid":  func(a *Auction) error { return a.OnBid(a.Details().EndsAt.Add(-time.Minute)) }, // late bid
-	"end":    func(a *Auction) error { return a.End(a.Details().EndsAt, Outcome{highBidder, highBid, true}) },
+	"end":    func(a *Auction) error { return a.End(a.Details().EndsAt, Outcome{highBidder, highBid}) },
 	"settle": func(a *Auction) error { return a.Settle(a.Details().EndsAt) },
 	"sell":   func(a *Auction) error { return a.Sell(a.Details().Price, a.Details().EndsAt) },
 	"backOut": func(a *Auction) error {
@@ -51,7 +55,7 @@ var ops = map[string]func(a *Auction) error{
 	"cancel":     func(a *Auction) error { return a.Cancel(a.Details().StartsAt) },
 
 	"endReserveNotMet": func(a *Auction) error {
-		return a.End(a.Details().EndsAt, Outcome{highBidder, highBid, false})
+		return a.End(a.Details().EndsAt, Outcome{highBidder, lowBid})
 	},
 	"endNoBids": func(a *Auction) error { return a.End(a.Details().EndsAt, Outcome{}) },
 }
@@ -167,20 +171,23 @@ func TestNewScheduled(t *testing.T) {
 		name            string
 		listing, seller string
 		currency        money.Currency
+		reserve         int64
 		starts, ends    time.Time
 		wantErr         bool
 	}{
-		{"valid", "l", "s", money.MDL, startsAt, endsAt, false},
-		{"no listing", "", "s", money.EUR, startsAt, endsAt, true},
-		{"no seller", "l", "", money.EUR, startsAt, endsAt, true},
-		{"unknown currency", "l", "s", "GBP", startsAt, endsAt, true},
-		{"no start", "l", "s", money.EUR, time.Time{}, endsAt, true},
-		{"ends at start", "l", "s", money.EUR, startsAt, startsAt, true},
-		{"ends before start", "l", "s", money.EUR, endsAt, startsAt, true},
+		{"valid", "l", "s", money.MDL, 0, startsAt, endsAt, false},
+		{"with a reserve", "l", "s", money.EUR, 500_000, startsAt, endsAt, false},
+		{"negative reserve", "l", "s", money.EUR, -1, startsAt, endsAt, true},
+		{"no listing", "", "s", money.EUR, 0, startsAt, endsAt, true},
+		{"no seller", "l", "", money.EUR, 0, startsAt, endsAt, true},
+		{"unknown currency", "l", "s", "GBP", 0, startsAt, endsAt, true},
+		{"no start", "l", "s", money.EUR, 0, time.Time{}, endsAt, true},
+		{"ends at start", "l", "s", money.EUR, 0, startsAt, startsAt, true},
+		{"ends before start", "l", "s", money.EUR, 0, endsAt, startsAt, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := NewScheduled(tt.listing, tt.seller, tt.currency, tt.starts, tt.ends)
+			a, err := NewScheduled(tt.listing, tt.seller, tt.currency, tt.reserve, tt.starts, tt.ends)
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalid) {
 					t.Fatalf("err = %v, want ErrInvalid", err)
@@ -194,6 +201,44 @@ func TestNewScheduled(t *testing.T) {
 				t.Errorf("state = %s, want scheduled", a.State())
 			}
 		})
+	}
+}
+
+// TestNoReserveAlwaysSells: without a reserve any winning bid is a sale (seller must sell).
+func TestNoReserveAlwaysSells(t *testing.T) {
+	a, err := NewScheduled("l", seller, money.EUR, 0, startsAt, endsAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallest := money.Money{Amount: 1, Currency: money.EUR}
+	if err := a.Start(startsAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.End(endsAt, Outcome{highBidder, smallest}); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Details().ReserveMet {
+		t.Fatal("ReserveMet = false without a reserve")
+	}
+	if err := a.Settle(endsAt); err != nil || a.State() != StateAwaitingCompletion {
+		t.Errorf("Settle: %v, state %s; want awaiting_completion", err, a.State())
+	}
+}
+
+// TestRestore: a stored auction comes back in its state, without events; bad rows are refused.
+func TestRestore(t *testing.T) {
+	d := auctionIn(t, StateExtended).Details()
+	d.ID = "auction-1"
+	a, err := Restore(d, StateExtended)
+	if err != nil || a.State() != StateExtended || a.Details() != d || len(a.TakeEvents()) != 0 {
+		t.Fatalf("Restore = %v, %v; want the same extended auction, no events", a, err)
+	}
+	if _, err := Restore(d, "paused"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown state error = %v, want ErrInvalid", err)
+	}
+	d.ID = ""
+	if _, err := Restore(d, StateActive); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no ID error = %v, want ErrInvalid", err)
 	}
 }
 
@@ -253,12 +298,13 @@ func TestEndAndSettle(t *testing.T) {
 		wantSettled StateName
 		wantEvent   string
 	}{
-		{"reserve met", endsAt, Outcome{highBidder, highBid, true}, nil, StateAwaitingCompletion, "auction.won"},
-		{"reserve not met", endsAt, Outcome{highBidder, highBid, false}, nil, StateNegotiation, "auction.reserve_not_met"},
+		{"bid at the reserve", endsAt, Outcome{highBidder, highBid}, nil, StateAwaitingCompletion, "auction.won"},
+		{"bid above the reserve", endsAt, Outcome{highBidder, money.Money{Amount: 1_500_000, Currency: money.EUR}}, nil, StateAwaitingCompletion, "auction.won"},
+		{"reserve not met", endsAt, Outcome{highBidder, lowBid}, nil, StateNegotiation, "auction.reserve_not_met"},
 		{"no bids", endsAt.Add(time.Minute), Outcome{}, nil, StateUnsold, "auction.unsold"},
 		{"too early", endsAt.Add(-time.Second), Outcome{}, ErrTooEarly, "", ""},
-		{"bid in another currency", endsAt, Outcome{highBidder, money.Money{Amount: 1, Currency: money.USD}, true}, ErrInvalid, "", ""},
-		{"zero bid", endsAt, Outcome{highBidder, money.Money{Currency: money.EUR}, true}, ErrInvalid, "", ""},
+		{"bid in another currency", endsAt, Outcome{highBidder, money.Money{Amount: 1, Currency: money.USD}}, ErrInvalid, "", ""},
+		{"zero bid", endsAt, Outcome{highBidder, money.Money{Currency: money.EUR}}, ErrInvalid, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -300,8 +346,8 @@ func TestSellPrice(t *testing.T) {
 		{"winning bid", StateAwaitingCompletion, highBid, false},
 		{"not the winning bid", StateAwaitingCompletion, eur(highBid.Amount - 1), true},
 		{"negotiated above the high bid", StateNegotiation, eur(1_350_000), false},
-		{"negotiated at the high bid", StateNegotiation, highBid, false},
-		{"negotiated below the high bid", StateNegotiation, eur(highBid.Amount - 1), true},
+		{"negotiated at the high bid", StateNegotiation, lowBid, false},
+		{"negotiated below the high bid", StateNegotiation, eur(lowBid.Amount - 1), true},
 		{"negotiated in another currency", StateNegotiation, money.Money{Amount: 2_000_000, Currency: money.USD}, true},
 		{"second-chance offer", StateSecondChanceOffer, eur(1_100_000), false},
 		{"not the offer", StateSecondChanceOffer, highBid, true},

@@ -3,13 +3,16 @@ package catalog
 import "time"
 
 // ListingApproved is published after an admin approved a listing (pending_review → approved).
-// Planned subscribers: notification ("listing approved" to the seller), auction (schedules the
-// auction), search (indexes the listing).
+// Subscribers: auction (creates the scheduled auction); planned: notification ("listing
+// approved" to the seller), search (indexes the listing).
 type ListingApproved struct {
 	ListingID  string
 	SellerID   string
 	ReviewerID string
 	ApprovedAt time.Time // UTC
+	// The confirmed auction window (UTC); both zero for a buy-it-now listing.
+	AuctionStartsAt time.Time
+	AuctionEndsAt   time.Time
 }
 
 func (ListingApproved) EventName() string { return "catalog.listing_approved" }

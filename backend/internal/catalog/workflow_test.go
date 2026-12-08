@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -229,14 +230,14 @@ func TestSubmitAndReview(t *testing.T) {
 		t.Errorf("ReviewQueue(sold) error = %v, want ValidationError", err)
 	}
 
-	approved, err := f.svc.Approve(ctx, id, f.admin.UserID)
+	approved, err := f.svc.Approve(ctx, id, f.admin.UserID, Schedule{})
 	if err != nil || approved.Core().Status != StatusApproved {
 		t.Fatalf("Approve = %v, %v", approved, err)
 	}
-	if _, err := f.svc.Approve(ctx, id, f.admin.UserID); !errors.Is(err, ErrNotPendingReview) {
+	if _, err := f.svc.Approve(ctx, id, f.admin.UserID, Schedule{}); !errors.Is(err, ErrNotPendingReview) {
 		t.Errorf("second Approve error = %v, want ErrNotPendingReview", err)
 	}
-	if _, err := f.svc.Approve(ctx, "00000000-0000-0000-0000-000000000000", f.admin.UserID); !errors.Is(err, ErrNotFound) {
+	if _, err := f.svc.Approve(ctx, "00000000-0000-0000-0000-000000000000", f.admin.UserID, Schedule{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Approve(unknown) error = %v, want ErrNotFound", err)
 	}
 
@@ -246,6 +247,14 @@ func TestSubmitAndReview(t *testing.T) {
 	e, ok := f.bus.events[0].(ListingApproved)
 	if !ok || e.ListingID != id || e.SellerID != f.seller.UserID || e.ReviewerID != f.admin.UserID || e.ApprovedAt.IsZero() {
 		t.Errorf("event = %#v, want ListingApproved for %s", f.bus.events[0], id)
+	}
+	// The seller proposed no window, so approval stored the default one and announced it.
+	sched := approved.Core().Schedule
+	if want := DefaultSchedule(time.Now()); sched != want {
+		t.Errorf("approved schedule = %+v, want the default %+v", sched, want)
+	}
+	if e.AuctionStartsAt != sched.StartsAt || e.AuctionEndsAt != sched.EndsAt {
+		t.Errorf("event window = %s–%s, want %s–%s", e.AuctionStartsAt, e.AuctionEndsAt, sched.StartsAt, sched.EndsAt)
 	}
 }
 

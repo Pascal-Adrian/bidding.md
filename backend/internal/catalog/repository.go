@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -83,6 +84,8 @@ func (r *PostgresRepository) CreateListing(ctx context.Context, l Listing) (List
 		ReserveMinor:    optional(p.Reserve),
 		BuyNowMinor:     optional(p.BuyNow),
 		PriceEurMinor:   priceEUR,
+		AuctionStartsAt: optionalTime(core.Schedule.StartsAt),
+		AuctionEndsAt:   optionalTime(core.Schedule.EndsAt),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("catalog: create listing: %w", err)
@@ -125,6 +128,8 @@ func (r *PostgresRepository) UpdateListing(ctx context.Context, id string, l Lis
 		ReserveMinor:    optional(p.Reserve),
 		BuyNowMinor:     optional(p.BuyNow),
 		PriceEurMinor:   priceEUR,
+		AuctionStartsAt: optionalTime(core.Schedule.StartsAt),
+		AuctionEndsAt:   optionalTime(core.Schedule.EndsAt),
 	})
 	return oneListing("update listing", row, err)
 }
@@ -182,7 +187,7 @@ func (r *PostgresRepository) SubmitListing(ctx context.Context, id, sellerID str
 	return toListing(row)
 }
 
-func (r *PostgresRepository) ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string) (Listing, error) {
+func (r *PostgresRepository) ReviewListing(ctx context.Context, id, reviewerID string, to Status, reason string, sched Schedule) (Listing, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return nil, err
@@ -193,6 +198,7 @@ func (r *PostgresRepository) ReviewListing(ctx context.Context, id, reviewerID s
 	}
 	row, err := r.q.ReviewListing(ctx, dbgen.ReviewListingParams{
 		ID: uid, ReviewedBy: rid, Status: dbgen.ListingStatus(to), RejectionReason: reason,
+		AuctionStartsAt: optionalTime(sched.StartsAt), AuctionEndsAt: optionalTime(sched.EndsAt),
 	})
 	return oneListing("review listing", row, err)
 }
@@ -434,6 +440,7 @@ func toListing(row dbgen.Listing) (Listing, error) {
 		CreatedAt:       row.CreatedAt.Time,
 		Status:          Status(row.Status),
 		RejectionReason: row.RejectionReason,
+		Schedule:        Schedule{StartsAt: row.AuctionStartsAt.Time, EndsAt: row.AuctionEndsAt.Time}, // zero when NULL
 	}, Prices{
 		Currency: money.Currency(row.Currency),
 		Start:    row.StartPriceMinor.Int64, // 0 when NULL
@@ -449,6 +456,11 @@ func toListing(row dbgen.Listing) (Listing, error) {
 // optional maps "0 = not set" to SQL NULL.
 func optional(minor int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: minor, Valid: minor != 0}
+}
+
+// optionalTime maps the zero time to SQL NULL.
+func optionalTime(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t, Valid: !t.IsZero()}
 }
 
 // parseIDs parses a listing ID and a seller ID (see parseUUID).

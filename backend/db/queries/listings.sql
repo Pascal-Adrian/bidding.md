@@ -1,7 +1,8 @@
 -- name: CreateListing :one
 INSERT INTO listings (seller_id, category_id, type, title, description, currency,
-                      start_price_minor, reserve_minor, buy_now_minor, price_eur_minor)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                      start_price_minor, reserve_minor, buy_now_minor, price_eur_minor,
+                      auction_starts_at, auction_ends_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 RETURNING *;
 
 -- name: GetListing :one
@@ -12,7 +13,8 @@ SELECT * FROM listings WHERE id = $1;
 UPDATE listings
 SET category_id = @category_id, type = @type, title = @title, description = @description,
     currency = @currency, start_price_minor = @start_price_minor, reserve_minor = @reserve_minor,
-    buy_now_minor = @buy_now_minor, price_eur_minor = @price_eur_minor, updated_at = now()
+    buy_now_minor = @buy_now_minor, price_eur_minor = @price_eur_minor,
+    auction_starts_at = @auction_starts_at, auction_ends_at = @auction_ends_at, updated_at = now()
 WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected')
 RETURNING *;
 
@@ -33,9 +35,12 @@ RETURNING *;
 
 -- name: ReviewListing :one
 -- pending_review → approved or rejected. No row: the listing isn't waiting for review.
+-- Approval passes the confirmed auction window; NULL (reject, buy-it-now) keeps the column.
 UPDATE listings
 SET status = @status, rejection_reason = @rejection_reason, reviewed_at = now(),
-    reviewed_by = @reviewed_by, updated_at = now()
+    reviewed_by = @reviewed_by, updated_at = now(),
+    auction_starts_at = coalesce(sqlc.narg('auction_starts_at'), auction_starts_at),
+    auction_ends_at = coalesce(sqlc.narg('auction_ends_at'), auction_ends_at)
 WHERE id = @id AND status = 'pending_review'
 RETURNING *;
 

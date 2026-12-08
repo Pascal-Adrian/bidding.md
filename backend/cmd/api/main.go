@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
@@ -79,6 +81,26 @@ func run(ctx context.Context) error {
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
 	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
 
+	// Auctions: created on ListingApproved, started and ended by the scheduler. NoBids until
+	// the bidding module exists (every auction ends unsold).
+	auctions := auction.NewService(auction.NewPostgresRepository(pool), auction.NoBids{}, bus, logger)
+	if err := auctions.SubscribeListingApproved(bus); err != nil {
+		return err
+	}
+	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
+	schedulerDone := make(chan struct{})
+	go func() {
+		defer close(schedulerDone)
+		auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx)
+	}()
+	// Stops the scheduler and waits for a transition in flight. Called before the bus drains;
+	// deferred too, so an early return still stops it before the pool closes.
+	stopScheduler := sync.OnceFunc(func() {
+		cancelScheduler()
+		<-schedulerDone
+	})
+	defer stopScheduler()
+
 	deps := routerDeps{
 		DB:       pool,
 		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
@@ -122,8 +144,9 @@ func run(ctx context.Context) error {
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
 	}
-	// Drain the bus after HTTP (no more requests can publish) and before the pool closes
-	// (subscribers may still need the database).
+	// Drain the bus after HTTP and the scheduler (nothing can publish any more) and before the
+	// pool closes (subscribers may still need the database).
+	stopScheduler()
 	if err := bus.Shutdown(shutdownCtx); err != nil {
 		return err
 	}

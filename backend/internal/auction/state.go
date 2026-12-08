@@ -49,6 +49,15 @@ type State interface {
 	cancel(a *Auction, now time.Time) error
 }
 
+// statesByName maps a stored state name back to its state (Restore).
+var statesByName = map[StateName]State{
+	StateScheduled: scheduled{}, StateActive: active{}, StateExtended: extended{},
+	StateEnded: ended{}, StateAwaitingCompletion: awaitingCompletion{},
+	StateNegotiation: negotiation{}, StateBuyerBackedOut: buyerBackedOut{},
+	StateSecondChanceOffer: secondChanceOffer{}, StateSold: sold{}, StateUnsold: unsold{},
+	StateRelisted: relisted{}, StateCancelled: cancelled{},
+}
+
 // refuseAll refuses every operation with ErrInvalidTransition.
 type refuseAll struct{}
 
@@ -112,7 +121,7 @@ func extendIfLate(a *Auction, at time.Time) error {
 	return nil
 }
 
-// endBidding closes bidding and keeps the outcome for settle.
+// endBidding closes bidding, evaluates the hidden reserve and keeps the outcome for settle.
 func endBidding(a *Auction, now time.Time, o Outcome) error {
 	if now.Before(a.details.EndsAt) {
 		return fmt.Errorf("%w: ends at %s", ErrTooEarly, a.details.EndsAt.Format(time.RFC3339))
@@ -123,7 +132,8 @@ func endBidding(a *Auction, now time.Time, o Outcome) error {
 		}
 		a.details.BuyerID = o.HighBidderID
 		a.details.Price = o.HighBid
-		a.details.ReserveMet = o.ReserveMet
+		// No reserve (Amount 0): any bid sells. Same currency, checked above and at creation.
+		a.details.ReserveMet = o.HighBid.Amount >= a.details.Reserve.Amount
 	}
 	a.moveTo(ended{}, AuctionEnded{
 		Ref: a.ref(), EndedAt: now,

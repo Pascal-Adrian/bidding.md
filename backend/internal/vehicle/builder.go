@@ -73,6 +73,12 @@ func (b *CarListingBuilder) Sale(t catalog.ListingType, p catalog.Prices) *CarLi
 	return b
 }
 
+// Schedule sets the auction window the seller proposes (zero = approval picks the default).
+func (b *CarListingBuilder) Schedule(s catalog.Schedule) *CarListingBuilder {
+	b.core.Schedule = s
+	return b
+}
+
 func (b *CarListingBuilder) Make(name string) *CarListingBuilder {
 	b.car.Make = name
 	return b
@@ -192,6 +198,9 @@ func (b *CarListingBuilder) Build() (CarListing, error) {
 	} else {
 		errs["body"] = "must be a body type under Cars"
 	}
+
+	// A window being proposed must start in the future (the factory checks its shape).
+	catalog.CheckScheduleStart(core.Schedule, b.now(), catalog.ValidationError(errs))
 
 	listing, err := catalog.NewListing(b.listingType, core, b.prices) // Factory Method
 	var cerr catalog.ValidationError
