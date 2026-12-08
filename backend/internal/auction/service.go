@@ -32,8 +32,8 @@ type Locked struct {
 	At    time.Time
 }
 
-// PlaceFunc runs while the auction row is locked (AcceptBid, BuyNow, WithLock), with q in that
-// transaction. If it returns an error, the whole change is rolled back.
+// PlaceFunc runs while the auction row is locked (AcceptBid, BuyNow, AcceptRetraction), with q
+// in that transaction. If it returns an error, the whole change is rolled back.
 type PlaceFunc func(ctx context.Context, q dbgen.DBTX, l Locked) error
 
 // Service runs auctions: it creates them when a listing is approved, moves them past their
@@ -59,11 +59,12 @@ func (s *Service) SubscribeListingApproved(sub eventbus.Subscriber) error {
 	return eventbus.On(sub, "auction", s.onListingApproved)
 }
 
-// onListingApproved creates the scheduled auction with the window the admin confirmed. A
-// buy-it-now listing (no window) has no auction. A repeated event creates nothing.
+// onListingApproved creates the scheduled auction with the window the admin confirmed. Every
+// approved listing has a window (buy-it-now included), so an event without one is a bug in
+// the publisher and is refused. A repeated event creates nothing.
 func (s *Service) onListingApproved(ctx context.Context, e catalog.ListingApproved) error {
-	if e.AuctionStartsAt.IsZero() {
-		return nil
+	if e.AuctionStartsAt.IsZero() || e.AuctionEndsAt.IsZero() {
+		return fmt.Errorf("%w: listing %s: approved without an auction window", ErrInvalid, e.ListingID)
 	}
 	if !e.AuctionEndsAt.After(e.AuctionStartsAt) {
 		return fmt.Errorf("%w: listing %s: the end must be after the start", ErrInvalid, e.ListingID)
@@ -182,12 +183,24 @@ func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record 
 	return a.Details(), nil
 }
 
-// WithLock runs fn while the auction row is locked, without changing the auction: for work
-// that must not overlap a bid or the end, such as retracting a bid (bidding). It returns the
-// auction's details.
-func (s *Service) WithLock(ctx context.Context, auctionID string, fn PlaceFunc) (Details, error) {
+// AcceptRetraction is how a bid is retracted (the bidding module calls it). With the auction
+// row locked it calls retract, which withdraws the bid in the same transaction; then it reads
+// the standing high bid (Outcomes) in that transaction too. When no bid stands any more, the
+// auction is again one without bids (Auction.OnBidsWithdrawn), so a buy-now price is available
+// again: otherwise anyone could switch buy-now off for good by bidding and retracting.
+func (s *Service) AcceptRetraction(ctx context.Context, auctionID string, retract PlaceFunc) (Details, error) {
 	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
-		return fn(ctx, q, Locked{Details: a.Details(), State: a.State(), At: s.now()})
+		if err := retract(ctx, q, Locked{Details: a.Details(), State: a.State(), At: s.now()}); err != nil {
+			return err
+		}
+		o, err := s.outcomes.HighBid(ctx, q, a.details.ID)
+		if err != nil {
+			return fmt.Errorf("auction: read the high bid: %w", err)
+		}
+		if o.HighBidderID == "" {
+			return a.OnBidsWithdrawn()
+		}
+		return nil
 	})
 	if err != nil {
 		return Details{}, err

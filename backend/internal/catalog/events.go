@@ -10,7 +10,8 @@ type ListingApproved struct {
 	SellerID   string
 	ReviewerID string
 	ApprovedAt time.Time // UTC
-	// The confirmed auction window (UTC); both zero for a buy-it-now listing.
+	// The confirmed auction window (UTC). Every approved listing has one, buy-it-now included
+	// (Service.Approve uses the admin's, the seller's or the default window).
 	AuctionStartsAt time.Time
 	AuctionEndsAt   time.Time
 }

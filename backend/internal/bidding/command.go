@@ -128,7 +128,7 @@ type Command interface {
 	// It returns the Record to log and the event to publish after the commit.
 	Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error)
 	// lock picks the auction operation the command runs under: a placed bid takes the
-	// anti-sniping rule (AcceptBid), a retraction only the lock (WithLock).
+	// anti-sniping rule (AcceptBid), a retraction may reopen buy-now (AcceptRetraction).
 	lock(a Auctions) lockFunc
 }
 
@@ -191,7 +191,7 @@ type RetractBid struct {
 }
 
 func (c RetractBid) AuctionID() string        { return c.Auction }
-func (c RetractBid) lock(a Auctions) lockFunc { return a.WithLock }
+func (c RetractBid) lock(a Auctions) lockFunc { return a.AcceptRetraction }
 
 func (c RetractBid) Execute(_ context.Context, ex *Execution) (Record, eventbus.Event, error) {
 	a := ex.Auction

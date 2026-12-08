@@ -26,14 +26,14 @@ note right of link
 end note
 
 package "ConcreteHandlers (DefaultChain order)" {
-  class "1. AuctionOpen" as AO <<ConcreteHandler>> {
-    +Handle() : active/extended, At < EndsAt
-  }
-  class "2. BidderVerified" as BV <<ConcreteHandler>> {
+  class "1. BidderVerified" as BV <<ConcreteHandler>> {
     +Handle() : email + phone verified
   }
-  class "3. NotSeller" as NS <<ConcreteHandler>> {
+  class "2. NotSeller" as NS <<ConcreteHandler>> {
     +Handle() : bidder ≠ seller
+  }
+  class "3. AuctionOpen" as AO <<ConcreteHandler>> {
+    +Handle() : active/extended, At < EndsAt
   }
   class "4. MinimumIncrement" as MI <<ConcreteHandler>> {
     +Increments *IncrementSchedule
@@ -58,7 +58,7 @@ class "Chain / DefaultChain" as Builder <<func>> {
   +DefaultChain(increments, rates) BidHandler
 }
 
-class "bidding service (next step)" as Client <<Client>>
+class "PlaceBid.Execute (Command)" as Client <<Client>>
 
 interface IncrementStrategy <<interface>> <<Strategy>>
 
@@ -74,9 +74,9 @@ NS ..|> BidHandler
 MI ..|> BidHandler
 BL ..|> BidHandler
 
-AO ..> BV : passOn
 BV ..> NS : passOn
-NS ..> MI : passOn
+NS ..> AO : passOn
+AO ..> MI : passOn
 MI ..> BL : passOn
 MI ..> IncrementStrategy : MinimumBid
 

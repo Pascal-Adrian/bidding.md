@@ -17,7 +17,7 @@ package auction {
     +NewScheduled(d Details) (*Auction, error)
     +Restore(d Details, name StateName) (*Auction, error)
     +Start / OnBid / End / Settle / Sell / BackOut
-    +OfferSecondChance / MarkUnsold / Relist / Cancel / BuyNow
+    +OfferSecondChance / MarkUnsold / Relist / Cancel / BuyNow / OnBidsWithdrawn
     +State() StateName
     +Details() Details
     +TakeEvents() []eventbus.Event
@@ -60,7 +60,7 @@ package auction {
     +Advance(ctx, auctionID) (time.Time, error)
     +AcceptBid(ctx, auctionID, place PlaceFunc) (Details, error)
     +BuyNow(ctx, auctionID, buyerID, record PlaceFunc) (Details, error)
-    +WithLock(ctx, auctionID, fn PlaceFunc) (Details, error)
+    +AcceptRetraction(ctx, auctionID, retract PlaceFunc) (Details, error)
   }
   interface Outcomes <<interface>> {
     +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)

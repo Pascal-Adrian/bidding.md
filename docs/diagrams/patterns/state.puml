@@ -50,6 +50,7 @@ interface State <<interface>> <<State>> {
   -relist(a, now) error
   -cancel(a, now) error
   -buyNow(a, buyerID, now) error
+  -bidsWithdrawn(a) error
 }
 
 class refuseAll {
@@ -65,6 +66,7 @@ package "ConcreteStates (only the operations each one allows)" {
     -onBid()
     -end()
     -buyNow()
+    -bidsWithdrawn()
   }
   class extended {
     -onBid()

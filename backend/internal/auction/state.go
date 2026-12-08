@@ -49,6 +49,7 @@ type State interface {
 	relist(a *Auction, now time.Time) error
 	cancel(a *Auction, now time.Time) error
 	buyNow(a *Auction, buyerID string, now time.Time) error
+	bidsWithdrawn(a *Auction) error
 }
 
 // statesByName maps a stored state name back to its state (Restore).
@@ -72,6 +73,7 @@ func (refuseAll) markUnsold(a *Auction, _ time.Time) error          { return a.r
 func (refuseAll) relist(a *Auction, _ time.Time) error              { return a.refuse("relist") }
 func (refuseAll) cancel(a *Auction, _ time.Time) error              { return a.refuse("cancel") }
 func (refuseAll) buyNow(a *Auction, _ string, _ time.Time) error    { return a.refuse("buy now") }
+func (refuseAll) bidsWithdrawn(a *Auction) error                    { return a.refuse("withdraw the bids of") }
 func (refuseAll) sell(a *Auction, _ money.Money, _ time.Time) error { return a.refuse("sell") }
 func (refuseAll) offerSecondChance(a *Auction, _ string, _ money.Money, _ time.Time) error {
 	return a.refuse("offer a second chance on")
@@ -122,6 +124,15 @@ func (active) buyNow(a *Auction, buyerID string, now time.Time) error {
 	a.moveTo(ended{}, AuctionEnded{
 		Ref: a.ref(), EndedAt: now, HighBidderID: buyerID, HighBid: d.BuyNow, ReserveMet: true, BoughtNow: true,
 	})
+	return nil
+}
+
+// bidsWithdrawn: the last standing bid was retracted, so the auction is again one without
+// bids and its buy-now price comes back. Only active: retraction closes long before the end
+// (bidding.RetractCutoff), and extended only happens in the last minutes. No event: the
+// bidding module publishes BidRetracted.
+func (active) bidsWithdrawn(a *Auction) error {
+	a.details.HasBids = false
 	return nil
 }
 

@@ -52,7 +52,8 @@ type Core struct {
 	Status          Status
 	RejectionReason string // set while Status is StatusRejected
 	// Schedule is the auction window: proposed by the seller, set for good on approval. Zero
-	// when not proposed yet; always zero for a buy-it-now listing.
+	// when not proposed yet. Every listing type has one, buy-it-now included (it runs as an
+	// auction with a buy-now price).
 	Schedule Schedule
 }
 

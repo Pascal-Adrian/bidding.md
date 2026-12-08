@@ -9,7 +9,8 @@ import (
 // Schedule is when a listing's auction runs. The seller proposes it with the listing (the sell
 // form pre-fills DefaultSchedule), the admin confirms or changes it on approval, and the
 // auction module copies it into the auction (ListingApproved). The zero Schedule means "no
-// proposal": approval then uses DefaultSchedule. Buy-it-now listings never have one.
+// proposal": approval then uses DefaultSchedule. Every listing type gets one, buy-it-now
+// included.
 type Schedule struct {
 	StartsAt time.Time
 	EndsAt   time.Time

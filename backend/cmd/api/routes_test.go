@@ -472,33 +472,46 @@ func (sessionRepo) UserBySession(_ context.Context, tokenHash []byte, _ time.Tim
 	return user.User{ID: fmt.Sprintf("user-%x", tokenHash[:4]), Role: user.RoleUser}, nil
 }
 
-// TestBidRateLimit checks that placing a bid is limited per user ID, after RequireAuth. The
-// requests have no amount, so the handler answers 422 before reaching the bidding service;
-// the 429 comes from the limiter in front of it. Another user keeps their own budget.
+// TestBidRateLimit checks that placing and retracting a bid are limited per user ID, after
+// RequireAuth, each with its own budget. The requests are refused by the handler before it
+// reaches the bidding service (no amount: 422; a bid ID that isn't a UUID: 404), so the 429
+// comes from the limiter in front of it. Another user keeps their own budget.
 func TestBidRateLimit(t *testing.T) {
-	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	deps := testDeps()
-	deps.Users = user.NewHandler(user.NewService(sessionRepo{}, nil, nil, nil, discard), discard, true)
-	router := newRouter(discard, testConfig(nil), deps)
-	post := func(token string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/auctions/abc/bids", strings.NewReader("{}"))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(&http.Cookie{Name: user.SessionCookie, Value: token})
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		return rec
+	tests := []struct {
+		method, path string
+		limit        int
+		underLimit   int // the handler's answer while under the limit
+	}{
+		{http.MethodPost, "/api/auctions/abc/bids", bidUserLimit, http.StatusUnprocessableEntity},
+		{http.MethodDelete, "/api/auctions/abc/bids/not-a-uuid", retractUserLimit, http.StatusNotFound},
 	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+			deps := testDeps()
+			deps.Users = user.NewHandler(user.NewService(sessionRepo{}, nil, nil, nil, discard), discard, true)
+			router := newRouter(discard, testConfig(nil), deps)
+			send := func(token string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}"))
+				req.Header.Set("Content-Type", "application/json")
+				req.AddCookie(&http.Cookie{Name: user.SessionCookie, Value: token})
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec
+			}
 
-	for i := range bidUserLimit {
-		if rec := post("ana"); rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, rec.Code)
-		}
-	}
-	rec := post("ana")
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
-		t.Fatalf("request %d: status = %d (Retry-After %q), want 429 with Retry-After", bidUserLimit+1, rec.Code, rec.Header().Get("Retry-After"))
-	}
-	if rec := post("bob"); rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("another user: status = %d, want 422 (own budget)", rec.Code)
+			for i := range tt.limit {
+				if rec := send("ana"); rec.Code != tt.underLimit {
+					t.Fatalf("request %d: status = %d, want %d (under the limit)", i+1, rec.Code, tt.underLimit)
+				}
+			}
+			rec := send("ana")
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+				t.Fatalf("request %d: status = %d (Retry-After %q), want 429 with Retry-After", tt.limit+1, rec.Code, rec.Header().Get("Retry-After"))
+			}
+			if rec := send("bob"); rec.Code != tt.underLimit {
+				t.Errorf("another user: status = %d, want %d (own budget)", rec.Code, tt.underLimit)
+			}
+		})
 	}
 }

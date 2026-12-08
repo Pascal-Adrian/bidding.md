@@ -22,8 +22,9 @@ import (
 //
 // Each handler knows only its own rule and that there may be a next one, so rules can be
 // added, removed or reordered where the chain is built, without touching the others. The
-// order is cheapest and most general first: is the auction open at all, who is bidding, then
-// the amount.
+// order (as in CLAUDE.md's pattern table): who is bidding (verified, not the seller), then the
+// auction (open), then the amount (minimum, limit). A bidder who may not bid at all hears that
+// first, whatever the auction's state.
 
 // Bidder is who places the bid, as the bidding service knows them from the session and the
 // user module.
@@ -104,14 +105,14 @@ func Chain(handlers ...BidHandler) BidHandler {
 // A placeholder until the business sets it.
 var DefaultNewAccountLimit = money.Money{Amount: 20_000_00, Currency: money.EUR}
 
-// DefaultChain is the platform's bid validation, in order: the auction is open, the bidder
-// is verified and isn't the seller, the amount reaches the minimum, and it is within the
+// DefaultChain is the platform's bid validation, in order: the bidder is verified and isn't
+// the seller, the auction is open, the amount reaches the minimum, and it is within the
 // bidder's limit.
 func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 	return Chain(
-		&AuctionOpen{},
 		&BidderVerified{},
 		&NotSeller{},
+		&AuctionOpen{},
 		&MinimumIncrement{Increments: increments},
 		&BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
 	)
@@ -187,6 +188,9 @@ func (h *BidLimit) Handle(ctx context.Context, b BidAttempt) error {
 		return h.passOn(ctx, b)
 	}
 	eur, err := h.Rates.ToEUR(ctx, b.Amount)
+	if errors.Is(err, money.ErrTooLarge) { // too large to convert: certainly above the limit
+		return fmt.Errorf("%w: new accounts can bid up to %s until their first completed purchase", ErrOverLimit, h.NewAccountMax)
+	}
 	if err != nil {
 		return fmt.Errorf("bidding: bid limit: %w", err)
 	}

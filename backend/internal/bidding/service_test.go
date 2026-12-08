@@ -85,6 +85,11 @@ type running struct {
 // €5 000), and starts its auction: it began an hour ago and ends in three hours (real time,
 // so the auction service's clock agrees).
 func startAuction(t *testing.T, db dbgen.DBTX, auctions *auction.Service) running {
+	return startAuctionOf(t, db, auctions, "english_auction", nil)
+}
+
+// startAuctionOf is startAuction for a listing type, with an optional buy-now price.
+func startAuctionOf(t *testing.T, db dbgen.DBTX, auctions *auction.Service, listingType string, buyNowMinor *int64) running {
 	t.Helper()
 	ctx := context.Background()
 	tag := strings.ToLower(rand.Text())
@@ -96,10 +101,10 @@ func startAuction(t *testing.T, db dbgen.DBTX, auctions *auction.Service) runnin
 		}
 	}
 	err := db.QueryRow(ctx, `INSERT INTO listings (seller_id, category_id, type, title, currency,
-			start_price_minor, price_eur_minor, status)
-		VALUES ($1, (SELECT id FROM categories WHERE slug = 'sedan'), 'english_auction', '2016 VW Passat',
-			'EUR', 500000, 500000, 'approved')
-		RETURNING id::text`, r.sellerID).Scan(&r.listingID)
+			start_price_minor, buy_now_minor, price_eur_minor, status)
+		VALUES ($1, (SELECT id FROM categories WHERE slug = 'sedan'), $2, '2016 VW Passat',
+			'EUR', 500000, $3, 500000, 'approved')
+		RETURNING id::text`, r.sellerID, listingType, buyNowMinor).Scan(&r.listingID)
 	if err != nil {
 		t.Fatalf("insert listing: %v", err)
 	}
@@ -242,7 +247,7 @@ func TestConcurrentBidsAreSerialized(t *testing.T) {
 	g := &gate{reached: make(chan struct{}), release: make(chan struct{})}
 	unblock := sync.OnceFunc(func() { close(g.release) })
 	defer unblock() // on a failed check too, so the held connection goes back to the pool
-	chain := Chain(&AuctionOpen{}, &BidderVerified{}, &NotSeller{},
+	chain := Chain(&BidderVerified{}, &NotSeller{}, &AuctionOpen{},
 		&MinimumIncrement{Increments: DefaultIncrementSchedule()}, g)
 	svc := NewService(auctions, store, chain, DefaultIncrementSchedule(), &recordingBus{}, discardLogger())
 	place := func(bidder string, done chan<- error) {
@@ -429,4 +434,43 @@ func insertUsers(t *testing.T, db dbgen.DBTX, n int) []string {
 		}
 	}
 	return ids
+}
+
+// TestRetractionReopensBuyNow: on a buy-it-now auction a bid closes buy-now; when that bid is
+// retracted and no bid stands, buy-now is available again (auction.AcceptRetraction). A
+// retraction that leaves a bid standing keeps it closed.
+func TestRetractionReopensBuyNow(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	svc, auctions, _ := newServices(tx, &recordingBus{})
+	buyNow := int64(1_000_000)
+	r := startAuctionOf(t, tx, auctions, "buy_it_now", &buyNow)
+	ana, bob := verified(r.bidders[0]), verified(r.bidders[1])
+	nop := func(context.Context, dbgen.DBTX, auction.Locked) error { return nil }
+
+	anas, err := svc.Execute(ctx, PlaceBid{r.auctionID, ana, eur(5_000_00)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobs, err := svc.Execute(ctx, PlaceBid{r.auctionID, bob, eur(5_100_00)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Execute(ctx, RetractBid{r.auctionID, bob.ID, bobs.BidID}); err != nil {
+		t.Fatal(err)
+	}
+	// ana's bid still stands: buy-now stays closed.
+	if _, err := auctions.BuyNow(ctx, r.auctionID, r.bidders[2], nop); !errors.Is(err, auction.ErrBuyNowClosed) {
+		t.Fatalf("buy-now with ana's bid standing: err = %v, want ErrBuyNowClosed", err)
+	}
+	if _, err := svc.Execute(ctx, RetractBid{r.auctionID, ana.ID, anas.BidID}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := auctions.BuyNow(ctx, r.auctionID, r.bidders[2], nop)
+	if err != nil {
+		t.Fatalf("buy-now after every bid was retracted: %v", err)
+	}
+	if d.BuyerID != r.bidders[2] || d.Price != eur(buyNow) {
+		t.Errorf("sold to %s at %s, want the buyer at the buy-now price", d.BuyerID, d.Price)
+	}
 }

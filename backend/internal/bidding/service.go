@@ -13,10 +13,11 @@ import (
 )
 
 // Auctions is what bidding needs from the auction module: its row lock, with the anti-sniping
-// rule for a bid (AcceptBid) or without it (WithLock). auction.Service implements it.
+// rule for a bid (AcceptBid), or with the "no bid stands any more" check for a retraction
+// (AcceptRetraction). auction.Service implements it.
 type Auctions interface {
 	AcceptBid(ctx context.Context, auctionID string, place auction.PlaceFunc) (auction.Details, error)
-	WithLock(ctx context.Context, auctionID string, fn auction.PlaceFunc) (auction.Details, error)
+	AcceptRetraction(ctx context.Context, auctionID string, retract auction.PlaceFunc) (auction.Details, error)
 }
 
 // Service is the Invoker of the bid commands.

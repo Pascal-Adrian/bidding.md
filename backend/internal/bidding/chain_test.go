@@ -3,6 +3,7 @@ package bidding
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,10 @@ func TestHandlersAlone(t *testing.T) {
 		{"limit: new account at the limit", newBidLimit, func(b *BidAttempt) { b.Bidder.CompletedDeals, b.Amount = 0, eur(20_000_00) }, nil},
 		{"limit: new account above the limit", newBidLimit, func(b *BidAttempt) { b.Bidder.CompletedDeals, b.Amount = 0, eur(20_000_01) }, ErrOverLimit},
 		// 400 000 lei ≈ €20 513 at the placeholder rate: over the EUR limit.
+		// So large the conversion to EUR overflows: certainly over the limit, not a server error.
+		{"limit: too large to convert", newBidLimit, func(b *BidAttempt) {
+			b.Bidder.CompletedDeals, b.Amount = 0, money.Money{Amount: math.MaxInt64, Currency: money.USD}
+		}, ErrOverLimit},
 		{"limit: new account in MDL", newBidLimit, func(b *BidAttempt) {
 			b.Bidder.CompletedDeals, b.Amount = 0, money.Money{Amount: 400_000_00, Currency: money.MDL}
 		}, ErrOverLimit},
@@ -118,7 +123,8 @@ func TestHandlerAtTheEndAccepts(t *testing.T) {
 	}
 }
 
-// TestChainOrder runs the whole chain. A valid bid gets to the end; with several problems the
+// TestChainOrder runs the whole chain in DefaultChain's order (verified → not the seller →
+// auction open → minimum → limit). A valid bid gets to the end; with several problems the
 // first handler in the order rejects it and the later ones never run.
 func TestChainOrder(t *testing.T) {
 	tests := []struct {
@@ -127,8 +133,11 @@ func TestChainOrder(t *testing.T) {
 		wantErr error
 	}{
 		{"valid bid", nil, nil},
-		{"everything wrong: the auction comes first", func(b *BidAttempt) {
+		{"everything wrong: verification comes first", func(b *BidAttempt) {
 			b.Auction.State, b.Bidder.Verified, b.Bidder.ID, b.Amount = auction.StateEnded, false, "seller", eur(1)
+		}, ErrNotVerified},
+		{"ended auction, too low: the auction before the amount", func(b *BidAttempt) {
+			b.Auction.State, b.Amount = auction.StateEnded, eur(1)
 		}, ErrAuctionNotOpen},
 		{"unverified seller, too low: verification first", func(b *BidAttempt) {
 			b.Bidder.Verified, b.Bidder.ID, b.Amount = false, "seller", eur(1)
@@ -150,7 +159,7 @@ func TestChainOrder(t *testing.T) {
 				tt.change(&b)
 			}
 			end := &spy{}
-			chain := Chain(&AuctionOpen{}, &BidderVerified{}, &NotSeller{},
+			chain := Chain(&BidderVerified{}, &NotSeller{}, &AuctionOpen{},
 				&MinimumIncrement{Increments: DefaultIncrementSchedule()}, newBidLimit(), end)
 
 			err := chain.Handle(context.Background(), b)

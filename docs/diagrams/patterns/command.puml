@@ -30,7 +30,7 @@ class RetractBid <<ConcreteCommand>> {
   +BidID string
   --
   +Execute() : own standing bid, until RetractCutoff → BidRetracted
-  -lock() : Auctions.WithLock
+  -lock() : Auctions.AcceptRetraction (no bid left → buy-now reopens)
 }
 
 class Service <<Invoker>> {
@@ -93,7 +93,7 @@ class Store <<Receiver>> {
 
 interface Auctions <<interface>> {
   +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
-  +WithLock(ctx, id, fn auction.PlaceFunc) (auction.Details, error)
+  +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
 }
 
 class "bidding.Handler (HTTP)" as Client <<Client>>

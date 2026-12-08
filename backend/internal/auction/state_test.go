@@ -64,10 +64,11 @@ var ops = map[string]func(a *Auction) error{
 	"offerSecondChance": func(a *Auction) error {
 		return a.OfferSecondChance(nextBidder, money.Money{Amount: 1_100_000, Currency: money.EUR}, a.Details().EndsAt)
 	},
-	"markUnsold": func(a *Auction) error { return a.MarkUnsold(a.Details().EndsAt) },
-	"buyNow":     func(a *Auction) error { return a.BuyNow(highBidder, a.Details().StartsAt.Add(time.Hour)) },
-	"relist":     func(a *Auction) error { return a.Relist(a.Details().EndsAt) },
-	"cancel":     func(a *Auction) error { return a.Cancel(a.Details().StartsAt) },
+	"markUnsold":    func(a *Auction) error { return a.MarkUnsold(a.Details().EndsAt) },
+	"buyNow":        func(a *Auction) error { return a.BuyNow(highBidder, a.Details().StartsAt.Add(time.Hour)) },
+	"relist":        func(a *Auction) error { return a.Relist(a.Details().EndsAt) },
+	"cancel":        func(a *Auction) error { return a.Cancel(a.Details().StartsAt) },
+	"bidsWithdrawn": func(a *Auction) error { return a.OnBidsWithdrawn() },
 
 	"endReserveNotMet": func(a *Auction) error {
 		return a.End(a.Details().EndsAt, Outcome{highBidder, lowBid})
@@ -77,7 +78,7 @@ var ops = map[string]func(a *Auction) error{
 
 // lifecycleOps are the operations of the State interface, tried in every state.
 var lifecycleOps = []string{"start", "onBid", "end", "settle", "sell", "backOut",
-	"offerSecondChance", "markUnsold", "relist", "cancel", "buyNow"}
+	"offerSecondChance", "markUnsold", "relist", "cancel", "buyNow", "bidsWithdrawn"}
 
 // pathTo is one way to reach each state from Scheduled.
 var pathTo = map[StateName][]string{
@@ -166,6 +167,7 @@ func TestTransitions(t *testing.T) {
 		{StateSecondChanceOffer, "markUnsold"}:     {StateUnsold, "auction.unsold"},
 		{StateUnsold, "relist"}:                    {StateRelisted, "auction.relisted"},
 		{StateActive, "buyNow"}:                    {StateEnded, "auction.ended"},
+		{StateActive, "bidsWithdrawn"}:             {StateActive, ""}, // no state change, no event
 	}
 
 	for from := range pathTo {
@@ -197,8 +199,8 @@ func TestTransitions(t *testing.T) {
 				if a.State() != w.to {
 					t.Errorf("state = %s, want %s", a.State(), w.to)
 				}
-				if !slices.Equal(events, []string{w.event}) {
-					t.Errorf("events = %v, want [%s]", events, w.event)
+				if wantEvents := slices.DeleteFunc([]string{w.event}, func(e string) bool { return e == "" }); !slices.Equal(events, wantEvents) {
+					t.Errorf("events = %v, want %v", events, wantEvents)
 				}
 			})
 		}
@@ -512,5 +514,26 @@ func TestOfferSecondChance(t *testing.T) {
 				t.Errorf("buyer %q price %v, want the offer", d.BuyerID, d.Price)
 			}
 		})
+	}
+}
+
+// TestBidsWithdrawnReopensBuyNow: a bid closes buy-now; when every bid is retracted
+// (OnBidsWithdrawn), buy-now is available again, so bidding and retracting can't switch it off.
+func TestBidsWithdrawnReopensBuyNow(t *testing.T) {
+	a := buyNowAuctionIn(t, StateActive)
+	if err := a.OnBid(a.Details().StartsAt.Add(time.Hour)); err != nil { // an early bid: no extension
+		t.Fatal(err)
+	}
+	if err := a.BuyNow(highBidder, a.Details().StartsAt.Add(2*time.Hour)); !errors.Is(err, ErrBuyNowClosed) {
+		t.Fatalf("buy-now with a bid: err = %v, want ErrBuyNowClosed", err)
+	}
+	if err := a.OnBidsWithdrawn(); err != nil {
+		t.Fatalf("OnBidsWithdrawn: %v", err)
+	}
+	if a.Details().HasBids || a.State() != StateActive || len(a.TakeEvents()) != 0 {
+		t.Fatalf("after withdrawal: HasBids %t, state %s; want no bids, still active, no events", a.Details().HasBids, a.State())
+	}
+	if err := a.BuyNow(highBidder, a.Details().StartsAt.Add(2*time.Hour)); err != nil {
+		t.Errorf("buy-now after the bids were withdrawn: %v", err)
 	}
 }

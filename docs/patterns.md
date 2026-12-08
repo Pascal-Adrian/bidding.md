@@ -24,7 +24,7 @@ it. A pattern is only described once it exists in the code.
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
-| Behavioral | Chain of Responsibility | `bidding`: bid validation chain (auction open → bidder verified → not the seller → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
+| Behavioral | Chain of Responsibility | `bidding`: bid validation chain (bidder verified → not the seller → auction open → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
 
 Not used: Template Method (awkward in Go). shadcn/ui compound components and variant maps are
 React idioms, not GoF patterns, and are not counted.
@@ -874,10 +874,11 @@ state after a deal was agreed has a buyer and a price.
 `docs/diagrams/state/auction-lifecycle.puml` (state machine);
 `docs/diagrams/class/auction.puml` (package).
 
-**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 11 operations in
-all 12 states (132 cases). The 17 allowed transitions must reach the expected state and record
-exactly the expected event; every other pair must fail with `ErrInvalidTransition` and leave
-the state, the details and the events unchanged. Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`, `TestStartTooEarly`,
+**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 12 operations in
+all 12 states (144 cases). The 18 allowed calls must reach the expected state and record
+exactly the expected event (`bidsWithdrawn` on active: same state, no event); every other pair must fail with `ErrInvalidTransition` and leave
+the state, the details and the events unchanged. Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
+`TestBidsWithdrawnReopensBuyNow`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
 again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),
 `TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (agreed
@@ -889,14 +890,14 @@ Postgres).
 
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review
-  states): fine for four states and three operations, but with 12 states × 11 operations the
+  states): fine for four states and three operations, but with 12 states × 12 operations the
   rules of one state would be spread over ten functions.
 - *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
   arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
   state from data (`Settle`), so the table would need a function per cell, which is the State
   pattern without the types.
 - *One interface method per state, with no default*: each of the 12 types would have to
-  implement all 11 operations, about 115 refusal methods. Embedding `refuseAll` keeps each
+  implement all 12 operations, about 125 refusal methods. Embedding `refuseAll` keeps each
   state down to the operations it allows.
 
 ## Strategy — Behavioral
@@ -1111,16 +1112,17 @@ func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
 }
 ```
 
-The order is decided in one place, where the chain is built. It goes from the most general and
-cheapest check to the most specific: is the auction open at all, who is bidding, then the
-amount:
+The order is decided in one place, where the chain is built: who is bidding, then the
+auction, then the amount. A bidder who may not bid at all (unverified, or the seller) is told
+so first, whatever the auction's state. In the place-bid flow, `Auction.OnBid` (anti-sniping)
+already runs before the chain, so an ended auction answers `auction_not_open` there first.
 
 ```go
 func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
     return Chain(
-        &AuctionOpen{},                              // active or extended, before EndsAt
         &BidderVerified{},                           // email and phone verified
         &NotSeller{},                                // not the seller's own car
+        &AuctionOpen{},                              // active or extended, before EndsAt
         &MinimumIncrement{Increments: increments},   // same currency, ≥ MinimumBid (Strategy)
         &BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit}, // new accounts ≤ €20,000
     )
@@ -1151,7 +1153,7 @@ cent short, equal to the high bid, first bid at or below the start price, wrong 
 experienced buyer, new account at / above the limit, new account in MDL.
 `TestHandlerAtTheEndAccepts` (no next: accepted). `TestChainOrder` runs the full chain with a
 spy at the end: a valid bid reaches it, and with several problems at once the first handler in
-the order rejects the bid (ended auction before unverified before seller before too low before
+the order rejects the bid (unverified before seller before ended auction before too low before
 over the limit) and nothing after it runs. `TestDefaultChain` (the service's chain; the
 "below the minimum" error names the minimum), `TestChainCanBeReordered` (the order comes from
 `Chain`, not from the handlers), `TestChainNeedsHandlers`.
@@ -1197,7 +1199,8 @@ the same.
 
 The invoker is the same few lines for every command. The command chooses the lock: a placed bid
 goes through `auction.Service.AcceptBid`, which also runs the anti-sniping rule (ADR 0003). A
-retraction goes through `auction.Service.WithLock`, which takes the lock and changes nothing.
+retraction goes through `auction.Service.AcceptRetraction`, which takes the lock and, when no
+bid stands afterwards, marks the auction as having no bids again (`Auction.OnBidsWithdrawn`).
 Both lock the auction row with `SELECT … FOR UPDATE` before the command runs:
 
 ```go
@@ -1219,8 +1222,8 @@ the locked auction and the book. It then creates the bid with a UUIDv7 from the 
 library's `uuid` package, and reports the previous high bidder in `BidPlaced.OutbidBidderID`
 when someone else was outbid. `RetractBid.Execute` allows a retraction only for the bidder's own
 standing bid, while the auction is open and until `RetractCutoff` (1 h, placeholder) before the
-end. The next standing bid becomes the high bid. The auction's `HasBids` stays set, so the
-buy-now price doesn't come back.
+end. The next standing bid becomes the high bid. When no bid stands any more, the buy-now
+price comes back. Otherwise anyone could switch buy-now off for good by bidding and retracting.
 
 **Logged and replayable.** An executed command is stored as a `Record` (kind, auction, issuer,
 bid ID, amount, time) with a `seq` that gives the execution order. `Record.apply` is the

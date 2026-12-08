@@ -94,6 +94,7 @@ func TestBidEndpoints(t *testing.T) {
 	if e := wantError(do(http.MethodPost, bids, ana, `{"amount":0,"currency":"GBP"}`), http.StatusUnprocessableEntity, "validation_failed"); len(e.Error.Fields) != 2 {
 		t.Errorf("fields = %v, want amount and currency", e.Error.Fields)
 	}
+	wantError(do(http.MethodPost, bids, ana, `{"amount":922337203685477580,"currency":"USD"}`), http.StatusUnprocessableEntity, "validation_failed")
 	wantError(do(http.MethodPost, bids, ana, `{"amount":500000,"currency":"MDL"}`), http.StatusUnprocessableEntity, "wrong_currency")
 	wantError(do(http.MethodPost, bids, ana, `{"amount":500000,"currency":"EUR"}`, "X-Test-Unverified", "1"), http.StatusForbidden, "verification_required")
 	wantError(do(http.MethodPost, bids, r.sellerID, `{"amount":500000,"currency":"EUR"}`), http.StatusForbidden, "own_auction")
@@ -122,9 +123,11 @@ func TestBidEndpoints(t *testing.T) {
 		t.Fatalf("history = %+v", h)
 	}
 
-	// Retractions: not someone else's, then bob's own, then not twice.
+	// Retractions: not someone else's, then bob's own (its ID in upper case is the same bid),
+	// then not twice; something that isn't a bid ID is no bid.
 	wantError(do(http.MethodDelete, bids+"/"+bobs.ID, ana, ""), http.StatusForbidden, "not_your_bid")
-	if rec := do(http.MethodDelete, bids+"/"+bobs.ID, bob, ""); rec.Code != http.StatusNoContent {
+	wantError(do(http.MethodDelete, bids+"/not-a-uuid", bob, ""), http.StatusNotFound, "bid_not_found")
+	if rec := do(http.MethodDelete, bids+"/"+strings.ToUpper(bobs.ID), bob, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("bob's retraction: %d %s", rec.Code, rec.Body)
 	}
 	wantError(do(http.MethodDelete, bids+"/"+bobs.ID, bob, ""), http.StatusConflict, "already_retracted")

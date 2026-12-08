@@ -45,12 +45,14 @@ const (
 	uploadUserWindow = time.Hour
 )
 
-// Per-user limit on placing bids (go-chi/httprate, in memory, keyed by the session's user
-// ID). Far above what a person types in a bidding war (a bid every 3 s, all minute), low
-// enough to stop a script from hammering the auction's row lock.
+// Per-user limits on bids (go-chi/httprate, in memory, keyed by the session's user ID). Both
+// placing and retracting take the auction's row lock, so both are limited, each with its own
+// budget. Placing: far above what a person types in a bidding war (a bid every 3 s, all
+// minute). Retracting is rare (own bids only, until an hour before the end).
 const (
-	bidUserLimit  = 20
-	bidUserWindow = time.Minute
+	bidUserLimit     = 20
+	retractUserLimit = 5
+	bidUserWindow    = time.Minute
 )
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -216,8 +218,8 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 	})
 }
 
-// bidRoutes registers /api/auctions/{auctionID}/bids (logged-in users). Placing a bid is
-// limited per user ID; the limit runs after RequireAuth, which puts the ID in the context.
+// bidRoutes registers /api/auctions/{auctionID}/bids (logged-in users). Placing and retracting
+// are limited per user ID; the limits run after RequireAuth, which puts the ID in the context.
 func bidRoutes(r chi.Router, deps routerDeps) {
 	r.Route("/auctions/{auctionID}/bids", func(r chi.Router) {
 		r.Use(deps.Users.RequireAuth)
@@ -226,7 +228,7 @@ func bidRoutes(r chi.Router, deps routerDeps) {
 			middleware.AllowContentType("application/json"),
 			auth.LimitByUser(bidUserLimit, bidUserWindow),
 		).Post("/", deps.Bidding.PlaceBid)
-		r.Delete("/{bidID}", deps.Bidding.RetractBid)
+		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
 	})
 }
 

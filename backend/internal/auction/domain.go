@@ -205,6 +205,9 @@ func (a *Auction) MarkUnsold(now time.Time) error { return a.state.markUnsold(a,
 
 // Relist records that the unsold car was listed again (a clone of the listing):
 // Unsold → Relisted.
+// OnBidsWithdrawn records that no bid stands any more (all were retracted): buy-now is open again.
+func (a *Auction) OnBidsWithdrawn() error { return a.state.bidsWithdrawn(a) }
+
 func (a *Auction) Relist(now time.Time) error { return a.state.relist(a, now.UTC()) }
 
 // Cancel withdraws an auction before it started: Scheduled → Cancelled.

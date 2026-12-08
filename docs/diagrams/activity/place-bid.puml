@@ -34,11 +34,6 @@ if (EndsAt − at ≤ 2 min?) then (yes)
   :EndsAt += 2 min, state Extended\n(AuctionExtended recorded);
 endif
 partition "validation chain (Chain of Responsibility)" {
-  if (AuctionOpen) then (no)
-    :ROLLBACK;
-    :409 auction_not_open;
-    stop
-  endif
   if (BidderVerified: email + phone?) then (no)
     :ROLLBACK;
     :403 verification_required;
@@ -47,6 +42,11 @@ partition "validation chain (Chain of Responsibility)" {
   if (NotSeller?) then (no)
     :ROLLBACK;
     :403 own_auction;
+    stop
+  endif
+  if (AuctionOpen) then (no)
+    :ROLLBACK;
+    :409 auction_not_open;
     stop
   endif
   if (MinimumIncrement: same currency\nand ≥ minimum (start price, or\nhigh bid + increment)?) then (no)

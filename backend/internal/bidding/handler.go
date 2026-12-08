@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/go-chi/chi/v5"
 
@@ -36,10 +37,15 @@ type placeBidRequest struct {
 	Currency string `json:"currency"`
 }
 
+// MaxBidMinor is the largest bid accepted, in minor units: the listing price ceiling
+// (catalog.MaxPriceMinor, 100 million). Anything above it is a typo or an attack, and could
+// overflow the conversion to EUR.
+const MaxBidMinor = 100_000_000_00
+
 func (r placeBidRequest) Validate() error {
 	errs := validationError{}
-	if r.Amount <= 0 {
-		errs["amount"] = "must be a positive amount in minor units"
+	if r.Amount <= 0 || r.Amount > MaxBidMinor {
+		errs["amount"] = "must be a positive amount in minor units, at most 100,000,000.00"
 	}
 	if !money.Currency(r.Currency).Valid() {
 		errs["currency"] = "must be EUR, USD or MDL"
@@ -117,7 +123,14 @@ func (h *Handler) RetractBid(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cmd := RetractBid{Auction: chi.URLParam(r, "auctionID"), BidderID: id.UserID, BidID: chi.URLParam(r, "bidID")}
+	// Bids are stored and compared in canonical (lower-case) form; a UUID written in upper case
+	// is the same bid. Anything that isn't a UUID can't be a bid.
+	bidID, err := uuid.Parse(chi.URLParam(r, "bidID"))
+	if err != nil {
+		h.writeError(w, r, ErrBidNotFound)
+		return
+	}
+	cmd := RetractBid{Auction: chi.URLParam(r, "auctionID"), BidderID: id.UserID, BidID: bidID.String()}
 	if _, err := h.svc.Execute(r.Context(), cmd); err != nil {
 		h.writeError(w, r, err)
 		return

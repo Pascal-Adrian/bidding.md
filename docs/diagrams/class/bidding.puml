@@ -132,7 +132,7 @@ package bidding {
   }
   interface Auctions <<interface>> {
     +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
-    +WithLock(ctx, id, fn auction.PlaceFunc) (auction.Details, error)
+    +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
   }
   class Store {
     -db dbgen.DBTX

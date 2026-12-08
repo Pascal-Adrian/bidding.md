@@ -487,8 +487,8 @@ paths:
       description: |
         Runs under the auction's row lock: the anti-sniping rule (a bid in the last 2 minutes
         moves the end by 2 minutes, AuctionExtended), then the validation chain, in this order:
-        the auction takes bids, the caller verified email and phone, the caller isn't the
-        seller, the amount is in the auction's currency and at least `minimumBid`, and it is
+        the caller verified email and phone, the caller isn't the seller, the auction takes
+        bids, the amount is in the auction's currency and at least `minimumBid`, and it is
         within the new-account limit (€20,000 until the first completed purchase; for now
         every account). The bid and its command log entry are stored in one transaction.
         Rate-limited to 20 per minute per user.
@@ -554,7 +554,9 @@ paths:
       description: |
         Only the caller's own standing bid, while the auction takes bids and until 1 hour
         before its end. If it was the high bid, the next highest standing bid becomes the high
-        bid. The bid stays in the history with retractedAt; the buy-now price doesn't come back.
+        bid. When no bid stands any more, a buy-now price is available again. The bid stays in
+        the history with retractedAt. The bid ID may be written in any case. Rate-limited to 5
+        per minute per user.
       operationId: retractBid
       tags: [bidding]
       security:
@@ -583,6 +585,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
   /auth/register:
     post:
       summary: Create an account and log in
@@ -976,7 +979,8 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Minor units (cents) of the auction's currency
+          maximum: 10000000000
+          description: Minor units (cents) of the auction's currency; at most 100,000,000.00
           example: 520000
         currency:
           type: string

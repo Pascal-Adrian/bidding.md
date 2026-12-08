@@ -112,7 +112,8 @@ func seed(t *testing.T, db dbgen.DBTX) seeded {
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // TestListingApprovedCreatesAuction: approval creates one scheduled auction with the confirmed
-// window and the listing's hidden reserve; a repeated event and buy-it-now create nothing.
+// window and the listing's hidden reserve; a repeated event creates nothing, and an event
+// without a window (a publisher bug: every approved listing has one) is refused.
 func TestListingApprovedCreatesAuction(t *testing.T) {
 	tx := newTestTx(t)
 	ctx := context.Background()
@@ -144,9 +145,9 @@ func TestListingApprovedCreatesAuction(t *testing.T) {
 		t.Errorf("auctions for the listing = %d (%v), want 1", n, err)
 	}
 
-	// Buy-it-now: no window, no auction (and no error).
-	if err := svc.onListingApproved(ctx, catalog.ListingApproved{ListingID: s.listingID}); err != nil {
-		t.Errorf("buy-it-now event: %v", err)
+	// No window: refused, nothing created.
+	if err := svc.onListingApproved(ctx, catalog.ListingApproved{ListingID: s.listingID}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("event without a window: err = %v, want ErrInvalid", err)
 	}
 }
 

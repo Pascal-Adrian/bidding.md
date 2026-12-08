@@ -20,7 +20,7 @@ other, and the MVP is due on 31 December.
 Every change of an auction runs in one Postgres transaction that first locks the auction's row
 with `SELECT … FOR UPDATE` (`GetAuctionForUpdate`, used by `auction.PostgresRepository.Change`).
 Starting and ending (the scheduler), a bid with its anti-sniping extension (`AcceptBid`), a
-buy-now and a bid retraction (`WithLock`) all take this lock. While holding it, the transaction
+buy-now and a bid retraction (`AcceptRetraction`) all take this lock. While holding it, the transaction
 takes the time, reads the bids, runs the validation chain and writes the bid, its command log
 entry and the auction. It commits once, and events are published after the commit. Other
 changes of the same auction wait for the lock; changes of other auctions don't.
@@ -38,7 +38,7 @@ changes of the same auction wait for the lock; changes of other auctions don't.
 ## Consequences
 
 - One rule for everything that changes an auction: take the lock through
-  `Repository.Change` (`AcceptBid`, `WithLock`, `BuyNow`, `Advance`). New writers must use it.
+  `Repository.Change` (`AcceptBid`, `AcceptRetraction`, `BuyNow`, `Advance`). New writers must use it.
   The tests prove it: `TestConcurrentBidsAreSerialized` and
   `TestFiftyConcurrentBidsStayConsistent` fail when `FOR UPDATE` is removed.
 - Throughput per auction is one bid per transaction. That's hundreds per second, far above
@@ -46,6 +46,17 @@ changes of the same auction wait for the lock; changes of other auctions don't.
   queue, and the API timeout (10 s) bounds the wait.
 - Work inside the lock must stay short: no network calls and no emails. Events go out after
   the commit.
+- **An exception to "modules talk through the event bus".** The bus delivers after the fact,
+  asynchronously and at most once, so a bid can't use it: its checks need the auction as it is
+  under the lock. `bidding` therefore calls `auction` synchronously and runs inside its
+  transaction. Each side depends only on a port it can name: `bidding.Auctions` (implemented
+  by `auction.Service`: `AcceptBid`, `AcceptRetraction`) and `auction.Outcomes` (implemented by
+  `bidding.Store`: the high bid at the end). `main` wires them. `bidding` also reads the
+  listing's start price and category path in that transaction (`GetBidContext`), so the
+  listing can't change between the check and the bid. This is the only synchronous path
+  between modules. Reactions to bids (notifications, the ws hub, search) still go through
+  `BidPlaced` on the bus. If the modules ever become separate services, this is the seam that
+  needs an API or the per-auction actor from the alternatives.
 - Revisit if one auction ever needs more than the database can serialize (not expected for car
   auctions), or if auctions move to a separate service. Per-auction actors in front of the same
   lock would then be the next step.

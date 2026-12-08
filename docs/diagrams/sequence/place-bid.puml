@@ -36,7 +36,7 @@ Auc -> Svc : fn(ctx, tx, Locked{details, state, at})
 Svc -> DB : listing context + bids of the auction (same tx)
 Svc -> Cmd : Execute(ctx, Execution)
 Cmd -> Chain : Handle(BidAttempt)
-Chain -> Chain : AuctionOpen → BidderVerified → NotSeller\n→ MinimumIncrement → BidLimit
+Chain -> Chain : BidderVerified → NotSeller → AuctionOpen\n→ MinimumIncrement → BidLimit
 alt rejected (e.g. below the minimum)
   Chain --> Cmd : ErrBelowMinimum
   Cmd --> Svc : error
