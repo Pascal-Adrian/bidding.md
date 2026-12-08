@@ -123,7 +123,7 @@ func TestAllowTopic(t *testing.T) {
 	}
 }
 
-// A last-second bid and the end of its auction reach the browser in publish order.
+// Bids, extensions and ends reach the browser in the order they were published.
 func TestSubscribe_KeepsPublishOrder(t *testing.T) {
 	bus := eventbus.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
 	t.Cleanup(func() { bus.Shutdown(context.Background()) })

@@ -86,7 +86,10 @@ type AuctionEndedMessage struct {
 // Subscribe registers the live updates on the bus. Call it once at startup.
 //
 // The three events share one subscription (eventbus.OnAny), so browsers get them in publish
-// order: a last-second bid_placed never arrives after its auction's auction_ended.
+// order. That isn't always commit order: the bid request publishes BidPlaced after its commit,
+// the scheduler AuctionEnded after its own, so a bid accepted just before the end can arrive
+// after auction_ended. auction_ended's highBid already includes it (the end is read under the
+// auction's row lock), so browsers treat auction_ended as final and ignore what follows it.
 func Subscribe(sub eventbus.Subscriber, b Broadcaster) error {
 	return eventbus.OnAny(sub, subscriberName, func(_ context.Context, e eventbus.Event) error {
 		switch e := e.(type) {

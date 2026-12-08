@@ -54,10 +54,14 @@ type Notification struct {
 // to another user.
 var ErrNotFound = errors.New("notification: not found")
 
+// ErrAlreadyStored means a notification with that ID exists: an earlier attempt to store it
+// succeeded although it reported an error. Create's caller treats it as success.
+var ErrAlreadyStored = errors.New("notification: already stored")
+
 // Repository stores notifications.
 type Repository interface {
 	// Create stores n (ID set by the caller) and returns it with ListingTitle filled in.
-	// ErrNotFound if the listing doesn't exist.
+	// ErrNotFound if the listing doesn't exist, ErrAlreadyStored if the ID is taken.
 	Create(ctx context.Context, n Notification) (Notification, error)
 	// List returns up to limit of userID's notifications, newest first, older than before
 	// (a notification ID) when before isn't empty.

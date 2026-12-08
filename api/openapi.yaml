@@ -952,8 +952,8 @@ paths:
       description: |
         Public, no session needed. Upgrades to a WebSocket (`ws(s)://<host>/ws`); the page's own
         origin is allowed, any other is refused with 403 unless it is in CORS_ALLOWED_ORIGINS.
-        One socket per tab carries any number of auctions (at most 20). Limited to 30 opened
-        sockets per minute per IP.
+        One socket per tab carries any number of auctions (at most 20). Limited to 300 opened
+        sockets per minute per IP (high, because many users share one IP behind carrier NAT).
 
         All frames are JSON text. The client sends `WSClientMessage`
         (`{"type":"subscribe","topic":"auction:<auctionID>"}`, the ID as a lower-case UUID;
@@ -961,12 +961,15 @@ paths:
         gets a `WSReply` for each (`subscribed` / `unsubscribed`, or `error` for an unknown topic,
         too many subscriptions, an unknown type or invalid JSON). After subscribing it receives
         `WSBidPlaced`, `WSAuctionExtended` and `WSAuctionEnded` for that auction, in the order
-        they happened (`WSAuctionEnded` is the last). Messages carry
+        they were published. That is not always the order they happened: a bid accepted just
+        before the end can arrive after `WSAuctionEnded` (the bid request and the scheduler
+        publish separately). `WSAuctionEnded` is final, its `highBid` includes every accepted bid,
+        so the client ignores any `bid_placed` or `auction_extended` that arrives after it. Messages carry
         no bidder IDs: on `bid_placed` the client refetches the bid history for bidder numbers.
 
         Close codes: 1001 server shutting down, 1003 binary frame, 1008 the client read too slowly
         (its queue filled up), 1009 a message over 512 bytes. The client reconnects with backoff
-        and subscribes again.
+        (also after a 429 on the handshake) and subscribes again.
       operationId: liveUpdates
       responses:
         "101":

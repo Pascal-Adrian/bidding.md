@@ -43,9 +43,11 @@ const mediaURLPrefix = "/media"
 const apiTimeout = 10 * time.Second
 
 // Per-IP limit on opening WebSockets. A browser opens one per tab and reopens it after a
-// drop (with backoff), so this only stops a script from opening sockets in a loop.
+// drop (with backoff), so this only stops a script from opening sockets in a loop. High,
+// because many users can share one IP (carrier-grade NAT on mobile, campus networks) and
+// they all reconnect at once after a deploy closes their sockets.
 const (
-	wsConnectLimit  = 30
+	wsConnectLimit  = 300
 	wsConnectWindow = time.Minute
 )
 

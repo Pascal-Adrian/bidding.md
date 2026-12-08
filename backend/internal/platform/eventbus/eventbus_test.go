@@ -365,6 +365,46 @@ func TestPublishContext(t *testing.T) {
 		}
 	})
 
+	t.Run("full queue doesn't delay the other subscribers", func(t *testing.T) {
+		b := newTestBus(t, 1)
+		release := make(chan struct{})
+		started := make(chan struct{}, 1)
+		// Subscribed first, so a bus that sent in list order would block here.
+		mustSubscribe(t, b, "test.bid_placed", "stuck", func(context.Context, Event) error {
+			started <- struct{}{}
+			<-release
+			return nil
+		})
+		defer close(release)
+		fast := make(chan struct{}, 3)
+		mustSubscribe(t, b, "test.bid_placed", "fast", func(context.Context, Event) error {
+			fast <- struct{}{}
+			return nil
+		})
+
+		// The stuck worker takes event 1 and its queue holds event 2: now it is full.
+		for i := range 2 {
+			if err := b.Publish(context.Background(), bidPlaced{}); err != nil {
+				t.Fatalf("Publish %d: %v", i+1, err)
+			}
+			if i == 0 {
+				<-started
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if err := b.Publish(ctx, bidPlaced{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Publish on full queue: err = %v, want context.DeadlineExceeded", err)
+		}
+		for i := range 3 {
+			select {
+			case <-fast:
+			case <-time.After(testTimeout):
+				t.Fatalf("fast subscriber got %d of 3 events", i)
+			}
+		}
+	})
+
 	t.Run("handler context outlives publisher", func(t *testing.T) {
 		type ctxKey struct{}
 		b := newTestBus(t, 0)

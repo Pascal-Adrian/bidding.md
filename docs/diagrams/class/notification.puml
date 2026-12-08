@@ -42,7 +42,11 @@ package notification {
     -repo Repository
     -logger *slog.Logger
     -now func() time.Time
+    -inFlight chan struct{}
+    -storing sync.WaitGroup
     +Subscribe(sub eventbus.Subscriber) error
+    +Wait(ctx) error
+    -handle(ctx, ns []Notification)
     -notify(ctx, ns []Notification) error
     -create(ctx, n Notification) error
     +List(ctx, userID string, q ListQuery) (Page, error)

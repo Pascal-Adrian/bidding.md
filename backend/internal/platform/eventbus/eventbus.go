@@ -151,8 +151,9 @@ func (b *InProcessBus) SubscribeAll(eventNames []string, subscriber string, h Ha
 }
 
 // Publish queues e for every subscriber of e.EventName() and returns without waiting for the
-// handlers. It blocks only while a subscriber's queue is full; if ctx ends first it returns
-// ctx's error (subscribers queued before that still get the event).
+// handlers. It blocks only while a subscriber's queue is full, after queuing e for every
+// subscriber that has room; if ctx ends first it returns ctx's error (the subscribers already
+// queued still get the event).
 //
 // Handlers receive a context that keeps ctx's values (request ID, user) but not its
 // cancellation, because they usually run after the HTTP request that published has finished.
@@ -175,7 +176,17 @@ func (b *InProcessBus) Publish(ctx context.Context, e Event) error {
 	defer b.publishing.Done()
 
 	d := delivery{ctx: context.WithoutCancel(ctx), event: e}
+	// Every queue with room first, then wait for the full ones: a slow subscriber holds up
+	// the publisher, but never the subscribers after it in the list.
+	var full []*subscription
 	for _, s := range subs {
+		select {
+		case s.queue <- d:
+		default:
+			full = append(full, s)
+		}
+	}
+	for _, s := range full {
 		select {
 		case s.queue <- d:
 		case <-ctx.Done():

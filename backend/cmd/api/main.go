@@ -101,18 +101,19 @@ func run(ctx context.Context) error {
 	increments := bidding.DefaultIncrementSchedule()
 	bids := bidding.NewService(auctions, bidStore,
 		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
-	// In-app notifications for outbid, won, sold, reserve not met and second-chance offers.
-	notifications := notification.NewService(notification.NewPostgresRepository(pool), logger)
-	if err := notifications.Subscribe(bus); err != nil {
-		return err
-	}
-
-	// Live auction updates: the hub serves GET /ws, live pushes bus events into it.
+	// Live auction updates: the hub serves GET /ws, live pushes bus events into it. Subscribed
+	// before notification, so live updates are queued first for the events both receive.
 	hub, err := ws.NewHub(logger, ws.Options{AllowTopic: live.AllowTopic, OriginPatterns: cfg.CORSAllowedOrigins})
 	if err != nil {
 		return err
 	}
 	if err := live.Subscribe(bus, hub); err != nil {
+		return err
+	}
+
+	// In-app notifications for outbid, won, sold, reserve not met and second-chance offers.
+	notifications := notification.NewService(notification.NewPostgresRepository(pool), logger)
+	if err := notifications.Subscribe(bus); err != nil {
 		return err
 	}
 
@@ -195,12 +196,16 @@ func run(ctx context.Context) error {
 	// Shutdown doesn't wait for WebSockets (hijacked connections): close them here, so
 	// browsers reconnect to the next instance.
 	if err := hub.Shutdown(drainCtx); err != nil {
-		logger.Warn("websocket shutdown", "err", err)
+		errs = append(errs, fmt.Errorf("websocket shutdown: %w", err))
 	}
 	// Drain the bus after HTTP and the scheduler (nothing can publish any more) and before the
 	// pool closes (subscribers may still need the database).
 	stopScheduler()
 	if err := bus.Shutdown(drainCtx); err != nil {
+		errs = append(errs, err)
+	}
+	// The bus handed the last notifications to the background; let them reach the database.
+	if err := notifications.Wait(drainCtx); err != nil {
 		errs = append(errs, err)
 	}
 	if err := errors.Join(errs...); err != nil {

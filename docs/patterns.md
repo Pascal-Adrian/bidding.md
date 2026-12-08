@@ -707,9 +707,11 @@ declares its events in its own `events.go`.
 Two Go-specific choices. **Asynchronous notification:** each subscription has its own buffered
 channel and goroutine, so `Publish` returns as soon as the event is queued; one subscriber sees
 events in publish order, a slow or panicking subscriber doesn't affect the others. Two
-subscriptions are independent, so an observer that needs several event types in order (`live`:
-a bid must not reach the browser after its auction's end) attaches them as one subscription
-with `SubscribeAll`: one queue under several names. **Typed
+subscriptions are independent, so an observer that needs several event types in publish order
+(`live`: bids, extensions and the end of an auction, in the order they were published) attaches
+them as one subscription with `SubscribeAll`: one queue under several names. Publish order is
+not commit order when two goroutines publish (a bid request and the scheduler), so the browser
+treats `auction_ended` as final. **Typed
 events:** the generic `On[E Event]` wraps a `func(ctx, E) error` into a `Handler`, so a
 subscriber receives its concrete struct with no type assertion, and the event name comes from
 `E` itself (so it can't be misspelled):

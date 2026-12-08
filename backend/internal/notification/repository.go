@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
@@ -44,6 +45,11 @@ func (r *PostgresRepository) Create(ctx context.Context, n Notification) (Notifi
 	})
 	if errors.Is(err, pgx.ErrNoRows) { // INSERT … SELECT found no listing
 		return Notification{}, ErrNotFound
+	}
+	// pgx reports Postgres errors as *pgconn.PgError; 23505 is unique_violation.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "notifications_pkey" {
+		return Notification{}, ErrAlreadyStored
 	}
 	if err != nil {
 		return Notification{}, fmt.Errorf("notification: create: %w", err)

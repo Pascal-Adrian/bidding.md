@@ -329,3 +329,22 @@ func TestHub_BroadcastEncodeError(t *testing.T) {
 		t.Error("Broadcast(chan): want an error")
 	}
 }
+
+// After Shutdown, Broadcast queues nothing, even for a client still in its topics (its
+// handler removes it only after the socket has closed).
+func TestHub_BroadcastAfterShutdownQueuesNothing(t *testing.T) {
+	h := newTestHub(t, Options{})
+	c := &client{send: make(chan []byte, 1), topics: map[string]struct{}{testTopic: {}}, kicked: make(chan struct{})}
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.topics[testTopic] = map[*client]struct{}{c: {}}
+	h.closed = true
+	h.mu.Unlock()
+
+	if err := h.Broadcast(testTopic, testMessage{}); err != nil {
+		t.Fatalf("Broadcast: %v", err)
+	}
+	if len(c.send) != 0 {
+		t.Errorf("queued %d messages after Shutdown, want 0", len(c.send))
+	}
+}

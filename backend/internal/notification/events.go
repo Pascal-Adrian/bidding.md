@@ -3,7 +3,6 @@ package notification
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
@@ -21,9 +20,6 @@ import (
 // subscriberName names this module's subscriptions in the bus's logs.
 const subscriberName = "notification"
 
-// handleTimeout bounds one event's work; the bus gives handlers no deadline.
-const handleTimeout = 10 * time.Second
-
 // Subscribe registers the module's handlers on the bus. Call it once at startup.
 func (s *Service) Subscribe(sub eventbus.Subscriber) error {
 	return errors.Join(
@@ -35,12 +31,12 @@ func (s *Service) Subscribe(sub eventbus.Subscriber) error {
 	)
 }
 
-// on subscribes a mapping from event E to the notifications it causes; the service stores them.
+// on subscribes a mapping from event E to the notifications it causes; the service stores
+// them in the background (Service.handle), so the handler itself returns at once.
 func on[E eventbus.Event](s *Service, sub eventbus.Subscriber, notifications func(E) []Notification) error {
 	return eventbus.On(sub, subscriberName, func(ctx context.Context, e E) error {
-		ctx, cancel := context.WithTimeout(ctx, handleTimeout)
-		defer cancel()
-		return s.notify(ctx, notifications(e))
+		s.handle(ctx, notifications(e))
+		return nil
 	})
 }
 

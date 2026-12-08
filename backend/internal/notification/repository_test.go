@@ -104,6 +104,19 @@ func TestPostgresRepository(t *testing.T) {
 		}
 	})
 
+	t.Run("same ID twice", func(t *testing.T) {
+		// In a savepoint: the failed insert aborts it, not the test's transaction.
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sp.Rollback(ctx)
+		again := first
+		if _, err := NewPostgresRepository(sp).Create(ctx, again); !errors.Is(err, ErrAlreadyStored) {
+			t.Errorf("error = %v, want ErrAlreadyStored", err)
+		}
+	})
+
 	t.Run("list newest first, with a cursor", func(t *testing.T) {
 		page, err := repo.List(ctx, f.ana, "", 2)
 		if err != nil || len(page) != 2 || page[0].ID != third.ID || page[1].ID != second.ID {

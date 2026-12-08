@@ -130,6 +130,9 @@ func (h *Hub) Broadcast(topic string, msg any) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed { // kicked clients stay in topics until their handler returns
+		return nil
+	}
 	for c := range h.topics[topic] {
 		h.enqueue(c, b)
 	}

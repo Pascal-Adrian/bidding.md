@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 	"uuid"
 )
@@ -14,6 +15,9 @@ type Service struct {
 	repo   Repository
 	logger *slog.Logger
 	now    func() time.Time
+
+	inFlight chan struct{}  // semaphore: one slot per event being stored (maxInFlight)
+	storing  sync.WaitGroup // the goroutines storing events, for Wait
 }
 
 // NewService returns a service on repo. A nil logger means slog.Default().
@@ -21,18 +25,64 @@ func NewService(repo Repository, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{repo: repo, logger: logger, now: time.Now}
+	return &Service{repo: repo, logger: logger, now: time.Now, inFlight: make(chan struct{}, maxInFlight)}
 }
 
-// notify stores each notification. One failing (a listing that vanished, a database error)
-// doesn't stop the others; the errors are returned together for the bus to log.
+// maxInFlight bounds the events stored at the same time. When that many are stuck (the
+// database is down), handle waits for a slot and the bus queues behind it: back-pressure
+// only during an outage, when bids can't be placed anyway.
+const maxInFlight = 32
+
+// handle stores an event's notifications in the background, so the bus goroutine never waits
+// on the database (a slow insert, or its retries, would fill the bus queue and make Publish
+// wait). The IDs are set here, in event order: they are the list's cursor.
+func (s *Service) handle(ctx context.Context, ns []Notification) {
+	if len(ns) == 0 {
+		return
+	}
+	for i := range ns {
+		ns[i].ID = uuid.NewV7().String() // time-ordered: the list's cursor
+	}
+	s.inFlight <- struct{}{}
+	s.storing.Add(1)
+	go func() {
+		defer s.storing.Done()
+		defer func() { <-s.inFlight }()
+		defer func() { // like the bus: a bug in one event mustn't kill the process
+			if r := recover(); r != nil {
+				s.logger.ErrorContext(ctx, "notification: storing panicked", "panic", r)
+			}
+		}()
+		if err := s.notify(ctx, ns); err != nil {
+			s.logger.ErrorContext(ctx, "notification: not stored", "err", err)
+		}
+	}()
+}
+
+// Wait blocks until every notification handed to the background is stored (or has failed),
+// or until ctx ends. Call it on shutdown after the bus has drained, before the pool closes.
+func (s *Service) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.storing.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("notification: waiting for stores in flight: %w", ctx.Err())
+	}
+}
+
+// notify stores each notification (ID already set). One failing (a listing that vanished, a
+// database error) doesn't stop the others; the errors are returned together.
 func (s *Service) notify(ctx context.Context, ns []Notification) error {
 	var errs []error
 	for _, n := range ns {
 		if n.UserID == "" {
 			continue // an event without that participant (defensive: events always carry them)
 		}
-		n.ID = uuid.NewV7().String() // time-ordered: the list's cursor
 		if err := s.create(ctx, n); err != nil {
 			errs = append(errs, fmt.Errorf("notification: %s for user %s on auction %s: %w",
 				n.Kind, n.UserID, n.AuctionID, err))
@@ -41,17 +91,27 @@ func (s *Service) notify(ctx context.Context, ns []Notification) error {
 	return errors.Join(errs...)
 }
 
+// createTimeout bounds storing one notification, retries included. Each recipient gets its
+// own, so a first recipient's retries can't use up the second's time.
+var createTimeout = 10 * time.Second // a var so tests can shorten it
+
 // createBackoff is the wait before each retry of a failed Create. The bus delivers an event
 // once, so a short database outage (failover, pool exhausted) would otherwise lose the
-// notification for good. The handler's timeout (handleTimeout) bounds the whole loop.
+// notification for good. createTimeout bounds the whole loop.
 var createBackoff = []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second}
 
 // create stores n, retrying errors that may be temporary. ErrNotFound (the listing is gone)
 // won't change on a retry. Every attempt uses the same ID, so an insert that succeeded but
-// reported an error can't be stored twice: its retry fails on the primary key instead.
+// reported an error (connection lost after the commit) isn't stored twice: its retry gets
+// ErrAlreadyStored, which means success.
 func (s *Service) create(ctx context.Context, n Notification) error {
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
 	_, err := s.repo.Create(ctx, n)
 	for _, wait := range createBackoff {
+		if errors.Is(err, ErrAlreadyStored) {
+			return nil
+		}
 		if err == nil || errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -63,6 +123,9 @@ func (s *Service) create(ctx context.Context, n Notification) error {
 			return fmt.Errorf("%w (gave up retrying: %w)", err, ctx.Err())
 		}
 		_, err = s.repo.Create(ctx, n)
+	}
+	if errors.Is(err, ErrAlreadyStored) {
+		return nil
 	}
 	return err
 }

@@ -105,7 +105,8 @@ func TestSubscribe(t *testing.T) {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	bus := eventbus.New(discard, 0)
 	repo := &memRepo{done: make(chan struct{}, 8)}
-	if err := NewService(repo, discard).Subscribe(bus); err != nil {
+	s := NewService(repo, discard)
+	if err := s.Subscribe(bus); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,6 +122,9 @@ func TestSubscribe(t *testing.T) {
 		}
 	}
 	if err := bus.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,6 +194,7 @@ func TestCreateRetries(t *testing.T) {
 		{"recovers from a short outage", &flakyRepo{failures: 2}, false, 3},
 		{"gives up after the last retry", &flakyRepo{failures: 10}, true, 4},
 		{"doesn't retry a missing listing", &flakyRepo{err: ErrNotFound}, true, 1},
+		{"an earlier attempt was stored", &flakyRepo{err: ErrAlreadyStored}, false, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -217,5 +222,76 @@ func TestCreateStopsRetryingWhenContextEnds(t *testing.T) {
 	err := NewService(repo, slog.New(slog.NewTextHandler(io.Discard, nil))).create(ctx, Notification{ID: "id-1"})
 	if !errors.Is(err, context.Canceled) || repo.calls != 1 {
 		t.Errorf("create = %v after %d calls, want context.Canceled after 1", err, repo.calls)
+	}
+}
+
+// blockingRepo blocks Create for the users in block until ctx ends (a hung database) and
+// stores the others.
+type blockingRepo struct {
+	Repository
+	block   map[string]bool
+	mu      sync.Mutex
+	created []string
+}
+
+func (r *blockingRepo) Create(ctx context.Context, n Notification) (Notification, error) {
+	if r.block[n.UserID] {
+		<-ctx.Done()
+		return Notification{}, ctx.Err()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.created = append(r.created, n.UserID)
+	return n, nil
+}
+
+// The first recipient hanging until its timeout doesn't use up the second recipient's time.
+func TestNotifyTimeoutPerRecipient(t *testing.T) {
+	old := createTimeout
+	createTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { createTimeout = old })
+	repo := &blockingRepo{block: map[string]bool{"ana": true}}
+	s := NewService(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Millisecond) // < 2 × createTimeout
+	defer cancel()
+
+	err := s.notify(ctx, fromAuctionWon(auction.AuctionWon{Ref: ref, BuyerID: "ana", Amount: euro, At: at}))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("notify error = %v, want the buyer's deadline", err)
+	}
+	if !reflect.DeepEqual(repo.created, []string{"seller"}) {
+		t.Errorf("stored %v, want the seller's notification", repo.created)
+	}
+}
+
+// A hung database doesn't hold up the bus: the handler returns at once and the notifications
+// are stored in the background, which Wait waits for.
+func TestHandlerDoesNotWaitForTheDatabase(t *testing.T) {
+	old := createTimeout
+	createTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { createTimeout = old })
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := eventbus.New(discard, 1) // a one-slot queue: a handler that waited would fill it
+	repo := &blockingRepo{block: map[string]bool{"ion": true}}
+	s := NewService(repo, discard)
+	if err := s.Subscribe(bus); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 10 {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		err := bus.Publish(ctx, bidding.BidPlaced{AuctionID: "auction-1", ListingID: "listing-1",
+			BidderID: "ana", Amount: euro, PlacedAt: at, OutbidBidderID: "ion"})
+		cancel()
+		if err != nil {
+			t.Fatalf("Publish %d waited for the database: %v", i+1, err)
+		}
+	}
+	ctx := context.Background()
+	if err := bus.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Wait(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
