@@ -460,6 +460,94 @@ func (ns NullListingType) Value() (driver.Value, error) {
 	return string(ns.ListingType), nil
 }
 
+type NotificationKind string
+
+const (
+	NotificationKindOutbid            NotificationKind = "outbid"
+	NotificationKindAuctionWon        NotificationKind = "auction_won"
+	NotificationKindAuctionSold       NotificationKind = "auction_sold"
+	NotificationKindReserveNotMet     NotificationKind = "reserve_not_met"
+	NotificationKindSecondChanceOffer NotificationKind = "second_chance_offer"
+)
+
+func (e *NotificationKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = NotificationKind(s)
+	case string:
+		*e = NotificationKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for NotificationKind: %T", src)
+	}
+	return nil
+}
+
+type NullNotificationKind struct {
+	NotificationKind NotificationKind
+	Valid            bool // Valid is true if NotificationKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullNotificationKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.NotificationKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.NotificationKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullNotificationKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.NotificationKind), nil
+}
+
+type NotificationRole string
+
+const (
+	NotificationRoleBidder NotificationRole = "bidder"
+	NotificationRoleBuyer  NotificationRole = "buyer"
+	NotificationRoleSeller NotificationRole = "seller"
+)
+
+func (e *NotificationRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = NotificationRole(s)
+	case string:
+		*e = NotificationRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for NotificationRole: %T", src)
+	}
+	return nil
+}
+
+type NullNotificationRole struct {
+	NotificationRole NotificationRole
+	Valid            bool // Valid is true if NotificationRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullNotificationRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.NotificationRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.NotificationRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullNotificationRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.NotificationRole), nil
+}
+
 type UserRole string
 
 const (
@@ -638,6 +726,20 @@ type ListingPhoto struct {
 	Height      int32
 	SizeBytes   int32
 	CreatedAt   pgtype.Timestamptz
+}
+
+type Notification struct {
+	ID           pgtype.UUID
+	UserID       pgtype.UUID
+	Kind         NotificationKind
+	Role         NotificationRole
+	AuctionID    pgtype.UUID
+	ListingID    pgtype.UUID
+	ListingTitle string
+	AmountMinor  int64
+	Currency     CurrencyCode
+	CreatedAt    pgtype.Timestamptz
+	ReadAt       pgtype.Timestamptz
 }
 
 type Session struct {

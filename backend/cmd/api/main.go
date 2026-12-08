@@ -17,6 +17,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -109,6 +110,12 @@ func run(ctx context.Context) error {
 		<-schedulerDone
 	})
 	defer stopScheduler()
+
+	// In-app notifications for outbid, won, sold, reserve not met and second-chance offers.
+	notifications := notification.NewService(notification.NewPostgresRepository(pool), logger)
+	if err := notifications.Subscribe(bus); err != nil {
+		return err
+	}
 
 	// Live auction updates: the hub serves GET /ws, live pushes bus events into it.
 	hub, err := ws.NewHub(logger, ws.Options{AllowTopic: live.AllowTopic, OriginPatterns: cfg.CORSAllowedOrigins})

@@ -13,7 +13,7 @@ import (
 // BidPlaced: a PlaceBid command executed. EndsAt is the auction's end after the bid (moved
 // when the bid was in the last 2 minutes; the auction publishes AuctionExtended for that).
 // OutbidBidderID is the previous high bidder, empty when there was none or they raised their
-// own bid. Subscribers: live (ws hub, live price); planned: notification (UserOutbid), search.
+// own bid. Subscribers: live (ws hub, live price), notification (outbid); planned: search.
 type BidPlaced struct {
 	AuctionID      string
 	ListingID      string

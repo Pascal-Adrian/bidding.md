@@ -244,7 +244,7 @@ func wait(ctx context.Context, wg *sync.WaitGroup) error {
 // On subscribes a handler that takes the concrete event type E instead of the Event interface,
 // so subscribers don't write type assertions:
 //
-//	eventbus.On(bus, "notification", func(ctx context.Context, e auction.BidPlaced) error { … })
+//	eventbus.On(bus, "notification", func(ctx context.Context, e bidding.BidPlaced) error { … })
 //
 // The event name is read from E's zero value, so E must be a value type whose EventName
 // returns a constant (see Event).

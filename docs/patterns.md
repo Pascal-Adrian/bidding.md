@@ -20,7 +20,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
-| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids); notification, search, audit planned |
+| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
@@ -688,7 +688,9 @@ code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
 (`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`);
 `backend/internal/live/live.go` (`live.Subscribe` pushes `bidding.BidPlaced`,
 `auction.AuctionExtended` and `auction.AuctionEnded` to browsers through the WebSocket hub in
-`backend/internal/platform/ws/hub.go`). `notification` and `audit` are planned; each module
+`backend/internal/platform/ws/hub.go`); `backend/internal/notification/events.go`
+(`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
+events). `audit` is planned; each module
 declares its events in its own `events.go`.
 
 **How:**
@@ -698,7 +700,7 @@ declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`); planned: `notification`, `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications); planned: `audit` |
 | attach / notify | `Subscribe(eventName, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
@@ -721,7 +723,7 @@ for _, s := range subs {
 }
 
 // Attach (Observer side), with the typed helper:
-eventbus.On(bus, "notification", func(ctx context.Context, e auction.BidPlaced) error { … })
+eventbus.On(bus, "notification", func(ctx context.Context, e bidding.BidPlaced) error { … })
 ```
 
 **The ws hub: observers outside the process.** `live` is an ordinary ConcreteObserver of the
