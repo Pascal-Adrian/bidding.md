@@ -22,7 +22,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
-| Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (fees per category); bid increments planned |
+| Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
 | Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |
 
@@ -899,7 +899,13 @@ Postgres).
   implement all 11 operations, about 115 refusal methods. Embedding `refuseAll` keeps each
   state down to the operations it allows.
 
-## Strategy (fees) — Behavioral
+## Strategy — Behavioral
+Strategy is used twice, for two rules that both depend on the category: the platform's sale fee
+(`catalog`) and the bid increment (`bidding`). Both have the same shape: an interface with one
+method, small value types as concrete strategies, and a schedule that picks one per category,
+inherited down the category tree.
+
+### Sale fees (catalog)
 **Problem:** the platform takes a fee when a listing sells, and the rule depends on what is
 sold. For cars it is a share of the price with a minimum and a cap (3 %, at least €50, at most
 €500); the general marketplace, later, will sell cheap items where a flat fee makes more sense.
@@ -975,3 +981,80 @@ fallback).
   strategies stay the same.
 - *Decorator:* fees don't combine per listing; exactly one rule applies to a sale, which is a
   choice between alternatives: Strategy.
+
+### Bid increments (bidding)
+**Problem:** a new bid must beat the high bid by at least a step, and a fixed step doesn't fit
+every price. €100 is right for a €12,000 car, but it means nothing on a €150,000 one (bidders
+would creep up €100 at a time), and it is far too much for a €20 item in the general marketplace
+later. Steps also have to be round amounts in the listing's currency, because bids are placed
+in EUR, USD or MDL (€100, $100, 2,000 lei, not a converted €100 = 1,950 lei). The code that
+needs the minimum next bid (the bid panel's "minimum bid", the validation chain's
+"amount ≥ minimum" link, planned) shouldn't know any of this.
+
+**Where:** `backend/internal/bidding/increment.go` (`IncrementStrategy`, `TieredIncrement`,
+`NewTieredIncrement`, `Tier`, `FixedIncrement`, `IncrementSchedule`,
+`DefaultIncrementSchedule`, `MinimumBid`).
+
+**How:**
+
+| Strategy role | Go type | Notes |
+|---|---|---|
+| Strategy | `IncrementStrategy` interface | `Increment(current money.Money) (money.Money, error)`: the step at the current high bid, in the same currency |
+| ConcreteStrategy | `TieredIncrement` (built by `NewTieredIncrement`), `FixedIncrement{Steps}` | tiered: per currency, a table of `Tier{From, Step}`; the highest tier with `From ≤ current` applies (at exactly a tier's `From`, that tier's step). Fixed: one step per currency. A currency without amounts is `ErrNoIncrement` |
+| Context | `IncrementSchedule` (picks the strategy for a category) and `MinimumBid` (uses it) | neither knows how a step is calculated |
+| Client | the bidding service and the validation chain (planned) | today the tests |
+
+`NewTieredIncrement` checks the tables once, when the schedule is built. Each table must start
+at 0 (so every amount falls in a tier), have strictly increasing `From` values (given in any
+order, they are sorted) and steps above 0, otherwise `ErrInvalidTiers`. It copies the tables,
+so `Increment` can rely on them and stays a short loop:
+
+```go
+func (s TieredIncrement) Increment(current money.Money) (money.Money, error) {
+    // … negative amount → ErrInvalidAmount, no table for the currency → ErrNoIncrement
+    step := table[0].Step // From 0: every non-negative amount is in it
+    for _, t := range table[1:] {
+        if current.Amount < t.From {
+            break
+        }
+        step = t.Step
+    }
+    return money.Money{Amount: step, Currency: current.Currency}, nil
+}
+```
+
+The default schedule (placeholder amounts until the business sets them) gives €100 at today's
+car prices, the step `docs/design.md` shows:
+
+| Category | EUR | USD | MDL |
+|---|---|---|---|
+| `cars` (and every body type under it): `TieredIncrement` | €100 below €50,000; €250 from €50,000; €500 from €100,000 | the same in dollars | 2,000 lei below 1,000,000 lei; 5,000 from 1,000,000; 10,000 from 2,000,000 |
+| anything else (fallback): `FixedIncrement` | €10 | $10 | 200 lei |
+
+`IncrementSchedule.For(categoryPath []string)` walks the slug path from the category up
+(`sedan` → `cars` → `vehicles`), and the deepest slug with its own entry wins, as in
+`FeeSchedule`. It takes the slug path instead of catalog's tree, so `bidding` doesn't import
+`catalog`; the bidding service will get the path from catalog through a port. `MinimumBid` is
+the rule the bid panel and the validation chain will share: the start price before the first
+bid, then the high bid plus the step (with an overflow check).
+
+**Diagram:** `docs/diagrams/patterns/strategy-increments.puml`
+
+**Test:** `backend/internal/bidding/increment_test.go`: `TestIncrementStrategies` (each strategy
+alone: zero, just below and exactly at a tier, the top tier, the largest amount, a currency
+without amounts, a negative amount), `TestNewTieredIncrementChecksTables` (no tier from 0,
+duplicate `From`, step ≤ 0, unknown currency), `TestNewTieredIncrementCopies`,
+`TestDefaultIncrements` (the default schedule through `For`: €100 for a sedan at €12,000, the
+€50,000 and €100,000 boundaries, USD and MDL, the fallback for other and unknown categories),
+`TestIncrementScheduleFor` (deepest own entry wins, the map is copied), `TestMinimumBid` (start
+price, high + step, crossing a tier, overflow).
+
+**Why this pattern:**
+- *One constant step (€100):* the simplest option, and what the design shows today, but wrong at
+  the price extremes and in other currencies.
+- *Tiers as data only* (one table type for everything): covers "tiered", but the fallback rule
+  (one step at any price) and a later rule such as "a percentage of the high bid, rounded" are
+  different calculations. With Strategy each one is its own type behind the same method.
+- *Increments inside the bid validation code:* the validation chain (Chain of Responsibility,
+  planned) only asks `MinimumBid` and doesn't care how the step is chosen. The bid panel shows
+  the same number without running the chain.
