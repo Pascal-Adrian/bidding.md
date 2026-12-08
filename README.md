@@ -71,6 +71,11 @@ Uploaded photos are stored in `MEDIA_DIR` (docker-compose: the `media` volume; o
 curl -b jar -F photo=@car.jpg localhost:8080/api/listings/<id>/photos
 ```
 
+Notifications (logged in, documented in `api/openapi.yaml`): `GET /api/notifications` (newest
+first, `?before=<nextBefore>&limit=20`, with `unreadCount`), `POST /api/notifications/{id}/read`,
+`POST /api/notifications/read-all`. They are created from auction events: outbid, won, sold,
+reserve not met, second-chance offer.
+
 Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
 `{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`
 and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the

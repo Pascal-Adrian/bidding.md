@@ -586,6 +586,75 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
+  /notifications:
+    get:
+      summary: The caller's notifications, newest first
+      description: |
+        One page of in-app notifications plus the number of unread ones (for the badge). Created
+        by the notification module from auction events: outbid, auction won, sold, reserve not
+        met, second-chance offer. `kind` + `role` pick the text in the web app's locale files;
+        the other fields fill it in. Pass the previous page's `nextBefore` as `before` for the
+        next (older) page; it is null on the last page.
+      operationId: listNotifications
+      tags: [notifications]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: before
+          in: query
+          description: Only notifications older than this one (a notification id from nextBefore)
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: A page of notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPage"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422":
+          description: limit or before invalid (code validation_failed, with fields)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /notifications/read-all:
+    post:
+      summary: Mark all of the caller's notifications read
+      operationId: markAllNotificationsRead
+      tags: [notifications]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Every unread notification is now read
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /notifications/{notificationID}/read:
+    parameters:
+      - name: notificationID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Mark one notification read
+      description: Marking it again changes nothing (the first read time is kept) and still answers 204.
+      operationId: markNotificationRead
+      tags: [notifications]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: The notification is read
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: No such notification, or it belongs to someone else (code notification_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /auth/register:
     post:
       summary: Create an account and log in
@@ -1002,6 +1071,35 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    Notification:
+      type: object
+      required: [id, kind, role, auctionId, listingId, listingTitle, amount, currency, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [outbid, auction_won, auction_sold, reserve_not_met, second_chance_offer] }
+        role:
+          type: string
+          enum: [bidder, buyer, seller]
+          description: What the caller was in the auction (auction_won reads "you won" for the buyer, "your car has a buyer" for the seller)
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        listingTitle: { type: string, example: 2016 VW Passat }
+        amount:
+          type: integer
+          format: int64
+          description: Minor units of currency. The new high bid (outbid), the sale price (won, sold, second chance), the high bid (reserve not met)
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        createdAt: { type: string, format: date-time, description: When it happened }
+        readAt: { type: string, format: date-time, description: Absent while unread }
+    NotificationPage:
+      type: object
+      required: [notifications, unreadCount, nextBefore]
+      properties:
+        notifications:
+          type: array
+          items: { $ref: "#/components/schemas/Notification" }
+        unreadCount: { type: integer, description: All of the caller's unread notifications, not only this page's }
+        nextBefore: { type: [string, "null"], format: uuid, description: Cursor for the next (older) page; null on the last page }
     WSClientMessage:
       type: object
       required: [type, topic]

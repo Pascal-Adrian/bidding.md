@@ -12,6 +12,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
@@ -22,14 +23,15 @@ import (
 
 // routerDeps are the handlers and services the routes need; main builds them.
 type routerDeps struct {
-	DB       httpx.Pinger     // /api/health; the *pgxpool.Pool in production
-	Users    *user.Handler    // /api/auth/*; RequireAuth for the other protected routes
-	Catalog  *catalog.Handler // /api/categories, listing delete/submit/photos, /api/admin/listings
-	Vehicles *vehicle.Handler // /api/listings (car listing create, read, update)
-	Search   *search.Handler  // /api/search
-	Bidding  *bidding.Handler // /api/auctions/{auctionID}/bids
-	Media    http.Handler     // /media/* (uploaded photos from local disk storage)
-	WS       http.Handler     // GET /ws (live auction updates); the *ws.Hub in production
+	DB            httpx.Pinger          // /api/health; the *pgxpool.Pool in production
+	Users         *user.Handler         // /api/auth/*; RequireAuth for the other protected routes
+	Catalog       *catalog.Handler      // /api/categories, listing delete/submit/photos, /api/admin/listings
+	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
+	Search        *search.Handler       // /api/search
+	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids
+	Notifications *notification.Handler // /api/notifications
+	Media         http.Handler          // /media/* (uploaded photos from local disk storage)
+	WS            http.Handler          // GET /ws (live auction updates); the *ws.Hub in production
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
@@ -150,6 +152,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)
+			notificationRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
 	})
@@ -242,6 +245,16 @@ func bidRoutes(r chi.Router, deps routerDeps) {
 			auth.LimitByUser(bidUserLimit, bidUserWindow),
 		).Post("/", deps.Bidding.PlaceBid)
 		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
+	})
+}
+
+// notificationRoutes registers /api/notifications (logged-in users, their own only).
+func notificationRoutes(r chi.Router, deps routerDeps) {
+	r.Route("/notifications", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Get("/", deps.Notifications.List)
+		r.Post("/read-all", deps.Notifications.MarkAllRead)
+		r.Post("/{notificationID}/read", deps.Notifications.MarkRead)
 	})
 }
 

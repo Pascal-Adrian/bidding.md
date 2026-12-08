@@ -127,14 +127,15 @@ func run(ctx context.Context) error {
 	}
 
 	deps := routerDeps{
-		DB:       pool,
-		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
-		Catalog:  catalog.NewHandler(catalogSvc, logger),
-		Vehicles: vehicle.NewHandler(vehicles, logger),
-		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
-		Bidding:  bidding.NewHandler(bids, logger),
-		Media:    media.Handler(),
-		WS:       hub,
+		DB:            pool,
+		Users:         user.NewHandler(users, logger, cfg.IsProduction()),
+		Catalog:       catalog.NewHandler(catalogSvc, logger),
+		Vehicles:      vehicle.NewHandler(vehicles, logger),
+		Search:        search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
+		Bidding:       bidding.NewHandler(bids, logger),
+		Notifications: notification.NewHandler(notifications, logger),
+		Media:         media.Handler(),
+		WS:            hub,
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

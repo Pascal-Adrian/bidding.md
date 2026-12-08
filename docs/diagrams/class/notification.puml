@@ -5,7 +5,7 @@ skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title notification — in-app notifications from bus events
+title notification — in-app notifications from bus events, /api/notifications
 
 package notification {
   enum Kind <<string>> {
@@ -44,6 +44,27 @@ package notification {
     -now func() time.Time
     +Subscribe(sub eventbus.Subscriber) error
     -notify(ctx, ns []Notification) error
+    +List(ctx, userID string, q ListQuery) (Page, error)
+    +MarkRead(ctx, userID, id string) error
+    +MarkAllRead(ctx, userID string) error
+  }
+  class ListQuery {
+    +Before string
+    +Limit int
+    +Validate() error
+  }
+  class Page {
+    +Notifications []Notification
+    +UnreadCount int
+    +NextBefore string
+  }
+  class ValidationError <<map[string]string>>
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +List(w, r)
+    +MarkRead(w, r)
+    +MarkAllRead(w, r)
   }
   class "event mappings" as Mappings <<funcs>> {
     fromBidPlaced(bidding.BidPlaced) []Notification
@@ -81,6 +102,11 @@ Notification --> Kind
 Notification --> Role
 PostgresRepository ..|> Repository
 Service --> Repository
+Service ..> ListQuery
+Service ..> Page : returns
+ListQuery ..> ValidationError : returns
+Page *-- Notification
+Handler --> Service
 Service ..> On : Subscribe registers
 On ..> Subscriber : eventbus.On
 On ..> Mappings : calls

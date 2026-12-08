@@ -21,6 +21,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
@@ -59,14 +60,15 @@ func testDeps() routerDeps {
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
 	catalogSvc := catalog.NewService(emptyCatalogRepo{}, nil, nil, discard)
 	return routerDeps{
-		DB:       okPinger{},
-		Users:    user.NewHandler(svc, discard, true),
-		Catalog:  catalog.NewHandler(catalogSvc, discard),
-		Vehicles: vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
-		Search:   search.NewHandler(search.NewService(nil, nil), discard),
-		Bidding:  bidding.NewHandler(nil, discard),
-		Media:    http.NotFoundHandler(),
-		WS:       testHub(),
+		DB:            okPinger{},
+		Users:         user.NewHandler(svc, discard, true),
+		Catalog:       catalog.NewHandler(catalogSvc, discard),
+		Vehicles:      vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
+		Search:        search.NewHandler(search.NewService(nil, nil), discard),
+		Bidding:       bidding.NewHandler(nil, discard),
+		Notifications: notification.NewHandler(nil, discard),
+		Media:         http.NotFoundHandler(),
+		WS:            testHub(),
 	}
 }
 
@@ -112,6 +114,9 @@ func TestRoutes(t *testing.T) {
 		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
+		{name: "GET notifications without session", method: http.MethodGet, path: "/api/notifications", wantStatus: http.StatusUnauthorized},
+		{name: "POST read-all without session", method: http.MethodPost, path: "/api/notifications/read-all", wantStatus: http.StatusUnauthorized},
+		{name: "POST mark read without session", method: http.MethodPost, path: "/api/notifications/abc/read", wantStatus: http.StatusUnauthorized},
 		{name: "GET /ws without upgrade", method: http.MethodGet, path: "/ws", wantStatus: http.StatusUpgradeRequired},
 		{name: "ws only outside /api", method: http.MethodGet, path: "/api/ws", wantStatus: http.StatusNotFound},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
