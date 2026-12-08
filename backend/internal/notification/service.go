@@ -33,12 +33,38 @@ func (s *Service) notify(ctx context.Context, ns []Notification) error {
 			continue // an event without that participant (defensive: events always carry them)
 		}
 		n.ID = uuid.NewV7().String() // time-ordered: the list's cursor
-		if _, err := s.repo.Create(ctx, n); err != nil {
+		if err := s.create(ctx, n); err != nil {
 			errs = append(errs, fmt.Errorf("notification: %s for user %s on auction %s: %w",
 				n.Kind, n.UserID, n.AuctionID, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// createBackoff is the wait before each retry of a failed Create. The bus delivers an event
+// once, so a short database outage (failover, pool exhausted) would otherwise lose the
+// notification for good. The handler's timeout (handleTimeout) bounds the whole loop.
+var createBackoff = []time.Duration{200 * time.Millisecond, time.Second, 3 * time.Second}
+
+// create stores n, retrying errors that may be temporary. ErrNotFound (the listing is gone)
+// won't change on a retry. Every attempt uses the same ID, so an insert that succeeded but
+// reported an error can't be stored twice: its retry fails on the primary key instead.
+func (s *Service) create(ctx context.Context, n Notification) error {
+	_, err := s.repo.Create(ctx, n)
+	for _, wait := range createBackoff {
+		if err == nil || errors.Is(err, ErrNotFound) {
+			return err
+		}
+		s.logger.WarnContext(ctx, "notification: create failed, retrying",
+			"kind", n.Kind, "user", n.UserID, "auction", n.AuctionID, "retry_in", wait, "err", err)
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return fmt.Errorf("%w (gave up retrying: %w)", err, ctx.Err())
+		}
+		_, err = s.repo.Create(ctx, n)
+	}
+	return err
 }
 
 // Page sizes for List.

@@ -149,3 +149,73 @@ func TestNotifyContinuesAfterAFailure(t *testing.T) {
 		t.Errorf("created %+v, want the seller's notification", repo.created)
 	}
 }
+
+// flakyRepo fails Create with a temporary error for the first `failures` calls, or always
+// with err when it is set.
+type flakyRepo struct {
+	Repository
+	failures int
+	err      error
+	calls    int
+	ids      []string
+}
+
+func (r *flakyRepo) Create(_ context.Context, n Notification) (Notification, error) {
+	r.calls++
+	r.ids = append(r.ids, n.ID)
+	if r.err != nil {
+		return Notification{}, r.err
+	}
+	if r.calls <= r.failures {
+		return Notification{}, errors.New("connection refused")
+	}
+	return n, nil
+}
+
+func TestCreateRetries(t *testing.T) {
+	old := createBackoff
+	createBackoff = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { createBackoff = old })
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	n := as(base(KindOutbid), "ana", RoleBidder)
+	n.ID = "id-1"
+
+	tests := []struct {
+		name      string
+		repo      *flakyRepo
+		wantErr   bool
+		wantCalls int
+	}{
+		{"succeeds first time", &flakyRepo{}, false, 1},
+		{"recovers from a short outage", &flakyRepo{failures: 2}, false, 3},
+		{"gives up after the last retry", &flakyRepo{failures: 10}, true, 4},
+		{"doesn't retry a missing listing", &flakyRepo{err: ErrNotFound}, true, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := NewService(tt.repo, discard).create(context.Background(), n)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("create error = %v, want error: %v", err, tt.wantErr)
+			}
+			if tt.repo.calls != tt.wantCalls {
+				t.Errorf("Create called %d times, want %d", tt.repo.calls, tt.wantCalls)
+			}
+			for _, id := range tt.repo.ids {
+				if id != n.ID {
+					t.Errorf("retry used ID %q, want the same ID %q every time", id, n.ID)
+				}
+			}
+		})
+	}
+}
+
+// A cancelled context stops the retries at once.
+func TestCreateStopsRetryingWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	repo := &flakyRepo{failures: 10}
+	err := NewService(repo, slog.New(slog.NewTextHandler(io.Discard, nil))).create(ctx, Notification{ID: "id-1"})
+	if !errors.Is(err, context.Canceled) || repo.calls != 1 {
+		t.Errorf("create = %v after %d calls, want context.Canceled after 1", err, repo.calls)
+	}
+}

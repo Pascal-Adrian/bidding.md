@@ -9,6 +9,7 @@ package live
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 	"uuid"
@@ -26,16 +27,17 @@ const auctionTopicPrefix = "auction:"
 // AuctionTopic is the WebSocket topic for one auction's live updates.
 func AuctionTopic(auctionID string) string { return auctionTopicPrefix + auctionID }
 
-// AllowTopic reports whether a browser may subscribe to topic: "auction:<uuid>". Anyone may
-// watch any auction (bids are public). It doesn't check that the auction exists; an unknown
-// ID just never gets a message.
+// AllowTopic reports whether a browser may subscribe to topic: "auction:<uuid>", with the ID in
+// its canonical lower-case form, the one broadcasts use (an upper-case ID would be accepted
+// and then never match). Anyone may watch any auction (bids are public). It doesn't check that
+// the auction exists; an unknown ID just never gets a message.
 func AllowTopic(topic string) bool {
 	id, ok := strings.CutPrefix(topic, auctionTopicPrefix)
 	if !ok {
 		return false
 	}
-	_, err := uuid.Parse(id)
-	return err == nil
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.String() == id
 }
 
 // Broadcaster sends a message to every browser subscribed to a topic; *ws.Hub implements it.
@@ -82,42 +84,52 @@ type AuctionEndedMessage struct {
 }
 
 // Subscribe registers the live updates on the bus. Call it once at startup.
+//
+// The three events share one subscription (eventbus.OnAny), so browsers get them in publish
+// order: a last-second bid_placed never arrives after its auction's auction_ended.
 func Subscribe(sub eventbus.Subscriber, b Broadcaster) error {
-	if err := eventbus.On(sub, subscriberName, func(_ context.Context, e bidding.BidPlaced) error {
-		return b.Broadcast(AuctionTopic(e.AuctionID), BidPlacedMessage{
-			Type:      TypeBidPlaced,
-			AuctionID: e.AuctionID,
-			BidID:     e.BidID,
-			Amount:    e.Amount.Amount,
-			Currency:  string(e.Amount.Currency),
-			PlacedAt:  e.PlacedAt,
-			EndsAt:    e.EndsAt,
-		})
-	}); err != nil {
-		return err
-	}
-	if err := eventbus.On(sub, subscriberName, func(_ context.Context, e auction.AuctionExtended) error {
-		return b.Broadcast(AuctionTopic(e.AuctionID), AuctionExtendedMessage{
-			Type:      TypeAuctionExtended,
-			AuctionID: e.AuctionID,
-			EndsAt:    e.NewEndsAt,
-		})
-	}); err != nil {
-		return err
-	}
-	return eventbus.On(sub, subscriberName, func(_ context.Context, e auction.AuctionEnded) error {
-		m := AuctionEndedMessage{
-			Type:       TypeAuctionEnded,
-			AuctionID:  e.AuctionID,
-			EndedAt:    e.EndedAt,
-			ReserveMet: e.ReserveMet,
-			BoughtNow:  e.BoughtNow,
+	return eventbus.OnAny(sub, subscriberName, func(_ context.Context, e eventbus.Event) error {
+		switch e := e.(type) {
+		case bidding.BidPlaced:
+			return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
+		case auction.AuctionExtended:
+			return b.Broadcast(AuctionTopic(e.AuctionID), AuctionExtendedMessage{
+				Type:      TypeAuctionExtended,
+				AuctionID: e.AuctionID,
+				EndsAt:    e.NewEndsAt,
+			})
+		case auction.AuctionEnded:
+			return b.Broadcast(AuctionTopic(e.AuctionID), auctionEndedMessage(e))
+		default:
+			return fmt.Errorf("live: unexpected event %T", e)
 		}
-		if e.HighBidderID != "" {
-			amount := e.HighBid.Amount
-			m.HighBid = &amount
-			m.Currency = string(e.HighBid.Currency)
-		}
-		return b.Broadcast(AuctionTopic(e.AuctionID), m)
-	})
+	}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+}
+
+func bidPlacedMessage(e bidding.BidPlaced) BidPlacedMessage {
+	return BidPlacedMessage{
+		Type:      TypeBidPlaced,
+		AuctionID: e.AuctionID,
+		BidID:     e.BidID,
+		Amount:    e.Amount.Amount,
+		Currency:  string(e.Amount.Currency),
+		PlacedAt:  e.PlacedAt,
+		EndsAt:    e.EndsAt,
+	}
+}
+
+func auctionEndedMessage(e auction.AuctionEnded) AuctionEndedMessage {
+	m := AuctionEndedMessage{
+		Type:       TypeAuctionEnded,
+		AuctionID:  e.AuctionID,
+		EndedAt:    e.EndedAt,
+		ReserveMet: e.ReserveMet,
+		BoughtNow:  e.BoughtNow,
+	}
+	if e.HighBidderID != "" {
+		amount := e.HighBid.Amount
+		m.HighBid = &amount
+		m.Currency = string(e.HighBid.Currency)
+	}
+	return m
 }

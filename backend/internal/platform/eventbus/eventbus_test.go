@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -427,5 +428,47 @@ func TestConcurrentPublishAndShutdown(t *testing.T) {
 
 	if handled.Load() != accepted.Load() {
 		t.Errorf("handled %d events, but Publish accepted %d", handled.Load(), accepted.Load())
+	}
+}
+
+// TestSubscribeAllKeepsOrderAcrossEvents checks that one subscription to two event types gets
+// them in publish order, and gets each event once even when a name is repeated.
+func TestSubscribeAllKeepsOrderAcrossEvents(t *testing.T) {
+	const n = 100
+	b := newTestBus(t, 4) // small queue: Publish also hits back-pressure
+	var got []string
+	h := func(_ context.Context, e Event) error {
+		got = append(got, e.EventName()) // only this subscription's goroutine touches got
+		return nil
+	}
+	if err := OnAny(b, "live", h, bidPlaced{}, auctionEnded{}, bidPlaced{}); err != nil {
+		t.Fatalf("OnAny: %v", err)
+	}
+
+	var want []string
+	for i := range n {
+		var e Event = bidPlaced{Amount: int64(i)}
+		if i%3 == 0 {
+			e = auctionEnded{}
+		}
+		want = append(want, e.EventName())
+		if err := b.Publish(context.Background(), e); err != nil {
+			t.Fatalf("Publish %d: %v", i, err)
+		}
+	}
+	shutdown(t, b) // after the drain, reading got is race-free (and the shared queue closed once)
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("received %d events out of order or duplicated:\n got  %v\n want %v", len(got), got, want)
+	}
+}
+
+func TestSubscribeAllValidation(t *testing.T) {
+	b := newTestBus(t, 0)
+	noop := func(context.Context, Event) error { return nil }
+	for _, names := range [][]string{nil, {"a", ""}} {
+		if err := b.SubscribeAll(names, "s", noop); err == nil {
+			t.Errorf("SubscribeAll(%q) = nil, want an error", names)
+		}
 	}
 }

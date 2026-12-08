@@ -956,10 +956,12 @@ paths:
         sockets per minute per IP.
 
         All frames are JSON text. The client sends `WSClientMessage`
-        (`{"type":"subscribe","topic":"auction:<auctionID>"}`, `unsubscribe` the same way) and
+        (`{"type":"subscribe","topic":"auction:<auctionID>"}`, the ID as a lower-case UUID;
+        `unsubscribe` the same way) and
         gets a `WSReply` for each (`subscribed` / `unsubscribed`, or `error` for an unknown topic,
         too many subscriptions, an unknown type or invalid JSON). After subscribing it receives
-        `WSBidPlaced`, `WSAuctionExtended` and `WSAuctionEnded` for that auction. Messages carry
+        `WSBidPlaced`, `WSAuctionExtended` and `WSAuctionEnded` for that auction, in the order
+        they happened (`WSAuctionEnded` is the last). Messages carry
         no bidder IDs: on `bid_placed` the client refetches the bid history for bidder numbers.
 
         Close codes: 1001 server shutting down, 1003 binary frame, 1008 the client read too slowly

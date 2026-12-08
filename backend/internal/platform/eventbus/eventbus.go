@@ -2,8 +2,10 @@
 // each other without importing each other's internals (Observer pattern).
 //
 // A module publishes a value that implements Event; every handler subscribed to that event name
-// receives it asynchronously on its own goroutine. Delivery is in order per subscriber, at most
-// once, and lives only in memory: events still queued when the process crashes are lost.
+// receives it asynchronously on its own goroutine. Delivery is in order per subscription, at
+// most once, and lives only in memory: events still queued when the process crashes are lost.
+// Two subscriptions run independently, so a subscriber that needs several event types in
+// publish order subscribes to all of them at once (SubscribeAll, OnAny): one queue, one order.
 //
 // Modules depend on the small Publisher / Subscriber interfaces, not on InProcessBus, so the bus
 // can later be replaced by one backed by NATS without touching them.
@@ -44,9 +46,11 @@ type Publisher interface {
 }
 
 // Subscriber is what a module needs to listen for events. subscriber names the listener
-// (e.g. "notification") and is used in logs.
+// (e.g. "notification") and is used in logs. SubscribeAll registers one handler for several
+// event names with a single queue, so it sees them in the order they were published.
 type Subscriber interface {
 	Subscribe(eventName, subscriber string, h Handler) error
+	SubscribeAll(eventNames []string, subscriber string, h Handler) error
 }
 
 // Bus is the full event bus: publish, subscribe and graceful shutdown. Only main (wiring)
@@ -64,6 +68,7 @@ type InProcessBus struct {
 
 	mu     sync.RWMutex
 	subs   map[string][]*subscription // event name → subscriptions
+	all    []*subscription            // each subscription once, even when it has several names
 	closed bool
 
 	publishing sync.WaitGroup // Publish calls in flight
@@ -75,10 +80,9 @@ type InProcessBus struct {
 var _ Bus = (*InProcessBus)(nil)
 
 type subscription struct {
-	eventName string
-	name      string
-	handler   Handler
-	queue     chan delivery
+	name    string
+	handler Handler
+	queue   chan delivery
 }
 
 type delivery struct {
@@ -106,14 +110,24 @@ func New(logger *slog.Logger, bufferSize int) *InProcessBus {
 // Subscribe registers h for every event whose EventName is eventName and starts the goroutine
 // that delivers to it. Subscriptions are normally made once, at startup.
 func (b *InProcessBus) Subscribe(eventName, subscriber string, h Handler) error {
+	return b.SubscribeAll([]string{eventName}, subscriber, h)
+}
+
+// SubscribeAll registers h for every event whose EventName is one of eventNames, with one
+// queue and one goroutine: h gets those events one at a time, in the order they were published.
+func (b *InProcessBus) SubscribeAll(eventNames []string, subscriber string, h Handler) error {
 	switch {
-	case eventName == "":
+	case len(eventNames) == 0:
+		return errors.New("eventbus: subscribe: no event name")
+	case slices.Contains(eventNames, ""):
 		return errors.New("eventbus: subscribe: empty event name")
 	case subscriber == "":
 		return errors.New("eventbus: subscribe: empty subscriber name")
 	case h == nil:
 		return errors.New("eventbus: subscribe: nil handler")
 	}
+	// A repeated name would queue each of its events twice.
+	names := slices.Compact(slices.Sorted(slices.Values(eventNames)))
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -122,12 +136,14 @@ func (b *InProcessBus) Subscribe(eventName, subscriber string, h Handler) error 
 	}
 
 	s := &subscription{
-		eventName: eventName,
-		name:      subscriber,
-		handler:   h,
-		queue:     make(chan delivery, b.bufferSize),
+		name:    subscriber,
+		handler: h,
+		queue:   make(chan delivery, b.bufferSize),
 	}
-	b.subs[eventName] = append(b.subs[eventName], s)
+	for _, name := range names {
+		b.subs[name] = append(b.subs[name], s)
+	}
+	b.all = append(b.all, s)
 
 	b.workers.Add(1)
 	go b.run(s)
@@ -188,10 +204,8 @@ func (b *InProcessBus) Shutdown(ctx context.Context) error {
 	b.closeOnce.Do(func() {
 		b.mu.RLock()
 		defer b.mu.RUnlock()
-		for _, subs := range b.subs {
-			for _, s := range subs {
-				close(s.queue)
-			}
+		for _, s := range b.all { // b.all, not b.subs: a queue under several names closes once
+			close(s.queue)
 		}
 	})
 
@@ -217,12 +231,12 @@ func (b *InProcessBus) deliver(s *subscription, d delivery) {
 	defer func() {
 		if r := recover(); r != nil {
 			b.logger.ErrorContext(d.ctx, "event handler panicked",
-				"event", s.eventName, "subscriber", s.name, "panic", r)
+				"event", d.event.EventName(), "subscriber", s.name, "panic", r)
 		}
 	}()
 	if err := s.handler(d.ctx, d.event); err != nil {
 		b.logger.ErrorContext(d.ctx, "event handler failed",
-			"event", s.eventName, "subscriber", s.name, "err", err)
+			"event", d.event.EventName(), "subscriber", s.name, "err", err)
 	}
 }
 
@@ -258,4 +272,16 @@ func On[E Event](s Subscriber, subscriber string, h func(ctx context.Context, e 
 		}
 		return h(ctx, typed)
 	})
+}
+
+// OnAny subscribes one handler to several event types with a single queue (SubscribeAll), so
+// it sees them in publish order. Pass a zero value of each type, and switch on the type in h:
+//
+//	eventbus.OnAny(bus, "live", h, bidding.BidPlaced{}, auction.AuctionEnded{})
+func OnAny(s Subscriber, subscriber string, h Handler, events ...Event) error {
+	names := make([]string, len(events))
+	for i, e := range events {
+		names[i] = e.EventName()
+	}
+	return s.SubscribeAll(names, subscriber, h)
 }

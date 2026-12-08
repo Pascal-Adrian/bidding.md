@@ -32,6 +32,10 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle/vinmock"
 )
 
+// drainGrace is how long the WebSockets and the event bus get to finish when the HTTP
+// shutdown has already used up SHUTDOWN_TIMEOUT.
+const drainGrace = 5 * time.Second
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -97,20 +101,6 @@ func run(ctx context.Context) error {
 	increments := bidding.DefaultIncrementSchedule()
 	bids := bidding.NewService(auctions, bidStore,
 		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
-	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
-	schedulerDone := make(chan struct{})
-	go func() {
-		defer close(schedulerDone)
-		auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx)
-	}()
-	// Stops the scheduler and waits for a transition in flight. Called before the bus drains;
-	// deferred too, so an early return still stops it before the pool closes.
-	stopScheduler := sync.OnceFunc(func() {
-		cancelScheduler()
-		<-schedulerDone
-	})
-	defer stopScheduler()
-
 	// In-app notifications for outbid, won, sold, reserve not met and second-chance offers.
 	notifications := notification.NewService(notification.NewPostgresRepository(pool), logger)
 	if err := notifications.Subscribe(bus); err != nil {
@@ -125,6 +115,23 @@ func run(ctx context.Context) error {
 	if err := live.Subscribe(bus, hub); err != nil {
 		return err
 	}
+
+	// Start the scheduler only once every subscriber is registered: its first sweep fires the
+	// timers that came due while the server was down, and the bus drops events nobody has
+	// subscribed to yet (an auction that ended during a restart would notify no one).
+	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
+	schedulerDone := make(chan struct{})
+	go func() {
+		defer close(schedulerDone)
+		auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx)
+	}()
+	// Stops the scheduler and waits for a transition in flight. Called before the bus drains;
+	// deferred too, so an early return still stops it before the pool closes.
+	stopScheduler := sync.OnceFunc(func() {
+		cancelScheduler()
+		<-schedulerDone
+	})
+	defer stopScheduler()
 
 	deps := routerDeps{
 		DB:            pool,
@@ -165,22 +172,38 @@ func run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
+	// Every step below runs even when an earlier one fails (a request still running when the
+	// timeout ends): returning early would cut the WebSockets without a close frame and drop
+	// the notifications still queued on the bus. The errors are reported together at the end.
+	var errs []error
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("http server shutdown: %w", err)
+		errs = append(errs, fmt.Errorf("http server shutdown: %w", err))
 	}
-	// After Shutdown, ListenAndServe returns http.ErrServerClosed; anything else is a real error.
+	// ListenAndServe returned as soon as Shutdown was called, with http.ErrServerClosed;
+	// anything else is a real error.
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("http server: %w", err)
+		errs = append(errs, fmt.Errorf("http server: %w", err))
+	}
+	// If HTTP used up the whole timeout, the steps below get a short grace of their own:
+	// with an expired context the bus would return without draining anything.
+	drainCtx := shutdownCtx
+	if shutdownCtx.Err() != nil {
+		var cancelDrain context.CancelFunc
+		drainCtx, cancelDrain = context.WithTimeout(context.Background(), drainGrace)
+		defer cancelDrain()
 	}
 	// Shutdown doesn't wait for WebSockets (hijacked connections): close them here, so
 	// browsers reconnect to the next instance.
-	if err := hub.Shutdown(shutdownCtx); err != nil {
+	if err := hub.Shutdown(drainCtx); err != nil {
 		logger.Warn("websocket shutdown", "err", err)
 	}
 	// Drain the bus after HTTP and the scheduler (nothing can publish any more) and before the
 	// pool closes (subscribers may still need the database).
 	stopScheduler()
-	if err := bus.Shutdown(shutdownCtx); err != nil {
+	if err := bus.Shutdown(drainCtx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 

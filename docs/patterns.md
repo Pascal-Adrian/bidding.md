@@ -700,13 +700,16 @@ declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications); planned: `audit` |
-| attach / notify | `Subscribe(eventName, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications); planned: `audit` |
+| attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
 Two Go-specific choices. **Asynchronous notification:** each subscription has its own buffered
 channel and goroutine, so `Publish` returns as soon as the event is queued; one subscriber sees
-events in publish order, a slow or panicking subscriber doesn't affect the others. **Typed
+events in publish order, a slow or panicking subscriber doesn't affect the others. Two
+subscriptions are independent, so an observer that needs several event types in order (`live`:
+a bid must not reach the browser after its auction's end) attaches them as one subscription
+with `SubscribeAll`: one queue under several names. **Typed
 events:** the generic `On[E Event]` wraps a `func(ctx, E) error` into a `Handler`, so a
 subscriber receives its concrete struct with no type assertion, and the event name comes from
 `E` itself (so it can't be misspelled):
@@ -739,10 +742,15 @@ topic names, decides which topics a browser may join (`live.AllowTopic`) and map
 messages without bidder IDs or the reserve.
 
 ```go
-// live (ConcreteObserver of the bus) → hub (Subject for browsers)
-eventbus.On(sub, "live", func(_ context.Context, e bidding.BidPlaced) error {
-    return b.Broadcast(AuctionTopic(e.AuctionID), BidPlacedMessage{Type: TypeBidPlaced, …})
-})
+// live (ConcreteObserver of the bus, one subscription for three events) → hub (Subject for browsers)
+eventbus.OnAny(sub, "live", func(_ context.Context, e eventbus.Event) error {
+    switch e := e.(type) {
+    case bidding.BidPlaced:
+        return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
+    case auction.AuctionExtended: …
+    case auction.AuctionEnded: …
+    }
+}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
 
 // ws.Hub.Broadcast: notify every connection subscribed to the topic, never block.
 for c := range h.topics[topic] {

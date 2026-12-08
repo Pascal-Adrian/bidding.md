@@ -107,6 +107,9 @@ func TestAllowTopic(t *testing.T) {
 		want  bool
 	}{
 		{"auction:" + auctionID, true},
+		{"auction:" + strings.ToUpper(auctionID), false}, // broadcasts use the lower-case ID
+		{"auction:{" + auctionID + "}", false},
+		{"auction:urn:uuid:" + auctionID, false},
 		{"auction:not-a-uuid", false},
 		{"auction:", false},
 		{auctionID, false},
@@ -116,6 +119,45 @@ func TestAllowTopic(t *testing.T) {
 	for _, tt := range tests {
 		if got := AllowTopic(tt.topic); got != tt.want {
 			t.Errorf("AllowTopic(%q) = %v, want %v", tt.topic, got, tt.want)
+		}
+	}
+}
+
+// A last-second bid and the end of its auction reach the browser in publish order.
+func TestSubscribe_KeepsPublishOrder(t *testing.T) {
+	bus := eventbus.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	t.Cleanup(func() { bus.Shutdown(context.Background()) })
+	rec := make(recorder, 100)
+	if err := Subscribe(bus, rec); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := auction.Ref{AuctionID: auctionID}
+	var want []string
+	for range 30 {
+		for _, e := range []eventbus.Event{
+			bidding.BidPlaced{AuctionID: auctionID},
+			auction.AuctionExtended{Ref: ref},
+			auction.AuctionEnded{Ref: ref},
+		} {
+			if err := bus.Publish(context.Background(), e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want = append(want, TypeBidPlaced, TypeAuctionExtended, TypeAuctionEnded)
+	}
+	for i, w := range want {
+		var got broadcast
+		select {
+		case got = <-rec:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("message %d: no broadcast", i)
+		}
+		gotJSON, _ := json.Marshal(got.msg)
+		var m struct{ Type string }
+		json.Unmarshal(gotJSON, &m)
+		if m.Type != w {
+			t.Fatalf("message %d is %q, want %q", i, m.Type, w)
 		}
 	}
 }

@@ -44,6 +44,7 @@ package notification {
     -now func() time.Time
     +Subscribe(sub eventbus.Subscriber) error
     -notify(ctx, ns []Notification) error
+    -create(ctx, n Notification) error
     +List(ctx, userID string, q ListQuery) (Page, error)
     +MarkRead(ctx, userID, id string) error
     +MarkAllRead(ctx, userID string) error
@@ -81,6 +82,7 @@ package notification {
 package eventbus {
   interface Subscriber <<interface>> {
     +Subscribe(eventName, subscriber string, h Handler) error
+    +SubscribeAll(eventNames []string, subscriber string, h Handler) error
   }
 }
 

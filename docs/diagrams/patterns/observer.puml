@@ -1,7 +1,7 @@
 @startuml observer
 ' Observer pattern in bidding.md: backend/internal/platform/eventbus.
 ' Roles: Subject = Bus / InProcessBus, Observer = Handler,
-' ConcreteObserver = a module's handler func registered with Subscribe / On,
+' ConcreteObserver = a module's handler func registered with Subscribe / On / OnAny,
 ' state passed to observers = the Event value (push model).
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -14,6 +14,7 @@ interface "Publisher" as Publisher <<interface>> {
 }
 interface "Subscriber" as Subscriber <<interface>> {
   +Subscribe(eventName, subscriber string, h Handler) error
+  +SubscribeAll(eventNames []string, subscriber string, h Handler) error
 }
 interface "Bus" as Bus <<interface>> <<Subject>> {
   +Shutdown(ctx) error
@@ -22,6 +23,7 @@ class "InProcessBus" as InProcessBus <<ConcreteSubject>> {
   -subs map[string][]*subscription
   +Publish(ctx, e Event) error
   +Subscribe(eventName, subscriber string, h Handler) error
+  +SubscribeAll(eventNames []string, subscriber string, h Handler) error
   +Shutdown(ctx) error
 }
 class "Handler" as Handler <<func type>> <<Observer>> {
@@ -29,6 +31,10 @@ class "Handler" as Handler <<func type>> <<Observer>> {
 }
 interface "Event" as Event <<interface>> {
   +EventName() string
+}
+class "OnAny" as OnAny <<func>> {
+  several event types → one SubscribeAll
+  (one queue: publish order kept)
 }
 class "On[E Event]" as On <<generic func>> {
   wraps func(ctx, E) error into a Handler
@@ -41,6 +47,7 @@ package "live" {
   class "Subscribe" as LiveSubscribe <<ConcreteObserver>> {
     on BidPlaced, AuctionExtended,
     AuctionEnded → Broadcast
+    (one subscription, type switch)
   }
   interface "Broadcaster" as Broadcaster <<interface>> {
     +Broadcast(topic string, msg any) error
@@ -67,7 +74,8 @@ InProcessBus "1" o-- "*" Handler : notifies (one goroutine each)
 Handler ..> Event : receives (push)
 Concrete ..> On : registered via
 On ..> Handler : adapts to
-LiveSubscribe ..> On : registered via
+LiveSubscribe ..> OnAny : registered via
+OnAny ..> Handler : registers
 LiveSubscribe ..> Broadcaster : forwards to
 Hub ..|> Broadcaster
 Hub "1" o-- "*" WSClient : notifies (own queue each;\nfull queue → disconnected)
