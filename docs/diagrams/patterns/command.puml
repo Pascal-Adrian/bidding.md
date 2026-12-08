@@ -96,7 +96,7 @@ interface Auctions <<interface>> {
   +WithLock(ctx, id, fn auction.PlaceFunc) (auction.Details, error)
 }
 
-class "bid HTTP handlers (next step)" as Client <<Client>>
+class "bidding.Handler (HTTP)" as Client <<Client>>
 
 PlaceBid ..|> Command
 RetractBid ..|> Command

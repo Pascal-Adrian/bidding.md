@@ -1,0 +1,62 @@
+@startuml place-bid
+' Placing a bid: POST /api/auctions/{auctionID}/bids, from the browser to Postgres and back.
+' Code: cmd/api/routes.go, internal/bidding/{handler,service,command,chain,repository}.go,
+' internal/auction/{service,repository,state}.go. Concurrency: ADR 0005.
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+autonumber
+
+actor Bidder
+participant "SPA" as SPA
+participant "Router\n(RequireAuth,\nLimitByUser 20/min)" as Router
+participant "bidding.Handler" as H
+participant "bidding.Service\n(Invoker)" as Svc
+participant "auction.Service" as Auc
+participant "PlaceBid\n(Command)" as Cmd
+participant "BidHandler chain" as Chain
+database "Postgres" as DB
+participant "eventbus" as Bus
+
+Bidder -> SPA : enters €5 200
+SPA -> Router : POST /bids {amount: 520000, currency: EUR}
+Router -> Router : session → auth.Identity\nper-user limit (429 when over)
+Router -> H : PlaceBid(w, r)
+H -> H : decode + Validate()\n(400 / 422)
+H -> Svc : Execute(ctx, PlaceBid{auction, bidder, amount})
+Svc -> Auc : AcceptBid(ctx, auctionID, fn)
+Auc -> DB : BEGIN
+Auc -> DB : SELECT … FROM auctions … FOR UPDATE
+note right of DB
+  other bids, the end timer and
+  retractions on this auction
+  wait here until COMMIT
+end note
+Auc -> Auc : at := now() (after the lock)\nAuction.OnBid(at): anti-sniping\n(last 2 min → EndsAt += 2 min)
+Auc -> Svc : fn(ctx, tx, Locked{details, state, at})
+Svc -> DB : listing context + bids of the auction (same tx)
+Svc -> Cmd : Execute(ctx, Execution)
+Cmd -> Chain : Handle(BidAttempt)
+Chain -> Chain : AuctionOpen → BidderVerified → NotSeller\n→ MinimumIncrement → BidLimit
+alt rejected (e.g. below the minimum)
+  Chain --> Cmd : ErrBelowMinimum
+  Cmd --> Svc : error
+  Svc --> Auc : error
+  Auc -> DB : ROLLBACK (extension undone, nothing logged)
+  Auc --> Svc : error
+  Svc --> H : error
+  H --> SPA : 409 below_minimum ("at least 5200.00 EUR")
+else accepted
+  Chain --> Cmd : nil
+  Cmd -> Cmd : Record{place_bid, UUIDv7, at}\nRecord.apply(book)
+  Cmd --> Svc : Record, BidPlaced
+  Svc -> DB : INSERT bids; INSERT bid_commands
+  Svc --> Auc : nil
+  Auc -> DB : UPDATE auctions (ends_at, state, has_bids)\nonly when the bid changed it (extension, first bid)
+  Auc -> DB : COMMIT
+  Auc -> Bus : AuctionExtended (if extended)
+  Auc --> Svc : Details
+  Svc -> Bus : BidPlaced (OutbidBidderID)
+  Svc --> H : Record
+  H --> SPA : 201 {id, amount, currency, placedAt}
+end
+@enduml

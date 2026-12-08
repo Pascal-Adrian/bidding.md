@@ -60,7 +60,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `vehicle` | What makes a listing a car, on top of catalog's generic core. Done: `Car` (make, model, year, mileage, fuel, gearbox, drivetrain, body, engine cc + hp, colour, VIN, steering, location = region + sector, highlights; **no customs field**), the enums, Moldova's regions and Chișinău's sectors (`regions.go`), `CarListingBuilder` (Builder: validation in `Build()`, title derived from the car, body → Cars category leaf, listing made by catalog's Factory Method). Storage: `cars` table, `Repository` + `PostgresRepository` (`CreateCarListing` writes the `listings` row through the `ListingStore` port and the `cars` row in one transaction; `CarListingByID`). VIN autofill: `VINDecoder` port (Adapter Target), `vinmock` adapter around a fake provider, `Service.PrefillFromVIN` → `CarListingBuilder.Prefill`. Seller endpoints: `Service` (create, update, get, list mine; owner or admin only) and `Handler` (`POST /api/listings`, `GET /api/listings/mine`, `GET`/`PUT /api/listings/{id}`), built with `CarListingBuilder`; photos come from catalog through the `vehicle.Catalog` interface (one query for all of a seller's listings, `PhotosByListings`); `CarListingRequest.Validate` runs the builder's checks without the category tree before the service. `vinmock` is wired in `cmd/api`; no autofill endpoint yet | in progress |
 | `search` | **Read side** for browsing ([ADR 0001](adr/0001-search-read-side.md)): one read-only sqlc query over catalog's `listings` + `listing_photos` and vehicle's `cars` (auction's table later); writes nothing, imports no module. `ParseFilters` (query string → `Filters`, all problems at once), `Service.Search` (photo URLs; until auctions exist every approved listing is `upcoming` and the live / ending today / results tabs are empty), `Handler`: `GET /api/search` (public): filters make, model prefix, year, price in EUR, mileage, fuel, gearbox, drivetrain, region + sector, no reserve (English and buy-it-now), status tab; sorts ending soonest (default), newest, price, year, mileage; page / pageSize, total | in progress (auction fields are placeholders) |
 | `auction` | Selling lifecycle of an approved listing (review stays in catalog, [ADR 0002](adr/0002-auction-starts-at-scheduled.md)). Done: `auctions` table (migration 00011, one per listing); State pattern (`state.go`): `Auction` (Context) delegates `Start`, `OnBid` (anti-sniping: a bid with ≤ 2 min left adds 2 min), `End` (with the `Outcome` from bidding; evaluates the hidden reserve, `Details.Reserve`, which never leaves the module), `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MarkUnsold`, `Relist`, `Cancel` to one type per state (12, Scheduled → … → Sold / Unsold / Relisted / Cancelled); every transition records an event (`events.go`), taken with `TakeEvents`. `Repository` + `PostgresRepository` (`Change`: every change under the auction's row lock, `SELECT … FOR UPDATE`; `Restore` rebuilds the state); `Service`: `SubscribeListingApproved` (creates the scheduled auction with the confirmed window), `Advance` (start at `StartsAt`, end + settle at `EndsAt`; returns the next deadline), `AcceptBid` (the entry point for bidding: anti-sniping and the bid in one locked transaction; every bid sets `HasBids`), `WithLock` (the row lock without changing the auction: bid retractions); the three hand a `Locked` view (details, state, time after the lock) to the caller's `PlaceFunc`; `BuyNow` (before the first bid: Active → Ended → AwaitingCompletion at the buy-now price, under the same lock), publishing events after commit; `Scheduler` (`scheduler.go`): `time.Ticker` sweep every 30 s + one `time.AfterFunc` per due auction ([ADR 0003](adr/0003-auction-scheduler.md)). `Outcomes` port for the high bid: implemented by `bidding.Store` (standing bids; `NoBids` remains for tests) | in progress |
-| `bidding` | Bids. Done: bid increments (Strategy, `increment.go`): `IncrementStrategy` with `TieredIncrement` (per-currency tier tables) and `FixedIncrement`, `IncrementSchedule` per category slug path (cars €100 below €50,000, €250 from €50,000, €500 from €100,000; fallback €10; placeholders), `MinimumBid`. Bid validation (Chain of Responsibility, `chain.go`): `DefaultChain` = `AuctionOpen` → `BidderVerified` → `NotSeller` → `MinimumIncrement` → `BidLimit` (new accounts ≤ €20,000 until the first completed purchase, placeholder). Bid commands (Command, `command.go`, `service.go`): `PlaceBid`, `RetractBid` (own standing bid, until `RetractCutoff` = 1 h before the end), run by `Service.Execute` under the auction's row lock (`auction.Service.AcceptBid` / `WithLock` through the `Auctions` port), bids and the `bid_commands` log written in one transaction, `BidPlaced` / `BidRetracted` published after commit; `Service.Replay` rebuilds the bids from the log. `Store` (`repository.go`) also implements `auction.Outcomes` (the high bid when an auction ends). Imports `auction`. No HTTP yet | in progress |
+| `bidding` | Bids. Done: bid increments (Strategy, `increment.go`): `IncrementStrategy` with `TieredIncrement` (per-currency tier tables) and `FixedIncrement`, `IncrementSchedule` per category slug path (cars €100 below €50,000, €250 from €50,000, €500 from €100,000; fallback €10; placeholders), `MinimumBid`. Bid validation (Chain of Responsibility, `chain.go`): `DefaultChain` = `AuctionOpen` → `BidderVerified` → `NotSeller` → `MinimumIncrement` → `BidLimit` (new accounts ≤ €20,000 until the first completed purchase, placeholder). Bid commands (Command, `command.go`, `service.go`): `PlaceBid`, `RetractBid` (own standing bid, until `RetractCutoff` = 1 h before the end), run by `Service.Execute` under the auction's row lock (`auction.Service.AcceptBid` / `WithLock` through the `Auctions` port), bids and the `bid_commands` log written in one transaction, `BidPlaced` / `BidRetracted` published after commit; `Service.Replay` rebuilds the bids from the log. `Store` (`repository.go`) also implements `auction.Outcomes` (the high bid when an auction ends). HTTP (`handler.go`): `GET /api/auctions/{auctionID}/bids` (history newest first, bidders by number, `mine`, high bid, `minimumBid` via `Service.History`), `POST` (place; 20 per minute per user, `auth.LimitByUser`), `DELETE …/bids/{bidID}` (retract); errors mapped in `Handler.writeError`. Imports `auction` | in progress |
 | `notification` | Email (Mailpit in dev) and in-app notifications | planned |
 | `messaging` | Buyer–seller deal threads, reports | planned |
 | `admin` | Review, moderation | planned |
@@ -235,8 +235,8 @@ _Stub._
     ID, after `RequireAuth`): register 5/hour, login 10/minute per IP; sending an email code
     10/hour per IP and 3/10 minutes per user; sending an SMS code 10/hour per IP and 3/day per
     user (SMS costs money and can spam a phone); checking a code 30/10 minutes per IP and 10/10
-    minutes per user. 429 with `Retry-After`. Password reset will use them too; bids will be
-    limited per user ID.
+    minutes per user. 429 with `Retry-After`. Placing a bid: 20/minute per user
+    (`bidUserLimit`), after `RequireAuth`.
   - *Verification codes:* 6 digits from `crypto/rand`, valid 15 minutes, 5 attempts per code
     (spent atomically in one `UPDATE`), stored as SHA-256 of user ID + channel + code and
     compared in constant time. The hash alone wouldn't resist an offline guess of 10^6 values;
@@ -244,10 +244,28 @@ _Stub._
     get the same answer (`invalid_code`). A phone number already verified on another account is
     refused before any SMS is sent (`phone_taken`, 409); the unique index catches a race.
   - *Request bodies:* one JSON object, unknown fields rejected, at most 1 MiB (`httpx.DecodeJSON`).
-- **Concurrency:** every change of an auction (start, end, a bid with its anti-sniping
-  extension) runs in one transaction that first locks the auction row (`SELECT … FOR UPDATE`,
-  `auction.PostgresRepository.Change`), so a bid and the end can't overlap; the bid's time is
-  taken after the lock ([ADR 0003](adr/0003-auction-scheduler.md)).
+- **Concurrency** ([ADR 0005](adr/0005-bid-concurrency-row-lock.md)): one auction is changed by
+  one transaction at a time. Every change of an auction locks its row first
+  (`SELECT … FOR UPDATE` in `GetAuctionForUpdate`, `auction.PostgresRepository.Change`): the
+  start and end (scheduler, `Service.Advance`), a bid with its anti-sniping extension
+  (`AcceptBid`), a buy-now and a bid retraction (`WithLock`).
+  - *What the lock covers:* inside it, the time is taken (`at`, so the order of bids and the
+    end is the order of the lock), the bids are read, the validation chain decides on the
+    current high bid, and the bid, its `bid_commands` entry and the auction row are written,
+    then committed together. Events are published only after the commit.
+  - *What it means:* two bids for the same amount can't both win, because the second sees the
+    first. A bid and the end can't overlap: a bid 1 s before the end that holds the lock
+    extends the auction before the end looks at it ([ADR 0003](adr/0003-auction-scheduler.md)).
+    A rejected bid rolls back everything, including the extension.
+  - *Cost:* bids on one auction wait in line, which is a few milliseconds each. Bids on
+    different auctions don't wait for each other. Requests wait for the lock up to the API's
+    10 s timeout (`apiTimeout`), which cancels the query. The per-user limit (20 bids/minute)
+    keeps one client from queueing many bids.
+  - *Proved by tests:* `TestBidAndEndAreSerialized` (auction), `TestConcurrentBidsAreSerialized`
+    and `TestFiftyConcurrentBidsStayConsistent` (bidding: 50 bids at once; in log order every
+    accepted bid beats the previous one by the increment, and the bids, the log, the replay
+    and the final high bid agree). The last two fail when `FOR UPDATE` is removed.
+  - *Reads* (`GET …/bids`, search) don't lock: they can be a moment old, never inconsistent.
 - **Time:** auction deadlines are UTC `timestamptz`; the default start hour is Chisinau local
   time (`time/tzdata` is embedded, so the distroless image needs no zoneinfo). The scheduler
   arms timers from the database, so a restart loses nothing.

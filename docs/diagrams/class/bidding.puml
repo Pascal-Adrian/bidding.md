@@ -1,6 +1,6 @@
 @startuml bidding
 ' Class diagram of backend/internal/bidding: bid increments, the validation chain, the bid
-' commands with their invoker, store and events (HTTP comes next). Roles:
+' commands with their invoker, store, events and HTTP handler. Roles:
 ' patterns/strategy-increments.puml, patterns/chain-of-responsibility.puml, patterns/command.puml.
 ' Go → UML: struct → class, interface → «interface», package-level func → «func».
 skinparam classAttributeIconSize 0
@@ -109,10 +109,26 @@ package bidding {
     -auctions Auctions
     -store *Store
     -chain BidHandler
+    -increments *IncrementSchedule
     -bus eventbus.Publisher
     -logger *slog.Logger
     +Execute(ctx, cmd Command) (Record, error)
     +Replay(ctx, auctionID) (*Book, error)
+    +History(ctx, auctionID) (History, error)
+  }
+  class History {
+    +Book
+    +High Bid
+    +HasHigh bool
+    +MinimumBid money.Money
+  }
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +PlaceBid(w, r)
+    +RetractBid(w, r)
+    +History(w, r)
+    -writeError(w, r, err)
   }
   interface Auctions <<interface>> {
     +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
@@ -173,6 +189,11 @@ Execution --> BidHandler : Chain
 Book *-- Bid
 Record ..> Book : apply
 Service --> Command : Execute
+Service ..> History : returns
+History *-- Book
+Handler --> Service
+Handler ..> PlaceBid : creates
+Handler ..> RetractBid : creates
 Service --> Auctions
 Service --> Store
 Store ..> Record

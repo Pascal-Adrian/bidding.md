@@ -23,7 +23,7 @@ it. A pattern is only described once it exists in the code.
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
-| Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; HTTP routes next) |
+| Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
 | Behavioral | Chain of Responsibility | `bidding`: bid validation chain (auction open → bidder verified → not the seller → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
 
 Not used: Template Method (awkward in Go). shadcn/ui compound components and variant maps are
@@ -1192,7 +1192,7 @@ the same.
 | ConcreteCommand | `PlaceBid{Auction, Bidder, Amount}`, `RetractBid{Auction, BidderID, BidID}` | each holds the request's data and knows its own checks and effect |
 | Receiver | `Book` (the auction's bids) and `Store` (writes them) | `Book.High()` is the standing high bid |
 | Invoker | `Service.Execute(ctx, cmd)` | locks, loads, runs `cmd.Execute`, saves bids + log, publishes; the same for every command |
-| Client | the bid HTTP handlers (next step) | build a command from a request and pass it to `Execute`; today the tests |
+| Client | `bidding.Handler` (`handler.go`): `PlaceBid` for POST, `RetractBid` for DELETE `/api/auctions/{auctionID}/bids` | builds a command from the request and passes it to `Execute` |
 | History | `Record` rows in `bid_commands`, `Service.Replay` | the executed command with its bid ID and time |
 
 The invoker is the same few lines for every command. The command chooses the lock: a placed bid

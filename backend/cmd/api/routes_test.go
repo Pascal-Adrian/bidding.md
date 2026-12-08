@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
@@ -58,6 +60,7 @@ func testDeps() routerDeps {
 		Catalog:  catalog.NewHandler(catalogSvc, discard),
 		Vehicles: vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
 		Search:   search.NewHandler(search.NewService(nil, nil), discard),
+		Bidding:  bidding.NewHandler(nil, discard),
 		Media:    http.NotFoundHandler(),
 	}
 }
@@ -93,6 +96,9 @@ func TestRoutes(t *testing.T) {
 		{name: "GET /api/admin/listings without session", method: http.MethodGet, path: "/api/admin/listings", wantStatus: http.StatusUnauthorized},
 		{name: "POST approve without session", method: http.MethodPost, path: "/api/admin/listings/abc/approve", wantStatus: http.StatusUnauthorized},
 		{name: "POST reject without session", method: http.MethodPost, path: "/api/admin/listings/abc/reject", wantStatus: http.StatusUnauthorized},
+		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
@@ -455,5 +461,44 @@ func TestAuthRequiresJSON(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Errorf("status = %d, want 415", rec.Code)
+	}
+}
+
+// sessionRepo answers every session lookup with a user whose ID comes from the token, so each
+// cookie value is its own user. Everything else panics (embedded nil interface).
+type sessionRepo struct{ user.Repository }
+
+func (sessionRepo) UserBySession(_ context.Context, tokenHash []byte, _ time.Time) (user.User, error) {
+	return user.User{ID: fmt.Sprintf("user-%x", tokenHash[:4]), Role: user.RoleUser}, nil
+}
+
+// TestBidRateLimit checks that placing a bid is limited per user ID, after RequireAuth. The
+// requests have no amount, so the handler answers 422 before reaching the bidding service;
+// the 429 comes from the limiter in front of it. Another user keeps their own budget.
+func TestBidRateLimit(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	deps := testDeps()
+	deps.Users = user.NewHandler(user.NewService(sessionRepo{}, nil, nil, nil, discard), discard, true)
+	router := newRouter(discard, testConfig(nil), deps)
+	post := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/auctions/abc/bids", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: user.SessionCookie, Value: token})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for i := range bidUserLimit {
+		if rec := post("ana"); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("request %d: status = %d, want 422 (under the limit)", i+1, rec.Code)
+		}
+	}
+	rec := post("ana")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("request %d: status = %d (Retry-After %q), want 429 with Retry-After", bidUserLimit+1, rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if rec := post("bob"); rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("another user: status = %d, want 422 (own budget)", rec.Code)
 	}
 }

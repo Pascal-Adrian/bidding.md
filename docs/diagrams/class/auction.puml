@@ -124,6 +124,8 @@ PlaceFunc ..> Locked
 Service ..> Auction : changes under the row lock
 Service ..> ListingApproved : subscribes
 NoBids ..|> Outcomes
+class "bidding.Store" as BidStore
+BidStore ..|> Outcomes : production
 PostgresRepository ..|> Repository
 Repository ..> Due
 Service ..|> Lifecycle

@@ -120,7 +120,7 @@ func newServices(db auction.DB, bus eventbus.Publisher) (*Service, *auction.Serv
 	store := NewStore(db)
 	auctions := auction.NewService(auction.NewPostgresRepository(db), store, bus, discardLogger())
 	chain := DefaultChain(DefaultIncrementSchedule(), money.PlaceholderRates())
-	return NewService(auctions, store, chain, bus, discardLogger()), auctions, store
+	return NewService(auctions, store, chain, DefaultIncrementSchedule(), bus, discardLogger()), auctions, store
 }
 
 // TestExecuteLogsAndReplays drives the invoker against Postgres: bids and a retraction are
@@ -244,7 +244,7 @@ func TestConcurrentBidsAreSerialized(t *testing.T) {
 	defer unblock() // on a failed check too, so the held connection goes back to the pool
 	chain := Chain(&AuctionOpen{}, &BidderVerified{}, &NotSeller{},
 		&MinimumIncrement{Increments: DefaultIncrementSchedule()}, g)
-	svc := NewService(auctions, store, chain, &recordingBus{}, discardLogger())
+	svc := NewService(auctions, store, chain, DefaultIncrementSchedule(), &recordingBus{}, discardLogger())
 	place := func(bidder string, done chan<- error) {
 		_, err := svc.Execute(ctx, PlaceBid{r.auctionID, verified(bidder), eur(5_000_00)})
 		done <- err
@@ -291,4 +291,142 @@ func sameBids(a, b []Bid) bool {
 		}
 	}
 	return true
+}
+
+// TestFiftyConcurrentBidsStayConsistent fires 50 bids at one auction at the same moment, from
+// five bidders, with amounts from €5 000 to €7 400 in €100 steps, each amount sent twice. The
+// row lock runs them one at a time in whatever order they arrive. Whatever that order, the
+// result must be consistent:
+//   - every bid is either accepted or refused as below the minimum, nothing else;
+//   - in log order, each accepted bid beats the one before by at least the €100 increment, and
+//     the times never go backwards;
+//   - the bids table, the command log and the accepted answers agree one to one, and
+//     replaying the log rebuilds the stored bids;
+//   - the high bid is the last accepted bid, and the auction would end with it.
+//
+// Committed rows and a pool, so the bids run on separate connections.
+func TestFiftyConcurrentBidsStayConsistent(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	svc, auctions, store := newServices(pool, &recordingBus{})
+	r := startAuction(t, pool, auctions)
+	bidders := append(r.bidders[:], insertUsers(t, pool, 2)...)
+	t.Cleanup(func() { // registered after pool.Close, so it runs before it
+		_, _ = pool.Exec(ctx, `DELETE FROM bid_commands WHERE auction_id = $1`, r.auctionID)
+		_, _ = pool.Exec(ctx, `DELETE FROM bids WHERE auction_id = $1`, r.auctionID)
+		_, _ = pool.Exec(ctx, `DELETE FROM auctions WHERE id = $1`, r.auctionID)
+		_, _ = pool.Exec(ctx, `DELETE FROM listings WHERE id = $1`, r.listingID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::uuid[])`, append(bidders, r.sellerID))
+	})
+
+	const n = 50
+	type result struct {
+		bidder string
+		amount int64
+		rec    Record
+		err    error
+	}
+	results := make(chan result, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		bidder := bidders[i%len(bidders)]
+		amount := int64(5_000_00 + (i/2)*100_00) // each amount twice
+		wg.Go(func() {
+			<-start
+			rec, err := svc.Execute(ctx, PlaceBid{r.auctionID, verified(bidder), eur(amount)})
+			results <- result{bidder, amount, rec, err}
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	accepted := map[string]result{} // by bid ID
+	refused := 0
+	for res := range results {
+		switch {
+		case res.err == nil:
+			accepted[res.rec.BidID] = res
+		case errors.Is(res.err, ErrBelowMinimum):
+			refused++
+		default:
+			t.Fatalf("bid %s by %s: unexpected error %v", eur(res.amount), res.bidder, res.err)
+		}
+	}
+	if len(accepted)+refused != n || len(accepted) == 0 {
+		t.Fatalf("accepted %d + refused %d, want %d in all and at least one accepted", len(accepted), refused, n)
+	}
+	t.Logf("accepted %d, refused %d", len(accepted), refused)
+
+	recs, err := store.Records(ctx, r.auctionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != len(accepted) {
+		t.Fatalf("log has %d commands, %d bids were accepted", len(recs), len(accepted))
+	}
+	for i, rec := range recs {
+		res, ok := accepted[rec.BidID]
+		if !ok || rec.Kind != KindPlaceBid || rec.IssuedBy != res.bidder || rec.Amount != eur(res.amount) {
+			t.Fatalf("log entry %d (%+v) doesn't match an accepted bid", i, rec)
+		}
+		if i == 0 {
+			if rec.Amount.Amount < 5_000_00 {
+				t.Errorf("first accepted bid %s is below the start price", rec.Amount)
+			}
+			continue
+		}
+		prev := recs[i-1]
+		if rec.Amount.Amount < prev.Amount.Amount+100_00 {
+			t.Errorf("log entry %d: %s doesn't beat %s by the €100 increment", i, rec.Amount, prev.Amount)
+		}
+		if rec.At.Before(prev.At) {
+			t.Errorf("log entry %d at %s is before entry %d at %s", i, rec.At, i-1, prev.At)
+		}
+	}
+
+	stored, err := store.Book(ctx, r.auctionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := svc.Replay(ctx, r.auctionID)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if len(stored.Bids) != len(accepted) || !sameBids(replayed.Bids, stored.Bids) {
+		t.Errorf("stored %d bids, replay gives %d (or different ones), accepted %d", len(stored.Bids), len(replayed.Bids), len(accepted))
+	}
+
+	last := recs[len(recs)-1]
+	high, ok := stored.High()
+	if !ok || high.ID != last.BidID {
+		t.Errorf("high bid %+v, want the last accepted bid %s", high, last.BidID)
+	}
+	var outcome auction.Outcome
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		outcome, err = store.HighBid(ctx, tx, r.auctionID)
+		return err
+	})
+	if err != nil || outcome.HighBidderID != last.IssuedBy || outcome.HighBid != last.Amount {
+		t.Errorf("the auction would end with %+v (%v), want %s at %s", outcome, err, last.IssuedBy, last.Amount)
+	}
+}
+
+// insertUsers adds n users and returns their IDs (cleaned up by the caller).
+func insertUsers(t *testing.T, db dbgen.DBTX, n int) []string {
+	t.Helper()
+	tag := strings.ToLower(rand.Text())
+	ids := make([]string, n)
+	for i := range ids {
+		email := "bidding-extra-" + tag + "-" + string(rune('a'+i)) + "@example.md"
+		if err := db.QueryRow(context.Background(), `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id::text`, email).Scan(&ids[i]); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+	}
+	return ids
 }

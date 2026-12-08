@@ -20,6 +20,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
@@ -83,13 +84,16 @@ func run(ctx context.Context) error {
 	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
 
 	// Auctions: created on ListingApproved, started and ended by the scheduler. When one ends,
-	// the bid store reports its high bid. The bidding service (bid commands) gets its HTTP
-	// routes in the next step.
+	// the bid store reports its high bid. Bids are commands run by the bidding service under
+	// the auction's row lock.
 	bidStore := bidding.NewStore(pool)
 	auctions := auction.NewService(auction.NewPostgresRepository(pool), bidStore, bus, logger)
 	if err := auctions.SubscribeListingApproved(bus); err != nil {
 		return err
 	}
+	increments := bidding.DefaultIncrementSchedule()
+	bids := bidding.NewService(auctions, bidStore,
+		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
 	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
 	schedulerDone := make(chan struct{})
 	go func() {
@@ -110,6 +114,7 @@ func run(ctx context.Context) error {
 		Catalog:  catalog.NewHandler(catalogSvc, logger),
 		Vehicles: vehicle.NewHandler(vehicles, logger),
 		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
+		Bidding:  bidding.NewHandler(bids, logger),
 		Media:    media.Handler(),
 	}
 	srv := &http.Server{

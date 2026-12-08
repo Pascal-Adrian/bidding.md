@@ -21,7 +21,7 @@ import (
 //   - Receiver: Book, the bids of one auction (loaded and saved by the store).
 //   - Invoker: Service.Execute. It takes the auction's row lock, runs the command, saves the
 //     bids and the command log in the same transaction, and publishes the event after commit.
-//   - Client: the bid handlers (HTTP, next step) build a command from a request.
+//   - Client: Handler (handler.go) builds a command from each bid request.
 //
 // Executed commands are logged to bid_commands as Records, in execution order. A Record is the
 // command after it ran (with its bid ID and time), and Record.apply is its effect without the
