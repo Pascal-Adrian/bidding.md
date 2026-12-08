@@ -168,12 +168,14 @@ func (c PlaceBid) Execute(ctx context.Context, ex *Execution) (Record, eventbus.
 	if err := ex.Chain.Handle(ctx, attempt); err != nil {
 		return Record{}, nil, err
 	}
-	rec := Record{Kind: KindPlaceBid, AuctionID: c.Auction, IssuedBy: c.Bidder.ID,
+	// The auction's stored ID, not c.Auction as the client typed it (e.g. in upper case), so
+	// records and events match the database and the auction's own events.
+	rec := Record{Kind: KindPlaceBid, AuctionID: ex.Auction.ID, IssuedBy: c.Bidder.ID,
 		BidID: uuid.NewV7().String(), Amount: c.Amount, At: ex.Auction.At}
 	if err := rec.apply(ex.Book); err != nil {
 		return Record{}, nil, err
 	}
-	e := BidPlaced{AuctionID: c.Auction, ListingID: ex.Auction.ListingID, BidID: rec.BidID,
+	e := BidPlaced{AuctionID: ex.Auction.ID, ListingID: ex.Auction.ListingID, BidID: rec.BidID,
 		BidderID: c.Bidder.ID, Amount: c.Amount, PlacedAt: rec.At, EndsAt: ex.Auction.EndsAt}
 	if hadBids && previous.BidderID != c.Bidder.ID {
 		e.OutbidBidderID = previous.BidderID
@@ -212,11 +214,11 @@ func (c RetractBid) Execute(_ context.Context, ex *Execution) (Record, eventbus.
 		return Record{}, nil, ErrAlreadyRetracted
 	}
 	retracted := *bid
-	rec := Record{Kind: KindRetractBid, AuctionID: c.Auction, IssuedBy: c.BidderID, BidID: c.BidID, At: a.At}
+	rec := Record{Kind: KindRetractBid, AuctionID: a.ID, IssuedBy: c.BidderID, BidID: c.BidID, At: a.At}
 	if err := rec.apply(ex.Book); err != nil {
 		return Record{}, nil, err
 	}
-	e := BidRetracted{AuctionID: c.Auction, ListingID: a.ListingID, BidID: c.BidID, BidderID: c.BidderID,
+	e := BidRetracted{AuctionID: a.ID, ListingID: a.ListingID, BidID: c.BidID, BidderID: c.BidderID,
 		Amount: retracted.Amount, RetractedAt: a.At}
 	if high, ok := ex.Book.High(); ok {
 		e.HighBidderID, e.HighBid = high.BidderID, high.Amount

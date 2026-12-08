@@ -54,7 +54,7 @@ partition "validation chain (Chain of Responsibility)" {
     :422 wrong_currency /\n409 below_minimum;
     stop
   endif
-  if (BidLimit: new account\nand > €20,000?) then (yes)
+  if (BidLimit: new account\nand > €100,000?) then (yes)
     :ROLLBACK;
     :403 bid_limit;
     stop

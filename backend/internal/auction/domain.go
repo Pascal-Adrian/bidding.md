@@ -203,10 +203,11 @@ func (a *Auction) OfferSecondChance(bidderID string, amount money.Money, now tim
 // → Unsold.
 func (a *Auction) MarkUnsold(now time.Time) error { return a.state.markUnsold(a, now.UTC()) }
 
-// Relist records that the unsold car was listed again (a clone of the listing):
-// Unsold → Relisted.
 // OnBidsWithdrawn records that no bid stands any more (all were retracted): buy-now is open again.
 func (a *Auction) OnBidsWithdrawn() error { return a.state.bidsWithdrawn(a) }
+
+// Relist records that the unsold car was listed again (a clone of the listing):
+// Unsold → Relisted.
 
 func (a *Auction) Relist(now time.Time) error { return a.state.relist(a, now.UTC()) }
 

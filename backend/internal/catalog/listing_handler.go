@@ -246,6 +246,17 @@ type approveRequest struct {
 	EndsAt   time.Time `json:"endsAt"`
 }
 
+// Validate checks the window's shape: both times or neither, and 1 to 14 days long. Whether
+// the start is in the future is checked by the service (Approve), against its clock.
+func (r approveRequest) Validate() error {
+	errs := ValidationError{}
+	checkScheduleShape(Schedule{StartsAt: r.StartsAt, EndsAt: r.EndsAt}, errs)
+	if len(errs) > 0 {
+		return errs
+	}
+	return nil
+}
+
 // Approve handles POST /api/admin/listings/{listingID}/approve: 200 + the approved listing.
 func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 	id, ok := identity(w, r)
@@ -256,6 +267,10 @@ func (h *Handler) Approve(w http.ResponseWriter, r *http.Request) {
 	// An empty body is allowed: the first Decode then returns io.EOF.
 	if err := httpx.DecodeJSON(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		h.writeError(w, r, err)
 		return
 	}
 	sched := Schedule{StartsAt: req.StartsAt, EndsAt: req.EndsAt}

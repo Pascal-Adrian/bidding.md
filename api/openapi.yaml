@@ -489,7 +489,7 @@ paths:
         moves the end by 2 minutes, AuctionExtended), then the validation chain, in this order:
         the caller verified email and phone, the caller isn't the seller, the auction takes
         bids, the amount is in the auction's currency and at least `minimumBid`, and it is
-        within the new-account limit (€20,000 until the first completed purchase; for now
+        within the new-account limit (€100,000 until the first completed purchase; for now
         every account). The bid and its command log entry are stored in one transaction.
         Rate-limited to 20 per minute per user.
       operationId: placeBid

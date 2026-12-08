@@ -42,7 +42,7 @@ package "ConcreteHandlers (DefaultChain order)" {
   class "5. BidLimit" as BL <<ConcreteHandler>> {
     +Rates money.Rates
     +NewAccountMax money.Money
-    +Handle() : new account ≤ €20 000 (in EUR)
+    +Handle() : new account ≤ €100 000 (in EUR)
   }
 }
 

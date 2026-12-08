@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -169,6 +170,7 @@ func TestSubmitNeedsVerification(t *testing.T) {
 }
 
 func TestRequestValidate(t *testing.T) {
+	start := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
 	tooMany := make([]string, MaxPhotos+1)
 	for i := range tooMany {
 		tooMany[i] = fmt.Sprint(i)
@@ -185,6 +187,12 @@ func TestRequestValidate(t *testing.T) {
 		{"reject: ok", rejectRequest{Reason: " Photos are blurry "}, ""},
 		{"reject: blank", rejectRequest{Reason: "   "}, "reason"},
 		{"reject: too long", rejectRequest{Reason: strings.Repeat("é", maxReasonLen+1)}, "reason"},
+		{"approve: no window (the default is used)", approveRequest{}, ""},
+		{"approve: 7 days", approveRequest{StartsAt: start, EndsAt: start.Add(7 * 24 * time.Hour)}, ""},
+		{"approve: start only", approveRequest{StartsAt: start}, "endsAt"},
+		{"approve: end only", approveRequest{EndsAt: start}, "startsAt"},
+		{"approve: too short", approveRequest{StartsAt: start, EndsAt: start.Add(time.Hour)}, "endsAt"},
+		{"approve: too long", approveRequest{StartsAt: start, EndsAt: start.Add(MaxAuctionDuration + time.Hour)}, "endsAt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

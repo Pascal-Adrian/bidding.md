@@ -23,8 +23,10 @@ import (
 // Each handler knows only its own rule and that there may be a next one, so rules can be
 // added, removed or reordered where the chain is built, without touching the others. The
 // order (as in CLAUDE.md's pattern table): who is bidding (verified, not the seller), then the
-// auction (open), then the amount (minimum, limit). A bidder who may not bid at all hears that
-// first, whatever the auction's state.
+// auction (open), then the amount (minimum, limit). When placing a bid, Auction.OnBid (the
+// anti-sniping rule in auction.Service.AcceptBid) runs before the chain, so on a scheduled or
+// ended auction that check answers first (auction_not_open), whoever is bidding; on a running
+// auction the chain's order holds.
 
 // Bidder is who places the bid, as the bidding service knows them from the session and the
 // user module.
@@ -102,8 +104,10 @@ func Chain(handlers ...BidHandler) BidHandler {
 }
 
 // DefaultNewAccountLimit is the highest bid, in EUR, of a bidder without a completed deal.
-// A placeholder until the business sets it.
-var DefaultNewAccountLimit = money.Money{Amount: 20_000_00, Currency: money.EUR}
+// A placeholder until the business sets it. Completed deals aren't stored yet, so every bidder
+// counts as new for now: the limit is set high enough (€100,000) not to block bidding on the
+// cars actually listed. Lower it once deals are tracked.
+var DefaultNewAccountLimit = money.Money{Amount: 100_000_00, Currency: money.EUR}
 
 // DefaultChain is the platform's bid validation, in order: the bidder is verified and isn't
 // the seller, the auction is open, the amount reaches the minimum, and it is within the

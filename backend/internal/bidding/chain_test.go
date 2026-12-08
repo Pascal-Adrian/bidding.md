@@ -85,15 +85,15 @@ func TestHandlersAlone(t *testing.T) {
 
 		// BidLimit
 		{"limit: experienced buyer, any amount", newBidLimit, func(b *BidAttempt) { b.Amount = eur(90_000_00) }, nil},
-		{"limit: new account at the limit", newBidLimit, func(b *BidAttempt) { b.Bidder.CompletedDeals, b.Amount = 0, eur(20_000_00) }, nil},
-		{"limit: new account above the limit", newBidLimit, func(b *BidAttempt) { b.Bidder.CompletedDeals, b.Amount = 0, eur(20_000_01) }, ErrOverLimit},
-		// 400 000 lei ≈ €20 513 at the placeholder rate: over the EUR limit.
+		{"limit: new account at the limit", newBidLimit, func(b *BidAttempt) { b.Bidder.CompletedDeals, b.Amount = 0, eur(100_000_00) }, nil},
+		{"limit: new account above the limit", newBidLimit, func(b *BidAttempt) { b.Bidder.CompletedDeals, b.Amount = 0, eur(100_000_01) }, ErrOverLimit},
+		// 2 000 000 lei ≈ €102 564 at the placeholder rate: over the EUR limit.
 		// So large the conversion to EUR overflows: certainly over the limit, not a server error.
 		{"limit: too large to convert", newBidLimit, func(b *BidAttempt) {
 			b.Bidder.CompletedDeals, b.Amount = 0, money.Money{Amount: math.MaxInt64, Currency: money.USD}
 		}, ErrOverLimit},
 		{"limit: new account in MDL", newBidLimit, func(b *BidAttempt) {
-			b.Bidder.CompletedDeals, b.Amount = 0, money.Money{Amount: 400_000_00, Currency: money.MDL}
+			b.Bidder.CompletedDeals, b.Amount = 0, money.Money{Amount: 2_000_000_00, Currency: money.MDL}
 		}, ErrOverLimit},
 	}
 	for _, tt := range tests {
@@ -146,10 +146,10 @@ func TestChainOrder(t *testing.T) {
 			b.Bidder.ID, b.Amount = "seller", eur(1)
 		}, ErrOwnAuction},
 		{"new account, too low: minimum before limit", func(b *BidAttempt) {
-			b.Bidder.CompletedDeals, b.Auction.HighBid, b.Amount = 0, eur(25_000_00), eur(25_050_00)
+			b.Bidder.CompletedDeals, b.Auction.HighBid, b.Amount = 0, eur(125_000_00), eur(125_250_00)
 		}, ErrBelowMinimum},
 		{"new account, valid amount over the limit", func(b *BidAttempt) {
-			b.Bidder.CompletedDeals, b.Auction.HighBid, b.Amount = 0, eur(25_000_00), eur(25_100_00)
+			b.Bidder.CompletedDeals, b.Auction.HighBid, b.Amount = 0, eur(125_000_00), eur(125_500_00)
 		}, ErrOverLimit},
 	}
 	for _, tt := range tests {

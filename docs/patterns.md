@@ -1124,7 +1124,7 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
         &NotSeller{},                                // not the seller's own car
         &AuctionOpen{},                              // active or extended, before EndsAt
         &MinimumIncrement{Increments: increments},   // same currency, ≥ MinimumBid (Strategy)
-        &BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit}, // new accounts ≤ €20,000
+        &BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit}, // new accounts ≤ €100,000
     )
 }
 ```
@@ -1135,7 +1135,7 @@ the two patterns meet here: the chain decides *whether* the amount is checked, t
 same for EUR, USD and MDL listings. It applies until the bidder's first completed purchase.
 Deals aren't stored yet, so the caller passes `CompletedDeals = 0` and everyone is limited for
 now. There is no balance or deposit check: the platform doesn't take payments, and if it ever
-does, that is one more handler. The €20,000 limit is a placeholder.
+does, that is one more handler. The €100,000 limit is a placeholder: completed deals aren't stored yet, so every bidder counts as new, and a lower limit would block bidding on dearer cars.
 
 The chain runs on an `AuctionSnapshot` read while the auction row is locked, so the high bid
 and the state can't change between the check and the bid. `AuctionOpen` repeats what
