@@ -24,9 +24,17 @@ type NoBids struct{}
 
 func (NoBids) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return Outcome{}, nil }
 
-// PlaceFunc stores a bid while the auction row is locked (see AcceptBid). q is the
-// transaction, d the auction after the anti-sniping rule ran, at the bid's time.
-type PlaceFunc func(ctx context.Context, q dbgen.DBTX, d Details, at time.Time) error
+// Locked is the auction as a PlaceFunc sees it: its details and state while its row is
+// locked, and At, the time taken after the lock.
+type Locked struct {
+	Details
+	State StateName
+	At    time.Time
+}
+
+// PlaceFunc runs while the auction row is locked (AcceptBid, BuyNow, WithLock), with q in that
+// transaction. If it returns an error, the whole change is rolled back.
+type PlaceFunc func(ctx context.Context, q dbgen.DBTX, l Locked) error
 
 // Service runs auctions: it creates them when a listing is approved, moves them past their
 // deadlines (Advance, driven by the Scheduler) and accepts bids. Every change runs inside
@@ -142,7 +150,7 @@ func (s *Service) AcceptBid(ctx context.Context, auctionID string, place PlaceFu
 		if err := a.OnBid(at); err != nil {
 			return err
 		}
-		return place(ctx, q, a.Details(), at)
+		return place(ctx, q, Locked{Details: a.Details(), State: a.State(), At: at})
 	})
 	if err != nil {
 		return Details{}, err
@@ -165,12 +173,25 @@ func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record 
 		if err := a.Settle(at); err != nil {
 			return err
 		}
-		return record(ctx, q, a.Details(), at)
+		return record(ctx, q, Locked{Details: a.Details(), State: a.State(), At: at})
 	})
 	if err != nil {
 		return Details{}, err
 	}
 	s.publish(ctx, a.TakeEvents())
+	return a.Details(), nil
+}
+
+// WithLock runs fn while the auction row is locked, without changing the auction: for work
+// that must not overlap a bid or the end, such as retracting a bid (bidding). It returns the
+// auction's details.
+func (s *Service) WithLock(ctx context.Context, auctionID string, fn PlaceFunc) (Details, error) {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		return fn(ctx, q, Locked{Details: a.Details(), State: a.State(), At: s.now()})
+	})
+	if err != nil {
+		return Details{}, err
+	}
 	return a.Details(), nil
 }
 

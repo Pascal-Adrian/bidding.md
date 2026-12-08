@@ -17,8 +17,8 @@ import (
 //   - ConcreteHandlers: AuctionOpen, BidderVerified, NotSeller, MinimumIncrement, BidLimit.
 //   - The link to the next handler lives in link, embedded in every handler; Chain wires
 //     handlers together in the order given.
-//   - Client: whoever places a bid (the bidding service, next) builds the chain once
-//     (DefaultChain) and calls Handle on its first handler.
+//   - Client: PlaceBid.Execute (command.go) calls Handle on the chain's first handler, inside
+//     the auction's locked transaction; main builds the chain once (DefaultChain).
 //
 // Each handler knows only its own rule and that there may be a next one, so rules can be
 // added, removed or reordered where the chain is built, without touching the others. The

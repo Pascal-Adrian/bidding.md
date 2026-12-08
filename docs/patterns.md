@@ -23,7 +23,7 @@ it. A pattern is only described once it exists in the code.
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
-| Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
+| Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; HTTP routes next) |
 | Behavioral | Chain of Responsibility | `bidding`: bid validation chain (auction open → bidder verified → not the seller → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
 
 Not used: Template Method (awkward in Go). shadcn/ui compound components and variant maps are
@@ -1083,7 +1083,7 @@ request `BidAttempt` with `Bidder` and `AuctionSnapshot`, the errors `ErrAuction
 | successor link | `link` struct, embedded in every handler | holds `next`; `passOn` calls it, and the end of the chain (`next == nil`) accepts the bid |
 | ConcreteHandler | `AuctionOpen`, `BidderVerified`, `NotSeller`, `MinimumIncrement`, `BidLimit` | each checks one rule: reject with its error, or `passOn` |
 | building the chain | `Chain(handlers...)`, `DefaultChain(increments, rates)` | links the handlers in the order given and returns the first |
-| Client | the bidding service (next step), inside `auction.Service.AcceptBid`'s locked transaction | today the tests |
+| Client | `PlaceBid.Execute` (Command), inside `auction.Service.AcceptBid`'s locked transaction | |
 | Request | `BidAttempt` (`Bidder`, `AuctionSnapshot`, `Amount`, `At`) | passed by value, so a handler can't change what the next one sees |
 
 Go has no abstract base class, so the shared successor logic is an embedded struct, the same
@@ -1168,3 +1168,107 @@ over the limit) and nothing after it runs. `TestDefaultChain` (the service's cha
 - *Putting the rules in the auction's State pattern:* the auction knows its state and times,
   not who the bidder is, their verification or limits. The chain lives in `bidding` and asks
   each source for its part.
+
+## Command — Behavioral
+**Problem:** bids are money promises, and disputes about them come up after the fact: "I bid
+€5,300, why did I lose?", "who retracted when?", "was the anti-sniping extension right?". The
+platform needs every change to an auction's bids as a record it can show, audit and replay, not
+only the current bids table. Every change also has to be run the same way: under the auction's
+row lock, checked, saved together with its log entry in one transaction, and announced after
+the commit. Placing and retracting a bid have different checks and effects, but the running is
+the same.
+
+**Where:** `backend/internal/bidding/command.go` (`Command`, `PlaceBid`, `RetractBid`,
+`Execution`, `Record`, `Kind`, `Book`, `Bid`, `RetractCutoff`), `backend/internal/bidding/service.go`
+(`Service.Execute`, `Service.Replay`, the `Auctions` port), `backend/internal/bidding/repository.go`
+(`Store`), `backend/internal/bidding/events.go` (`BidPlaced`, `BidRetracted`), migration
+`backend/db/migrations/00014_bids.sql` (tables `bids` and `bid_commands`).
+
+**How:**
+
+| Command role | Go type | Notes |
+|---|---|---|
+| Command | `Command` interface | `Execute(ctx, ex *Execution) (Record, eventbus.Event, error)`, `AuctionID()`, and unexported `lock` (which auction operation it runs under) |
+| ConcreteCommand | `PlaceBid{Auction, Bidder, Amount}`, `RetractBid{Auction, BidderID, BidID}` | each holds the request's data and knows its own checks and effect |
+| Receiver | `Book` (the auction's bids) and `Store` (writes them) | `Book.High()` is the standing high bid |
+| Invoker | `Service.Execute(ctx, cmd)` | locks, loads, runs `cmd.Execute`, saves bids + log, publishes; the same for every command |
+| Client | the bid HTTP handlers (next step) | build a command from a request and pass it to `Execute`; today the tests |
+| History | `Record` rows in `bid_commands`, `Service.Replay` | the executed command with its bid ID and time |
+
+The invoker is the same few lines for every command. The command chooses the lock: a placed bid
+goes through `auction.Service.AcceptBid`, which also runs the anti-sniping rule (ADR 0003). A
+retraction goes through `auction.Service.WithLock`, which takes the lock and changes nothing.
+Both lock the auction row with `SELECT … FOR UPDATE` before the command runs:
+
+```go
+func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
+    _, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
+        // … load the listing's context and the bid book in this transaction
+        ex := &Execution{Auction: l, StartPrice: …, CategoryPath: …, Book: book, Chain: s.chain}
+        if rec, event, err = cmd.Execute(ctx, ex); err != nil {
+            return err // rolled back: nothing saved, nothing logged
+        }
+        return s.store.save(ctx, q, rec) // the bid change and its bid_commands row
+    })
+    // … after the commit: publish the event
+}
+```
+
+`PlaceBid.Execute` runs the validation chain (Chain of Responsibility) on a snapshot built from
+the locked auction and the book. It then creates the bid with a UUIDv7 from the standard
+library's `uuid` package, and reports the previous high bidder in `BidPlaced.OutbidBidderID`
+when someone else was outbid. `RetractBid.Execute` allows a retraction only for the bidder's own
+standing bid, while the auction is open and until `RetractCutoff` (1 h, placeholder) before the
+end. The next standing bid becomes the high bid. The auction's `HasBids` stays set, so the
+buy-now price doesn't come back.
+
+**Logged and replayable.** An executed command is stored as a `Record` (kind, auction, issuer,
+bid ID, amount, time) with a `seq` that gives the execution order. `Record.apply` is the
+command's effect without its checks. `Execute` calls it after the checks pass, and `Replay`
+calls it for every logged command, from an empty book:
+
+```go
+func (r Record) apply(b *Book) error {
+    switch r.Kind {
+    case KindPlaceBid:   // append the bid (refuses an ID that is already there)
+    case KindRetractBid: // set RetractedAt (refuses a missing or already retracted bid)
+    }
+    …
+}
+```
+
+Execute and replay share the effect code, so replaying the log rebuilds exactly the `bids`
+table. The log is the history, and `bids` is the view that queries read: the high bid
+(`Store.HighBid`, which the auction module reads when an auction ends, through
+`auction.Outcomes`) and the history. A rejected command isn't logged. It never executed, and
+its transaction is rolled back, the anti-sniping extension included.
+
+**Diagram:** `docs/diagrams/patterns/command.puml` (module: `docs/diagrams/class/bidding.puml`)
+
+**Test:**
+- `backend/internal/bidding/command_test.go` (no database):
+  - `TestPlaceBid`: first bid at the start price, outbidding, raising one's own bid, the minimum
+    falling back after a retraction, and rejections that change nothing.
+  - `TestRetractBid`: retracting the high bid or a lower one, before and at the cutoff, someone
+    else's bid, a missing or already retracted bid, an ended auction.
+  - `TestReplayRebuildsTheBook`: replaying the records of five executed commands gives the same
+    bids.
+  - `TestReplayRejectsABrokenLog`, `TestBookHigh`.
+- `backend/internal/bidding/service_test.go` (Postgres):
+  - `TestExecuteLogsAndReplays`: bids, a rejected bid and a retraction through the invoker. It
+    checks the log and the events, that `Replay` equals the stored bids, and that the auction's
+    high bid comes from the standing bids.
+  - `TestExecuteWhenTheAuctionIsClosed`.
+  - `TestConcurrentBidsAreSerialized`: two identical opening bids. The first is held inside its
+    locked transaction; the second waits, then sees it and is refused. This test fails when
+    `FOR UPDATE` is removed from `GetAuctionForUpdate`.
+
+**Why this pattern:**
+- *Plain service methods* (`PlaceBid(ctx, …)`, `RetractBid(ctx, …)`): fine for running them, but
+  each would repeat the lock, save, log and publish steps, and the log would be a side note
+  instead of the commands themselves.
+- *Event sourcing* (bids exist only as events, every read replays them): more than the MVP needs.
+  Queries read the `bids` table directly; the command log adds the history and the replay.
+- *Undo* (GoF's `Unexecute`): a retraction isn't an undo. It is a new decision by the bidder,
+  with its own rules and time, and it is logged as its own command. The placed bid stays in the
+  history.

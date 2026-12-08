@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
@@ -81,9 +82,11 @@ func run(ctx context.Context) error {
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
 	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
 
-	// Auctions: created on ListingApproved, started and ended by the scheduler. NoBids until
-	// the bidding module exists (every auction ends unsold).
-	auctions := auction.NewService(auction.NewPostgresRepository(pool), auction.NoBids{}, bus, logger)
+	// Auctions: created on ListingApproved, started and ended by the scheduler. When one ends,
+	// the bid store reports its high bid. The bidding service (bid commands) gets its HTTP
+	// routes in the next step.
+	bidStore := bidding.NewStore(pool)
+	auctions := auction.NewService(auction.NewPostgresRepository(pool), bidStore, bus, logger)
 	if err := auctions.SubscribeListingApproved(bus); err != nil {
 		return err
 	}

@@ -63,6 +63,48 @@ func (ns NullAuctionState) Value() (driver.Value, error) {
 	return string(ns.AuctionState), nil
 }
 
+type BidCommandKind string
+
+const (
+	BidCommandKindPlaceBid   BidCommandKind = "place_bid"
+	BidCommandKindRetractBid BidCommandKind = "retract_bid"
+)
+
+func (e *BidCommandKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = BidCommandKind(s)
+	case string:
+		*e = BidCommandKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for BidCommandKind: %T", src)
+	}
+	return nil
+}
+
+type NullBidCommandKind struct {
+	BidCommandKind BidCommandKind
+	Valid          bool // Valid is true if BidCommandKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullBidCommandKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.BidCommandKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.BidCommandKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullBidCommandKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.BidCommandKind), nil
+}
+
 type CarColor string
 
 const (
@@ -515,6 +557,25 @@ type Auction struct {
 	CreatedAt  pgtype.Timestamptz
 	UpdatedAt  pgtype.Timestamptz
 	HasBids    bool
+}
+
+type Bid struct {
+	ID          pgtype.UUID
+	AuctionID   pgtype.UUID
+	BidderID    pgtype.UUID
+	AmountMinor int64
+	PlacedAt    pgtype.Timestamptz
+	RetractedAt pgtype.Timestamptz
+}
+
+type BidCommand struct {
+	Seq         int64
+	AuctionID   pgtype.UUID
+	Kind        BidCommandKind
+	IssuedBy    pgtype.UUID
+	BidID       pgtype.UUID
+	AmountMinor pgtype.Int8
+	ExecutedAt  pgtype.Timestamptz
 }
 
 type Car struct {

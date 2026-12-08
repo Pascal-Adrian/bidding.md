@@ -60,13 +60,19 @@ package auction {
     +Advance(ctx, auctionID) (time.Time, error)
     +AcceptBid(ctx, auctionID, place PlaceFunc) (Details, error)
     +BuyNow(ctx, auctionID, buyerID, record PlaceFunc) (Details, error)
+    +WithLock(ctx, auctionID, fn PlaceFunc) (Details, error)
   }
   interface Outcomes <<interface>> {
     +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)
   }
   class NoBids
   class PlaceFunc <<func>> {
-    +(ctx, q dbgen.DBTX, d Details, at time.Time) error
+    +(ctx, q dbgen.DBTX, l Locked) error
+  }
+  class Locked {
+    +Details
+    +State StateName
+    +At time.Time
   }
   interface Repository <<interface>> {
     +Create(ctx, listingID, startsAt, endsAt) (bool, error)
@@ -114,6 +120,7 @@ Events ..|> Event
 Service --> Repository
 Service --> Outcomes
 Service ..> PlaceFunc
+PlaceFunc ..> Locked
 Service ..> Auction : changes under the row lock
 Service ..> ListingApproved : subscribes
 NoBids ..|> Outcomes

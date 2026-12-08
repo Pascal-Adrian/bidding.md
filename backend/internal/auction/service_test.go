@@ -301,7 +301,7 @@ func bidFn(svc *Service, id string) func() (time.Time, error) {
 	}
 }
 
-func nopPlace(context.Context, dbgen.DBTX, Details, time.Time) error { return nil }
+func nopPlace(context.Context, dbgen.DBTX, Locked) error { return nil }
 
 // TestBidAndEndAreSerialized is the anti-sniping race: a bid 1 s before the end holds the
 // auction's row lock while the end timer fires. The end must wait for the bid and then see the
@@ -347,7 +347,7 @@ func TestBidAndEndAreSerialized(t *testing.T) {
 	defer unblock() // on a failed check too, so the bid's connection goes back to the pool
 	bidDone := make(chan error, 1)
 	go func() {
-		_, err := bidder.AcceptBid(ctx, id, func(context.Context, dbgen.DBTX, Details, time.Time) error {
+		_, err := bidder.AcceptBid(ctx, id, func(context.Context, dbgen.DBTX, Locked) error {
 			close(locked) // the row is locked and the extension recorded
 			<-release
 			return nil

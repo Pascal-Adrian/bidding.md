@@ -1,12 +1,13 @@
 @startuml bidding
-' Class diagram of backend/internal/bidding (bid increments and the validation chain; commands
-' and storage come next). Roles: patterns/strategy-increments.puml, patterns/chain-of-responsibility.puml.
+' Class diagram of backend/internal/bidding: bid increments, the validation chain, the bid
+' commands with their invoker, store and events (HTTP comes next). Roles:
+' patterns/strategy-increments.puml, patterns/chain-of-responsibility.puml, patterns/command.puml.
 ' Go → UML: struct → class, interface → «interface», package-level func → «func».
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title bidding — bid increments (Strategy) and validation (Chain of Responsibility)
+title bidding — increments (Strategy), validation (Chain of Responsibility), commands (Command)
 
 package bidding {
   interface IncrementStrategy <<interface>> {
@@ -64,6 +65,79 @@ package bidding {
     +HasBids bool
     +CategoryPath []string
   }
+  interface Command <<interface>> {
+    +AuctionID() string
+    +Execute(ctx, ex *Execution) (Record, eventbus.Event, error)
+    -lock(a Auctions) lockFunc
+  }
+  class PlaceBid {
+    +Auction string
+    +Bidder Bidder
+    +Amount money.Money
+  }
+  class RetractBid {
+    +Auction, BidderID, BidID string
+  }
+  class Execution {
+    +Auction auction.Locked
+    +StartPrice money.Money
+    +CategoryPath []string
+    +Book *Book
+    +Chain BidHandler
+  }
+  class Book {
+    +AuctionID string
+    +Currency money.Currency
+    +Bids []Bid
+    +High() (Bid, bool)
+  }
+  class Bid {
+    +ID, BidderID string
+    +Amount money.Money
+    +PlacedAt, RetractedAt time.Time
+    +Standing() bool
+  }
+  class Record {
+    +Seq int64
+    +Kind Kind
+    +AuctionID, IssuedBy, BidID string
+    +Amount money.Money
+    +At time.Time
+    -apply(b *Book) error
+  }
+  class Service {
+    -auctions Auctions
+    -store *Store
+    -chain BidHandler
+    -bus eventbus.Publisher
+    -logger *slog.Logger
+    +Execute(ctx, cmd Command) (Record, error)
+    +Replay(ctx, auctionID) (*Book, error)
+  }
+  interface Auctions <<interface>> {
+    +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
+    +WithLock(ctx, id, fn auction.PlaceFunc) (auction.Details, error)
+  }
+  class Store {
+    -db dbgen.DBTX
+    +Records(ctx, auctionID) ([]Record, error)
+    +Book(ctx, auctionID) (*Book, error)
+    +HighBid(ctx, q, auctionID) (auction.Outcome, error)
+  }
+  class BidPlaced <<event>> {
+    +AuctionID, ListingID, BidID, BidderID string
+    +Amount money.Money
+    +PlacedAt, EndsAt time.Time
+    +OutbidBidderID string
+  }
+  class BidRetracted <<event>> {
+    +AuctionID, ListingID, BidID, BidderID string
+    +Amount money.Money
+    +RetractedAt time.Time
+    +HighBidderID string
+    +HighBid money.Money
+  }
+  class "ErrBidNotFound, ErrNotYourBid,\nErrAlreadyRetracted, ErrRetractClosed" as CommandErrors <<error>>
   class "ErrAuctionNotOpen, ErrNotVerified,\nErrOwnAuction, ErrWrongCurrency,\nErrBelowMinimum, ErrOverLimit" as RejectErrors <<error>>
 }
 
@@ -89,4 +163,25 @@ BidAttempt *-- Bidder
 BidAttempt *-- AuctionSnapshot
 Handlers ..> RejectErrors : rejects with
 Handlers ..> IncrementSchedule : MinimumIncrement
+
+PlaceBid ..|> Command
+RetractBid ..|> Command
+Command ..> Execution
+Command ..> Record : returns
+Execution --> Book
+Execution --> BidHandler : Chain
+Book *-- Bid
+Record ..> Book : apply
+Service --> Command : Execute
+Service --> Auctions
+Service --> Store
+Store ..> Record
+PlaceBid ..> BidPlaced : publishes
+RetractBid ..> BidRetracted : publishes
+RetractBid ..> CommandErrors
+
+class "auction.Service" as AuctionService
+interface "auction.Outcomes" as Outcomes <<interface>>
+AuctionService ..|> Auctions
+Store ..|> Outcomes
 @enduml
