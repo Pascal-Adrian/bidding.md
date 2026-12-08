@@ -2,6 +2,7 @@ package vehicle
 
 import (
 	"errors"
+	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
@@ -15,6 +16,10 @@ type CarListingRequest struct {
 	StartPrice   int64               `json:"startPrice"`
 	ReservePrice int64               `json:"reservePrice"`
 	BuyNowPrice  int64               `json:"buyNowPrice"`
+	// The proposed auction window (auction types only). The form pre-fills the default;
+	// both omitted = the default is applied when the listing is approved.
+	StartsAt time.Time `json:"startsAt"`
+	EndsAt   time.Time `json:"endsAt"`
 
 	Make        string     `json:"make"`
 	Model       string     `json:"model"`
@@ -42,6 +47,7 @@ func (req CarListingRequest) apply(b *CarListingBuilder) *CarListingBuilder {
 			Currency: money.Currency(req.Currency), // an unknown code is reported by the factory
 			Start:    req.StartPrice, Reserve: req.ReservePrice, BuyNow: req.BuyNowPrice,
 		}).
+		Schedule(catalog.Schedule{StartsAt: req.StartsAt, EndsAt: req.EndsAt}).
 		Make(req.Make).Model(req.Model).Year(req.Year).MileageKm(req.MileageKm).
 		Fuel(req.Fuel).Gearbox(req.Gearbox).Drivetrain(req.Drivetrain).Body(req.Body).
 		Engine(req.EngineCC, req.PowerHP).Color(req.Color).VIN(req.VIN).Steering(req.Steering).

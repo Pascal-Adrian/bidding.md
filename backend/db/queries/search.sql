@@ -22,7 +22,7 @@ WHERE l.status = 'approved'
   AND (cardinality(@drivetrains::text[]) = 0 OR c.drivetrain::text = ANY(@drivetrains::text[]))
   AND (cardinality(@regions::text[]) = 0 OR c.region = ANY(@regions::text[]))
   AND (sqlc.narg('sector')::text IS NULL OR c.sector = sqlc.narg('sector'))
-  AND (NOT @no_reserve::boolean OR l.type = 'english_auction')
+  AND (NOT @no_reserve::boolean OR l.type <> 'reserve_auction')
 ORDER BY
   CASE WHEN @sort::text = 'price_asc' THEN l.price_eur_minor END ASC,
   CASE WHEN @sort::text = 'price_desc' THEN l.price_eur_minor END DESC,

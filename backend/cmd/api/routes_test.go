@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
@@ -58,6 +60,7 @@ func testDeps() routerDeps {
 		Catalog:  catalog.NewHandler(catalogSvc, discard),
 		Vehicles: vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
 		Search:   search.NewHandler(search.NewService(nil, nil), discard),
+		Bidding:  bidding.NewHandler(nil, discard),
 		Media:    http.NotFoundHandler(),
 	}
 }
@@ -93,6 +96,9 @@ func TestRoutes(t *testing.T) {
 		{name: "GET /api/admin/listings without session", method: http.MethodGet, path: "/api/admin/listings", wantStatus: http.StatusUnauthorized},
 		{name: "POST approve without session", method: http.MethodPost, path: "/api/admin/listings/abc/approve", wantStatus: http.StatusUnauthorized},
 		{name: "POST reject without session", method: http.MethodPost, path: "/api/admin/listings/abc/reject", wantStatus: http.StatusUnauthorized},
+		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
@@ -455,5 +461,57 @@ func TestAuthRequiresJSON(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Errorf("status = %d, want 415", rec.Code)
+	}
+}
+
+// sessionRepo answers every session lookup with a user whose ID comes from the token, so each
+// cookie value is its own user. Everything else panics (embedded nil interface).
+type sessionRepo struct{ user.Repository }
+
+func (sessionRepo) UserBySession(_ context.Context, tokenHash []byte, _ time.Time) (user.User, error) {
+	return user.User{ID: fmt.Sprintf("user-%x", tokenHash[:4]), Role: user.RoleUser}, nil
+}
+
+// TestBidRateLimit checks that placing and retracting a bid are limited per user ID, after
+// RequireAuth, each with its own budget. The requests are refused by the handler before it
+// reaches the bidding service (no amount: 422; a bid ID that isn't a UUID: 404), so the 429
+// comes from the limiter in front of it. Another user keeps their own budget.
+func TestBidRateLimit(t *testing.T) {
+	tests := []struct {
+		method, path string
+		limit        int
+		underLimit   int // the handler's answer while under the limit
+	}{
+		{http.MethodPost, "/api/auctions/abc/bids", bidUserLimit, http.StatusUnprocessableEntity},
+		{http.MethodDelete, "/api/auctions/abc/bids/not-a-uuid", retractUserLimit, http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+			deps := testDeps()
+			deps.Users = user.NewHandler(user.NewService(sessionRepo{}, nil, nil, nil, discard), discard, true)
+			router := newRouter(discard, testConfig(nil), deps)
+			send := func(token string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}"))
+				req.Header.Set("Content-Type", "application/json")
+				req.AddCookie(&http.Cookie{Name: user.SessionCookie, Value: token})
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec
+			}
+
+			for i := range tt.limit {
+				if rec := send("ana"); rec.Code != tt.underLimit {
+					t.Fatalf("request %d: status = %d, want %d (under the limit)", i+1, rec.Code, tt.underLimit)
+				}
+			}
+			rec := send("ana")
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+				t.Fatalf("request %d: status = %d (Retry-After %q), want 429 with Retry-After", tt.limit+1, rec.Code, rec.Header().Get("Retry-After"))
+			}
+			if rec := send("bob"); rec.Code != tt.underLimit {
+				t.Errorf("another user: status = %d, want %d (own budget)", rec.Code, tt.underLimit)
+			}
+		})
 	}
 }

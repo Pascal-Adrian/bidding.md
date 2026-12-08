@@ -9,14 +9,18 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
@@ -79,12 +83,38 @@ func run(ctx context.Context) error {
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
 	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
 
+	// Auctions: created on ListingApproved, started and ended by the scheduler. When one ends,
+	// the bid store reports its high bid. Bids are commands run by the bidding service under
+	// the auction's row lock.
+	bidStore := bidding.NewStore(pool)
+	auctions := auction.NewService(auction.NewPostgresRepository(pool), bidStore, bus, logger)
+	if err := auctions.SubscribeListingApproved(bus); err != nil {
+		return err
+	}
+	increments := bidding.DefaultIncrementSchedule()
+	bids := bidding.NewService(auctions, bidStore,
+		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
+	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
+	schedulerDone := make(chan struct{})
+	go func() {
+		defer close(schedulerDone)
+		auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx)
+	}()
+	// Stops the scheduler and waits for a transition in flight. Called before the bus drains;
+	// deferred too, so an early return still stops it before the pool closes.
+	stopScheduler := sync.OnceFunc(func() {
+		cancelScheduler()
+		<-schedulerDone
+	})
+	defer stopScheduler()
+
 	deps := routerDeps{
 		DB:       pool,
 		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
 		Catalog:  catalog.NewHandler(catalogSvc, logger),
 		Vehicles: vehicle.NewHandler(vehicles, logger),
 		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
+		Bidding:  bidding.NewHandler(bids, logger),
 		Media:    media.Handler(),
 	}
 	srv := &http.Server{
@@ -122,8 +152,9 @@ func run(ctx context.Context) error {
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
 	}
-	// Drain the bus after HTTP (no more requests can publish) and before the pool closes
-	// (subscribers may still need the database).
+	// Drain the bus after HTTP and the scheduler (nothing can publish any more) and before the
+	// pool closes (subscribers may still need the database).
+	stopScheduler()
 	if err := bus.Shutdown(shutdownCtx); err != nil {
 		return err
 	}

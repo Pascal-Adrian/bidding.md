@@ -44,7 +44,7 @@ var seed = []car{
 	{key: "passat", typ: catalog.TypeReserveAuction, prices: catalog.Prices{Currency: "MDL", Start: 19_500_000, Reserve: 30_000_000},
 		make: "Volkswagen", model: "Passat B8 Variant", year: 2016, mileage: 200_000, fuel: "diesel", gearbox: "manual",
 		drivetrain: "fwd", region: "balti", approvedAgo: 2 * time.Hour},
-	{key: "rav4", typ: catalog.TypeBuyItNow, prices: catalog.Prices{Currency: "USD", BuyNow: 3_000_000},
+	{key: "rav4", typ: catalog.TypeBuyItNow, prices: catalog.Prices{Currency: "USD", Start: 3_000_000, BuyNow: 3_500_000},
 		make: "Toyota", model: "RAV4", year: 2021, mileage: 40_000, fuel: "hybrid", gearbox: "automatic",
 		drivetrain: "awd", region: "chisinau", sector: "centru", approvedAgo: time.Hour, photo: true},
 	{key: "draft", typ: catalog.TypeEnglishAuction, prices: catalog.Prices{Start: 100_000},
@@ -163,7 +163,7 @@ func TestSearchFiltersAndSorts(t *testing.T) {
 		{"region=chisinau", []string{"bmw", "rav4"}},
 		{"region=chisinau&sector=centru", []string{"rav4"}},
 		{"region=balti,orhei", []string{"golf", "passat"}},
-		{"noReserve=true", []string{"golf", "bmw"}},
+		{"noReserve=true", []string{"golf", "bmw", "rav4"}}, // buy-it-now never has a reserve
 		{"fuel=electric", nil},
 		{"status=upcoming", []string{"golf", "bmw", "passat", "rav4"}}, // until auctions: every approved listing
 		{"status=live", nil},
@@ -232,8 +232,8 @@ func TestSearchCards(t *testing.T) {
 		t.Errorf("passat card (reserve, MDL, no photo) = %+v", passat)
 	}
 	rav4 := cards[ids["rav4"]]
-	if rav4.Price != 3_000_000 || rav4.Currency != "USD" || rav4.PriceEUR != 2_760_000 || rav4.NoReserve || rav4.Type != "buy_it_now" {
-		t.Errorf("rav4 card (buy-it-now, USD) = %+v", rav4)
+	if rav4.Price != 3_000_000 || rav4.Currency != "USD" || rav4.PriceEUR != 2_760_000 || !rav4.NoReserve || rav4.Type != "buy_it_now" {
+		t.Errorf("rav4 card (buy-it-now: start price, no reserve, USD) = %+v", rav4)
 	}
 }
 

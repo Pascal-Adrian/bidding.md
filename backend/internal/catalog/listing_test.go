@@ -25,11 +25,11 @@ func TestNewListingPicksTheFactory(t *testing.T) {
 		typ         ListingType
 		prices      Prices
 		wantProduct string
-		acceptsBids bool
+		wantBuyNow  int64 // 0 = no buy-now price
 	}{
-		{typ: TypeEnglishAuction, prices: Prices{Start: 500000}, wantProduct: "*catalog.EnglishAuction", acceptsBids: true},
-		{typ: TypeReserveAuction, prices: Prices{Start: 500000, Reserve: 900000}, wantProduct: "*catalog.ReserveAuction", acceptsBids: true},
-		{typ: TypeBuyItNow, prices: Prices{BuyNow: 1200000}, wantProduct: "*catalog.BuyItNow", acceptsBids: false},
+		{typ: TypeEnglishAuction, prices: Prices{Start: 500000}, wantProduct: "*catalog.EnglishAuction"},
+		{typ: TypeReserveAuction, prices: Prices{Start: 500000, Reserve: 900000}, wantProduct: "*catalog.ReserveAuction"},
+		{typ: TypeBuyItNow, prices: Prices{Start: 500000, BuyNow: 1200000}, wantProduct: "*catalog.BuyItNow", wantBuyNow: 1200000},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.typ), func(t *testing.T) {
@@ -40,8 +40,12 @@ func TestNewListingPicksTheFactory(t *testing.T) {
 			if got := typeName(l); got != tt.wantProduct {
 				t.Errorf("product = %s, want %s", got, tt.wantProduct)
 			}
-			if l.Type() != tt.typ || l.AcceptsBids() != tt.acceptsBids {
-				t.Errorf("Type() = %s, AcceptsBids() = %v; want %s, %v", l.Type(), l.AcceptsBids(), tt.typ, tt.acceptsBids)
+			price, ok := l.BuyNowPrice()
+			if l.Type() != tt.typ || ok != (tt.wantBuyNow != 0) || price.Amount != tt.wantBuyNow {
+				t.Errorf("Type() = %s, BuyNowPrice() = %v, %t; want %s, %d", l.Type(), price, ok, tt.typ, tt.wantBuyNow)
+			}
+			if got := ListPrice(l); got != eur(tt.prices.Start) {
+				t.Errorf("ListPrice = %v, want the start price", got)
 			}
 			if l.Core().Title != "BMW 320d 2015" {
 				t.Errorf("title = %q, want it trimmed", l.Core().Title)
@@ -75,10 +79,16 @@ func TestNewListingValidation(t *testing.T) {
 			prices: Prices{Start: 100, Reserve: 100}, wantFields: []string{"reservePrice"}},
 		{name: "reserve: negative start", typ: TypeReserveAuction, core: validCore(),
 			prices: Prices{Start: -5, Reserve: 100}, wantFields: []string{"startPrice"}},
-		{name: "buy-now: missing price, start not allowed", typ: TypeBuyItNow, core: validCore(),
-			prices: Prices{Start: 100}, wantFields: []string{"buyNowPrice", "startPrice"}},
+		{name: "buy-now: missing both prices", typ: TypeBuyItNow, core: validCore(),
+			wantFields: []string{"buyNowPrice", "startPrice"}},
+		{name: "buy-now: missing buy-now price", typ: TypeBuyItNow, core: validCore(),
+			prices: Prices{Start: 100}, wantFields: []string{"buyNowPrice"}},
+		{name: "buy-now: not above the start", typ: TypeBuyItNow, core: validCore(),
+			prices: Prices{Start: 100, BuyNow: 100}, wantFields: []string{"buyNowPrice"}},
+		{name: "buy-now: no reserve with a buy-now price", typ: TypeBuyItNow, core: validCore(),
+			prices: Prices{Start: 100, Reserve: 150, BuyNow: 200}, wantFields: []string{"reservePrice"}},
 		{name: "buy-now: price above the maximum", typ: TypeBuyItNow, core: validCore(),
-			prices: Prices{Currency: "USD", BuyNow: MaxPriceMinor + 1}, wantFields: []string{"buyNowPrice"}},
+			prices: Prices{Currency: "USD", Start: 100, BuyNow: MaxPriceMinor + 1}, wantFields: []string{"buyNowPrice"}},
 		{name: "reserve: start and reserve above the maximum", typ: TypeReserveAuction, core: validCore(),
 			prices: Prices{Start: MaxPriceMinor + 1, Reserve: math.MaxInt64}, wantFields: []string{"reservePrice", "startPrice"}},
 		{name: "bad currency", typ: TypeEnglishAuction, core: validCore(),
@@ -86,7 +96,7 @@ func TestNewListingValidation(t *testing.T) {
 		{name: "core fields", typ: TypeEnglishAuction, core: Core{Title: "   "},
 			prices: Prices{Start: 100}, wantFields: []string{"categoryId", "sellerId", "title"}},
 		{name: "title too long", typ: TypeBuyItNow, core: Core{SellerID: "x", CategoryID: 1, Title: strings.Repeat("é", 121)},
-			prices: Prices{BuyNow: 100}, wantFields: []string{"title"}},
+			prices: Prices{Start: 50, BuyNow: 100}, wantFields: []string{"title"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -105,7 +115,7 @@ func TestNewListingValidation(t *testing.T) {
 func TestReserveMet(t *testing.T) {
 	english, _ := NewListing(TypeEnglishAuction, validCore(), Prices{Start: 500000})
 	reserve, _ := NewListing(TypeReserveAuction, validCore(), Prices{Start: 500000, Reserve: 900000})
-	buyNow, _ := NewListing(TypeBuyItNow, validCore(), Prices{BuyNow: 1200000})
+	buyNow, _ := NewListing(TypeBuyItNow, validCore(), Prices{Start: 500000, BuyNow: 1200000})
 
 	tests := []struct {
 		name    string
@@ -120,7 +130,8 @@ func TestReserveMet(t *testing.T) {
 		{name: "reserve: above", listing: reserve, highBid: eur(1000000), want: true},
 		{name: "reserve: other currency", listing: reserve, highBid: money.Money{Amount: 900000, Currency: money.MDL}, wantErr: money.ErrCurrencyMismatch},
 		{name: "english: other currency", listing: english, highBid: money.Money{Amount: 1, Currency: money.USD}, wantErr: money.ErrCurrencyMismatch},
-		{name: "buy-now takes no bids", listing: buyNow, highBid: eur(1200000), wantErr: ErrNotAuction},
+		{name: "buy-now: no reserve, any bid sells", listing: buyNow, highBid: eur(500000), want: true},
+		{name: "buy-now: other currency", listing: buyNow, highBid: money.Money{Amount: 1, Currency: money.USD}, wantErr: money.ErrCurrencyMismatch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -73,7 +73,7 @@ paths:
         **Until the auction module exists:** every approved listing is `upcoming`; `live`,
         `ending_today` and `results` return no items; `ending_soonest` orders by approval time
         (approved first = auctioned first); `startsAt` / `endsAt` are null and `price` is the
-        start (or buy-now) price.
+        start price.
       operationId: searchListings
       tags: [search]
       parameters:
@@ -394,10 +394,22 @@ paths:
       - $ref: "#/components/parameters/ListingID"
     post:
       summary: Approve a pending listing (admins); publishes ListingApproved
+      description: |
+        Confirms the auction window and approves. The window stored is the one in the body,
+        else the seller's proposal, else the default (18:00 Chisinau time the next day, for
+        7 days). It must start in the future (at most 30 days ahead) and last 1 to 14 days, so a
+        proposal that passed during review needs new times here (422 on startsAt). The
+        auction module creates the scheduled auction from ListingApproved.
       operationId: approveListing
       tags: [admin]
       security:
         - sessionCookie: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuctionWindow"
       responses:
         "200":
           description: The approved listing
@@ -409,6 +421,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/ListingNotFound" }
         "409": { $ref: "#/components/responses/NotPendingReview" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /admin/listings/{listingID}/reject:
     parameters:
       - $ref: "#/components/parameters/ListingID"
@@ -445,6 +458,134 @@ paths:
         "404": { $ref: "#/components/responses/ListingNotFound" }
         "409": { $ref: "#/components/responses/NotPendingReview" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+  /auctions/{auctionID}/bids:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    get:
+      summary: Bid history, high bid and minimum next bid of an auction
+      description: |
+        Every bid, newest first, retracted ones included (with retractedAt). Bidders are shown
+        by number (1 = the first to bid on this auction), never by ID or name; `mine` marks the
+        caller's own bids. `minimumBid` is the smallest bid the auction accepts now: the start
+        price before the first standing bid, then the high bid plus the category's increment
+        (cars: €100 below €50,000). Read without the auction's lock, so it can be a moment old.
+      operationId: getBidHistory
+      tags: [bidding]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The auction's bids
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BidHistory"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+    post:
+      summary: Place a bid (PlaceBid command); publishes BidPlaced
+      description: |
+        Runs under the auction's row lock: the anti-sniping rule (a bid in the last 2 minutes
+        moves the end by 2 minutes, AuctionExtended), then the validation chain, in this order:
+        the caller verified email and phone, the caller isn't the seller, the auction takes
+        bids, the amount is in the auction's currency and at least `minimumBid`, and it is
+        within the new-account limit (€100,000 until the first completed purchase; for now
+        every account). The bid and its command log entry are stored in one transaction.
+        Rate-limited to 20 per minute per user.
+      operationId: placeBid
+      tags: [bidding]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlaceBidRequest"
+      responses:
+        "201":
+          description: The bid was placed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacedBid"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: >
+            Not allowed to bid: email or phone not verified (code verification_required), the
+            caller's own auction (code own_auction), or above the account's bid limit (code
+            bid_limit)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+        "409":
+          description: >
+            The auction isn't taking bids (code auction_not_open), or the amount is below the
+            minimum (code below_minimum; the message names the minimum). Re-read the history
+            for the current minimum.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: { code: below_minimum, message: "the bid is below the minimum: at least 5200.00 EUR" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: >
+            amount or currency invalid (code validation_failed, with fields), or the currency
+            isn't the auction's (code wrong_currency)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auctions/{auctionID}/bids/{bidID}:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+      - name: bidID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      summary: Retract one of your own bids (RetractBid command); publishes BidRetracted
+      description: |
+        Only the caller's own standing bid, while the auction takes bids and until 1 hour
+        before its end. If it was the high bid, the next highest standing bid becomes the high
+        bid. When no bid stands any more, a buy-now price is available again. The bid stays in
+        the history with retractedAt. The bid ID may be written in any case. Rate-limited to 5
+        per minute per user.
+      operationId: retractBid
+      tags: [bidding]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Retracted
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: Not the caller's bid (code not_your_bid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such auction (code auction_not_found) or bid (code bid_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >
+            The auction isn't taking bids (code auction_not_open), retraction has closed for it
+            (code retract_closed), or the bid was already retracted (code already_retracted)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
   /auth/register:
     post:
       summary: Create an account and log in
@@ -735,6 +876,11 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
 components:
   parameters:
+    AuctionID:
+      name: auctionID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     ListingID:
       name: listingID
       in: path
@@ -806,6 +952,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+    AuctionNotFound:
+      description: No such auction (code auction_not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     NotEditable:
       description: The listing is pending_review or approved and can't be changed (code not_editable)
       content:
@@ -819,6 +971,68 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    PlaceBidRequest:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 10000000000
+          description: Minor units (cents) of the auction's currency; at most 100,000,000.00
+          example: 520000
+        currency:
+          type: string
+          enum: [EUR, USD, MDL]
+          description: Must be the auction's currency (from the bid history); sent so a misread currency is an error, not a bid
+    PlacedBid:
+      type: object
+      required: [id, amount, currency, placedAt]
+      properties:
+        id: { type: string, format: uuid }
+        amount: { type: integer, format: int64 }
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        placedAt: { type: string, format: date-time }
+    Bid:
+      type: object
+      required: [id, bidderNumber, mine, amount, placedAt]
+      properties:
+        id: { type: string, format: uuid }
+        bidderNumber:
+          type: integer
+          minimum: 1
+          description: 1 = the first bidder on this auction, 2 = the second…; stable for the auction
+        mine:
+          type: boolean
+          description: The caller placed this bid
+        amount: { type: integer, format: int64, description: Minor units of the auction's currency }
+        placedAt: { type: string, format: date-time }
+        retractedAt:
+          type: string
+          format: date-time
+          description: Present when the bid was retracted (it no longer counts)
+    BidHistory:
+      type: object
+      required: [auctionId, currency, highBid, minimumBid, bids]
+      properties:
+        auctionId: { type: string, format: uuid }
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        highBid:
+          oneOf:
+            - $ref: "#/components/schemas/Bid"
+            - type: "null"
+          description: The highest standing bid; null when no bid stands
+        minimumBid:
+          type: integer
+          format: int64
+          description: The smallest bid accepted now, in minor units
+          example: 520000
+        bids:
+          type: array
+          description: Newest first, retracted ones included
+          items:
+            $ref: "#/components/schemas/Bid"
     RegisterRequest:
       type: object
       required: [email, password]
@@ -955,9 +1169,10 @@ components:
     CarListingRequest:
       type: object
       description: |
-        Prices are integer minor units (cents, bani) of currency. Which prices are required
-        depends on type: english_auction startPrice; reserve_auction startPrice and a
-        reservePrice above it; buy_it_now buyNowPrice only. Each price is at most 100 million
+        Prices are integer minor units (cents, bani) of currency. Every type is an auction with a
+        startPrice. english_auction: startPrice only; reserve_auction: a hidden reservePrice above
+        it; buy_it_now: a buyNowPrice above it, which a buyer can pay to end the auction before
+        the first bid (never together with a reserve: the public buy-now price would reveal it). Each price is at most 100 million
         (10000000000 minor units). Unknown fields are rejected.
       required: [type, make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region]
       properties:
@@ -967,7 +1182,7 @@ components:
           description: Empty = EUR
         startPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1000000 }
         reservePrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1500000 }
-        buyNowPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000 }
+        buyNowPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, description: buy_it_now only; above startPrice }
         make: { type: string, maxLength: 40, example: Volkswagen }
         model: { type: string, maxLength: 60, example: Passat B8 Variant }
         year: { type: integer, minimum: 1950, description: At most next year, example: 2018 }
@@ -985,6 +1200,23 @@ components:
         sector: { type: string, maxLength: 60, description: Required in Chișinău (botanica, buiucani, centru, ciocana, riscani); optional locality elsewhere }
         highlights: { type: string, maxLength: 100, example: "2.0 TDI, DSG, one owner" }
         description: { type: string }
+        startsAt:
+          type: string
+          format: date-time
+          description: |
+            Proposed auction start (the form pre-fills 18:00 Chisinau time
+            tomorrow). Must be in the future, at most 30 days ahead. Give both startsAt and
+            endsAt or neither (the admin's approval then applies the default window).
+        endsAt:
+          type: string
+          format: date-time
+          description: Proposed auction end, 1 to 14 days after startsAt (default 7 days)
+    AuctionWindow:
+      type: object
+      description: When an auction runs. Both times or neither (neither = keep the proposal or use the default).
+      properties:
+        startsAt: { type: string, format: date-time, example: "2026-12-09T16:00:00Z" }
+        endsAt: { type: string, format: date-time, example: "2026-12-16T16:00:00Z" }
     Car:
       type: object
       required: [make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region, sector, highlights]
@@ -1030,6 +1262,8 @@ components:
         reservePrice: { type: integer, format: int64 }
         buyNowPrice: { type: integer, format: int64 }
         createdAt: { type: string, format: date-time }
+        startsAt: { type: string, format: date-time, description: "Auction window: the seller's proposal, the confirmed one once approved; absent if none" }
+        endsAt: { type: string, format: date-time }
         car: { $ref: "#/components/schemas/Car" }
         photos:
           type: array
@@ -1051,6 +1285,8 @@ components:
         buyNowPrice: { type: integer, format: int64 }
         rejectionReason: { type: string }
         createdAt: { type: string, format: date-time }
+        startsAt: { type: string, format: date-time, description: "Auction window: the seller's proposal, the confirmed one once approved; absent if none" }
+        endsAt: { type: string, format: date-time }
     SearchCard:
       type: object
       description: What the ListingCard (docs/design.md) shows.

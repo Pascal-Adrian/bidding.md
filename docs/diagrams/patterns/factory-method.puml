@@ -28,7 +28,7 @@ interface "Listing" as Product <<interface>> <<Product>> {
   +Type() ListingType
   +Core() Core
   +Prices() Prices
-  +AcceptsBids() bool
+  +BuyNowPrice() (money.Money, bool)
   +ReserveMet(highBid money.Money) (bool, error)
 }
 class "EnglishAuction" as EA <<ConcreteProduct>> {
@@ -42,7 +42,8 @@ class "ReserveAuction" as RA <<ConcreteProduct>> {
 }
 class "BuyItNow" as BIN <<ConcreteProduct>> {
   -core Core
-  -price money.Money
+  -start money.Money
+  -buyNow money.Money
 }
 
 class "NewListing" as Client <<Client func>> {

@@ -13,9 +13,10 @@ import (
 
 const createListing = `-- name: CreateListing :one
 INSERT INTO listings (seller_id, category_id, type, title, description, currency,
-                      start_price_minor, reserve_minor, buy_now_minor, price_eur_minor)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor
+                      start_price_minor, reserve_minor, buy_now_minor, price_eur_minor,
+                      auction_starts_at, auction_ends_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at
 `
 
 type CreateListingParams struct {
@@ -29,6 +30,8 @@ type CreateListingParams struct {
 	ReserveMinor    pgtype.Int8
 	BuyNowMinor     pgtype.Int8
 	PriceEurMinor   int64
+	AuctionStartsAt pgtype.Timestamptz
+	AuctionEndsAt   pgtype.Timestamptz
 }
 
 func (q *Queries) CreateListing(ctx context.Context, arg CreateListingParams) (Listing, error) {
@@ -43,6 +46,8 @@ func (q *Queries) CreateListing(ctx context.Context, arg CreateListingParams) (L
 		arg.ReserveMinor,
 		arg.BuyNowMinor,
 		arg.PriceEurMinor,
+		arg.AuctionStartsAt,
+		arg.AuctionEndsAt,
 	)
 	var i Listing
 	err := row.Scan(
@@ -64,6 +69,8 @@ func (q *Queries) CreateListing(ctx context.Context, arg CreateListingParams) (L
 		&i.ReviewedBy,
 		&i.UpdatedAt,
 		&i.PriceEurMinor,
+		&i.AuctionStartsAt,
+		&i.AuctionEndsAt,
 	)
 	return i, err
 }
@@ -87,7 +94,7 @@ func (q *Queries) DeleteListing(ctx context.Context, arg DeleteListingParams) (i
 }
 
 const getListing = `-- name: GetListing :one
-SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor FROM listings WHERE id = $1
+SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at FROM listings WHERE id = $1
 `
 
 func (q *Queries) GetListing(ctx context.Context, id pgtype.UUID) (Listing, error) {
@@ -112,12 +119,14 @@ func (q *Queries) GetListing(ctx context.Context, id pgtype.UUID) (Listing, erro
 		&i.ReviewedBy,
 		&i.UpdatedAt,
 		&i.PriceEurMinor,
+		&i.AuctionStartsAt,
+		&i.AuctionEndsAt,
 	)
 	return i, err
 }
 
 const listListingsBySeller = `-- name: ListListingsBySeller :many
-SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor FROM listings WHERE seller_id = $1 ORDER BY created_at DESC
+SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at FROM listings WHERE seller_id = $1 ORDER BY created_at DESC
 `
 
 func (q *Queries) ListListingsBySeller(ctx context.Context, sellerID pgtype.UUID) ([]Listing, error) {
@@ -148,6 +157,8 @@ func (q *Queries) ListListingsBySeller(ctx context.Context, sellerID pgtype.UUID
 			&i.ReviewedBy,
 			&i.UpdatedAt,
 			&i.PriceEurMinor,
+			&i.AuctionStartsAt,
+			&i.AuctionEndsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -160,7 +171,7 @@ func (q *Queries) ListListingsBySeller(ctx context.Context, sellerID pgtype.UUID
 }
 
 const listListingsByStatus = `-- name: ListListingsByStatus :many
-SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor FROM listings WHERE status = $1
+SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at FROM listings WHERE status = $1
 ORDER BY submitted_at NULLS LAST, created_at
 LIMIT 200
 `
@@ -194,6 +205,8 @@ func (q *Queries) ListListingsByStatus(ctx context.Context, status ListingStatus
 			&i.ReviewedBy,
 			&i.UpdatedAt,
 			&i.PriceEurMinor,
+			&i.AuctionStartsAt,
+			&i.AuctionEndsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -229,24 +242,31 @@ func (q *Queries) LockEditableListing(ctx context.Context, arg LockEditableListi
 const reviewListing = `-- name: ReviewListing :one
 UPDATE listings
 SET status = $1, rejection_reason = $2, reviewed_at = now(),
-    reviewed_by = $3, updated_at = now()
-WHERE id = $4 AND status = 'pending_review'
-RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor
+    reviewed_by = $3, updated_at = now(),
+    auction_starts_at = coalesce($4, auction_starts_at),
+    auction_ends_at = coalesce($5, auction_ends_at)
+WHERE id = $6 AND status = 'pending_review'
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at
 `
 
 type ReviewListingParams struct {
 	Status          ListingStatus
 	RejectionReason string
 	ReviewedBy      pgtype.UUID
+	AuctionStartsAt pgtype.Timestamptz
+	AuctionEndsAt   pgtype.Timestamptz
 	ID              pgtype.UUID
 }
 
 // pending_review → approved or rejected. No row: the listing isn't waiting for review.
+// Approval passes the confirmed auction window; NULL (reject, buy-it-now) keeps the column.
 func (q *Queries) ReviewListing(ctx context.Context, arg ReviewListingParams) (Listing, error) {
 	row := q.db.QueryRow(ctx, reviewListing,
 		arg.Status,
 		arg.RejectionReason,
 		arg.ReviewedBy,
+		arg.AuctionStartsAt,
+		arg.AuctionEndsAt,
 		arg.ID,
 	)
 	var i Listing
@@ -269,6 +289,8 @@ func (q *Queries) ReviewListing(ctx context.Context, arg ReviewListingParams) (L
 		&i.ReviewedBy,
 		&i.UpdatedAt,
 		&i.PriceEurMinor,
+		&i.AuctionStartsAt,
+		&i.AuctionEndsAt,
 	)
 	return i, err
 }
@@ -278,7 +300,7 @@ UPDATE listings
 SET status = 'pending_review', rejection_reason = '', submitted_at = now(), updated_at = now()
 WHERE listings.id = $1 AND listings.seller_id = $2 AND listings.status IN ('draft', 'rejected')
   AND (SELECT count(*) FROM listing_photos p WHERE p.listing_id = listings.id) >= $3::integer
-RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at
 `
 
 type SubmitListingParams struct {
@@ -313,6 +335,8 @@ func (q *Queries) SubmitListing(ctx context.Context, arg SubmitListingParams) (L
 		&i.ReviewedBy,
 		&i.UpdatedAt,
 		&i.PriceEurMinor,
+		&i.AuctionStartsAt,
+		&i.AuctionEndsAt,
 	)
 	return i, err
 }
@@ -321,9 +345,10 @@ const updateListing = `-- name: UpdateListing :one
 UPDATE listings
 SET category_id = $1, type = $2, title = $3, description = $4,
     currency = $5, start_price_minor = $6, reserve_minor = $7,
-    buy_now_minor = $8, price_eur_minor = $9, updated_at = now()
-WHERE id = $10 AND seller_id = $11 AND status IN ('draft', 'rejected')
-RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor
+    buy_now_minor = $8, price_eur_minor = $9,
+    auction_starts_at = $10, auction_ends_at = $11, updated_at = now()
+WHERE id = $12 AND seller_id = $13 AND status IN ('draft', 'rejected')
+RETURNING id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at
 `
 
 type UpdateListingParams struct {
@@ -336,6 +361,8 @@ type UpdateListingParams struct {
 	ReserveMinor    pgtype.Int8
 	BuyNowMinor     pgtype.Int8
 	PriceEurMinor   int64
+	AuctionStartsAt pgtype.Timestamptz
+	AuctionEndsAt   pgtype.Timestamptz
 	ID              pgtype.UUID
 	SellerID        pgtype.UUID
 }
@@ -352,6 +379,8 @@ func (q *Queries) UpdateListing(ctx context.Context, arg UpdateListingParams) (L
 		arg.ReserveMinor,
 		arg.BuyNowMinor,
 		arg.PriceEurMinor,
+		arg.AuctionStartsAt,
+		arg.AuctionEndsAt,
 		arg.ID,
 		arg.SellerID,
 	)
@@ -375,6 +404,8 @@ func (q *Queries) UpdateListing(ctx context.Context, arg UpdateListingParams) (L
 		&i.ReviewedBy,
 		&i.UpdatedAt,
 		&i.PriceEurMinor,
+		&i.AuctionStartsAt,
+		&i.AuctionEndsAt,
 	)
 	return i, err
 }

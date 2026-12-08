@@ -70,10 +70,6 @@ func (r *PostgresRepository) Search(ctx context.Context, f Filters) ([]Card, int
 }
 
 func toCard(row dbgen.SearchListingsRow) Card {
-	price := row.StartPriceMinor.Int64
-	if !row.StartPriceMinor.Valid {
-		price = row.BuyNowMinor.Int64 // buy-it-now
-	}
 	return Card{
 		ID:         row.ID.String(),
 		Type:       string(row.Type),
@@ -81,12 +77,12 @@ func toCard(row dbgen.SearchListingsRow) Card {
 		Highlights: row.Highlights,
 		Region:     row.Region,
 		Sector:     row.Sector,
-		PhotoKey:   row.PhotoKey.String, // "" when the listing has no photo (NULL)
-		Status:     StatusUpcoming,      // until auctions exist: approved, waiting for its auction
-		Price:      price,
+		PhotoKey:   row.PhotoKey.String,       // "" when the listing has no photo (NULL)
+		Status:     StatusUpcoming,            // until auctions exist: approved, waiting for its auction
+		Price:      row.StartPriceMinor.Int64, // every listing type is an auction with a start price
 		Currency:   string(row.Currency),
 		PriceEUR:   row.PriceEurMinor,
-		NoReserve:  row.Type == dbgen.ListingTypeEnglishAuction,
+		NoReserve:  row.Type != dbgen.ListingTypeReserveAuction, // buy-it-now never has a reserve
 	}
 }
 

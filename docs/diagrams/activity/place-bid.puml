@@ -1,0 +1,68 @@
+@startuml place-bid
+' Placing a bid, as decisions: each refusal and its HTTP answer.
+' Code: cmd/api/routes.go, internal/bidding/handler.go, internal/auction/state.go (OnBid),
+' internal/bidding/chain.go (DefaultChain), internal/bidding/service.go (Execute).
+skinparam shadowing false
+title Place a bid — POST /api/auctions/{auctionID}/bids
+
+start
+if (valid session?) then (no)
+  :401 unauthenticated;
+  stop
+endif
+if (under 20 bids/minute for this user?) then (no)
+  :429 rate_limited + Retry-After;
+  stop
+endif
+if (one JSON object, amount > 0,\ncurrency EUR/USD/MDL?) then (no)
+  :400 bad_request / 422 validation_failed;
+  stop
+endif
+:BEGIN; lock the auction row\n(SELECT … FOR UPDATE);
+note right: waits for any other bid,\nretraction or end of this auction
+if (auction exists?) then (no)
+  :404 auction_not_found;
+  stop
+endif
+:at := now(), taken after the lock;
+if (auction active/extended and at < EndsAt?\n(Auction.OnBid)) then (no)
+  :ROLLBACK;
+  :409 auction_not_open;
+  stop
+endif
+if (EndsAt − at ≤ 2 min?) then (yes)
+  :EndsAt += 2 min, state Extended\n(AuctionExtended recorded);
+endif
+partition "validation chain (Chain of Responsibility)" {
+  if (BidderVerified: email + phone?) then (no)
+    :ROLLBACK;
+    :403 verification_required;
+    stop
+  endif
+  if (NotSeller?) then (no)
+    :ROLLBACK;
+    :403 own_auction;
+    stop
+  endif
+  if (AuctionOpen) then (no)
+    :ROLLBACK;
+    :409 auction_not_open;
+    stop
+  endif
+  if (MinimumIncrement: same currency\nand ≥ minimum (start price, or\nhigh bid + increment)?) then (no)
+    :ROLLBACK;
+    :422 wrong_currency /\n409 below_minimum;
+    stop
+  endif
+  if (BidLimit: new account\nand > €100,000?) then (yes)
+    :ROLLBACK;
+    :403 bid_limit;
+    stop
+  endif
+}
+:INSERT bid (UUIDv7);\nINSERT bid_commands (place_bid);
+:UPDATE auction (ends_at, state, has_bids);\nCOMMIT;
+:publish AuctionExtended (if any), BidPlaced;
+:201 the bid;
+stop
+@enduml

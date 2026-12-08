@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/go-chi/httplog/v3"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
@@ -26,6 +27,7 @@ type routerDeps struct {
 	Catalog  *catalog.Handler // /api/categories, listing delete/submit/photos, /api/admin/listings
 	Vehicles *vehicle.Handler // /api/listings (car listing create, read, update)
 	Search   *search.Handler  // /api/search
+	Bidding  *bidding.Handler // /api/auctions/{auctionID}/bids
 	Media    http.Handler     // /media/* (uploaded photos from local disk storage)
 }
 
@@ -41,6 +43,16 @@ const apiTimeout = 10 * time.Second
 const (
 	uploadUserLimit  = 100
 	uploadUserWindow = time.Hour
+)
+
+// Per-user limits on bids (go-chi/httprate, in memory, keyed by the session's user ID). Both
+// placing and retracting take the auction's row lock, so both are limited, each with its own
+// budget. Placing: far above what a person types in a bidding war (a bid every 3 s, all
+// minute). Retracting is rare (own bids only, until an hour before the end).
+const (
+	bidUserLimit     = 20
+	retractUserLimit = 5
+	bidUserWindow    = time.Minute
 )
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -128,6 +140,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			r.Get("/search", deps.Search.Search)          // public, read-only
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
+			bidRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
 	})
@@ -202,6 +215,20 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 				auth.LimitByUser(uploadUserLimit, uploadUserWindow),
 			).Post("/{listingID}/photos", deps.Catalog.UploadPhoto)
 		})
+	})
+}
+
+// bidRoutes registers /api/auctions/{auctionID}/bids (logged-in users). Placing and retracting
+// are limited per user ID; the limits run after RequireAuth, which puts the ID in the context.
+func bidRoutes(r chi.Router, deps routerDeps) {
+	r.Route("/auctions/{auctionID}/bids", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Get("/", deps.Bidding.History)
+		r.With(
+			middleware.AllowContentType("application/json"),
+			auth.LimitByUser(bidUserLimit, bidUserWindow),
+		).Post("/", deps.Bidding.PlaceBid)
+		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
 	})
 }
 

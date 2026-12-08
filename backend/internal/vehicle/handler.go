@@ -58,6 +58,8 @@ type carListingResponse struct {
 	ReservePrice    int64                   `json:"reservePrice,omitempty"`
 	BuyNowPrice     int64                   `json:"buyNowPrice,omitempty"`
 	CreatedAt       time.Time               `json:"createdAt"`
+	StartsAt        time.Time               `json:"startsAt,omitzero"` // the auction window
+	EndsAt          time.Time               `json:"endsAt,omitzero"`
 	Car             carResponse             `json:"car"`
 	Photos          []catalog.PhotoResponse `json:"photos"`
 }
@@ -68,7 +70,7 @@ func toResponse(v CarListingView) carListingResponse {
 		ID: core.ID, Status: core.Status, RejectionReason: core.RejectionReason,
 		Type: v.Listing.Type(), Title: core.Title, Description: core.Description,
 		Currency: string(p.Currency), StartPrice: p.Start, ReservePrice: p.Reserve, BuyNowPrice: p.BuyNow,
-		CreatedAt: core.CreatedAt.UTC(),
+		CreatedAt: core.CreatedAt.UTC(), StartsAt: core.Schedule.StartsAt, EndsAt: core.Schedule.EndsAt,
 		Car: carResponse{
 			Make: c.Make, Model: c.Model, Year: c.Year, MileageKm: c.MileageKm, Fuel: c.Fuel,
 			Gearbox: c.Gearbox, Drivetrain: c.Drivetrain, Body: c.Body, EngineCC: c.EngineCC,

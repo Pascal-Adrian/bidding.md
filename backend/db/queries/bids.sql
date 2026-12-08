@@ -1,0 +1,44 @@
+-- name: GetBidContext :one
+-- What a bid is checked against, besides the auction itself: the listing's currency, start
+-- price and its category's slug path from the root (increments are per category).
+WITH RECURSIVE path AS (
+    SELECT c.id, c.parent_id, c.slug, 0 AS depth
+    FROM categories c
+    WHERE c.id = (SELECT l.category_id FROM auctions a JOIN listings l ON l.id = a.listing_id WHERE a.id = @auction_id)
+  UNION ALL
+    SELECT c.id, c.parent_id, c.slug, p.depth + 1
+    FROM categories c
+    JOIN path p ON c.id = p.parent_id
+)
+SELECT l.currency, l.start_price_minor,
+       (SELECT array_agg(path.slug ORDER BY path.depth DESC) FROM path)::text[] AS category_path
+FROM auctions a
+JOIN listings l ON l.id = a.listing_id
+WHERE a.id = @auction_id;
+
+-- name: ListAuctionBids :many
+-- Every bid of an auction, retracted ones included, in the order they were placed.
+SELECT * FROM bids WHERE auction_id = @auction_id ORDER BY placed_at, id;
+
+-- name: InsertBid :exec
+-- The ID comes from the PlaceBid command (a UUIDv7), so the log and replay know it.
+INSERT INTO bids (id, auction_id, bidder_id, amount_minor, placed_at)
+VALUES (@id, @auction_id, @bidder_id, @amount_minor, @placed_at);
+
+-- name: RetractBid :execrows
+UPDATE bids SET retracted_at = @retracted_at WHERE id = @id AND retracted_at IS NULL;
+
+-- name: InsertBidCommand :exec
+INSERT INTO bid_commands (auction_id, kind, issued_by, bid_id, amount_minor, executed_at)
+VALUES (@auction_id, @kind, @issued_by, @bid_id, sqlc.narg(amount_minor), @executed_at);
+
+-- name: ListBidCommands :many
+-- The command log of an auction, in execution order (Replay).
+SELECT * FROM bid_commands WHERE auction_id = @auction_id ORDER BY seq;
+
+-- name: GetHighBid :one
+-- The auction's high bid when it ends: the highest bid not retracted; the earlier one on a tie.
+SELECT bidder_id, amount_minor FROM bids
+WHERE auction_id = @auction_id AND retracted_at IS NULL
+ORDER BY amount_minor DESC, placed_at, id
+LIMIT 1;

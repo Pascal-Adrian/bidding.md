@@ -87,7 +87,7 @@ func TestPostgresRepositoryListings(t *testing.T) {
 	}{
 		{typ: TypeEnglishAuction, prices: Prices{Currency: money.EUR, Start: 500000}},
 		{typ: TypeReserveAuction, prices: Prices{Currency: money.MDL, Start: 10000000, Reserve: 18000000}},
-		{typ: TypeBuyItNow, prices: Prices{Currency: money.USD, BuyNow: 1150000}},
+		{typ: TypeBuyItNow, prices: Prices{Currency: money.USD, Start: 900000, BuyNow: 1150000}},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.typ), func(t *testing.T) {
@@ -139,7 +139,9 @@ func TestListingsPriceConstraint(t *testing.T) {
 	}{
 		{name: "reserve below start", typ: "reserve_auction", start: ptr(500), reserve: ptr(400)},
 		{name: "english with reserve", typ: "english_auction", start: ptr(500), reserve: ptr(900)},
-		{name: "buy-now with start price", typ: "buy_it_now", start: ptr(500), buyNow: ptr(900)},
+		{name: "buy-now without start price", typ: "buy_it_now", buyNow: ptr(900)},
+		{name: "buy-now not above start", typ: "buy_it_now", start: ptr(500), buyNow: ptr(500)},
+		{name: "buy-now with reserve", typ: "buy_it_now", start: ptr(500), reserve: ptr(700), buyNow: ptr(900)},
 		{name: "auction without start", typ: "english_auction"},
 	}
 	for _, tt := range tests {

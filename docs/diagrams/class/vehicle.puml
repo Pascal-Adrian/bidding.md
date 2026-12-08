@@ -69,7 +69,7 @@ package vehicle {
     -core catalog.Core
     -prices catalog.Prices
     -car Car
-    +Seller(), Sale(), Make(), Model(), Year(),
+    +Seller(), Sale(), Schedule(), Make(), Model(), Year(),
     MileageKm(), Fuel(), Gearbox(), Drivetrain(),
     Body(), Engine(), Color(), VIN(), Steering(),
     Location(), Highlights(), Description()

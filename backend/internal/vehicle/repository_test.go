@@ -88,7 +88,7 @@ func TestPostgresRepositoryCarListings(t *testing.T) {
 	}{
 		{name: "reserve auction, Chișinău", change: nil},
 		{name: "electric buy-now outside Chișinău, no highlights", change: func(b *CarListingBuilder) {
-			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Currency: "USD", BuyNow: 2900000}).
+			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Currency: "USD", Start: 2000000, BuyNow: 2900000}).
 				Make("Tesla").Model("Model 3 Long Range").Year(2021).Fuel(FuelElectric).Engine(0, 440).
 				Drivetrain(DrivetrainAWD).Body("sedan").Color(ColorWhite).Location("ialoveni", "").Highlights("")
 		}},

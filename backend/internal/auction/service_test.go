@@ -1,0 +1,391 @@
+package auction
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+)
+
+// These tests need Postgres (DATABASE_URL) and are skipped without it.
+
+type recordingBus struct {
+	mu     sync.Mutex
+	events []eventbus.Event
+}
+
+func (b *recordingBus) Publish(_ context.Context, e eventbus.Event) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.events = append(b.events, e)
+	return nil
+}
+
+func (b *recordingBus) take() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	names := eventNames(b.events)
+	b.events = nil
+	return names
+}
+
+// fixedBid is an Outcomes that reports one bid, as bidding will.
+type fixedBid struct{ o Outcome }
+
+func (f fixedBid) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return f.o, nil }
+
+func databaseURL(t *testing.T) string {
+	t.Helper()
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		t.Skip("DATABASE_URL not set; skipping Postgres test")
+	}
+	return url
+}
+
+// newTestTx returns a transaction that is rolled back when the test ends.
+func newTestTx(t *testing.T) pgx.Tx {
+	t.Helper()
+	url := databaseURL(t)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	})
+	return tx
+}
+
+// seeded are the rows an auction needs: a seller, a bidder and an approved reserve auction
+// listing (reserve €10 000).
+type seeded struct{ sellerID, bidderID, listingID string }
+
+const seededReserve = 1_000_000
+
+func seed(t *testing.T, db dbgen.DBTX) seeded {
+	t.Helper()
+	ctx := context.Background()
+	tag := strings.ToLower(rand.Text()) // unique emails, also for committed rows
+	var s seeded
+	for _, u := range []struct {
+		id    *string
+		email string
+	}{{&s.sellerID, "seller-" + tag}, {&s.bidderID, "bidder-" + tag}} {
+		if err := db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id::text`,
+			u.email+"@example.md").Scan(u.id); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+	}
+	err := db.QueryRow(ctx, `INSERT INTO listings (seller_id, category_id, type, title, currency,
+			start_price_minor, reserve_minor, price_eur_minor, status)
+		VALUES ($1, (SELECT id FROM categories WHERE slug = 'sedan'), 'reserve_auction', '2018 Skoda Octavia',
+			'EUR', 500000, $2, 500000, 'approved')
+		RETURNING id::text`, s.sellerID, seededReserve).Scan(&s.listingID)
+	if err != nil {
+		t.Fatalf("insert listing: %v", err)
+	}
+	return s
+}
+
+func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// TestListingApprovedCreatesAuction: approval creates one scheduled auction with the confirmed
+// window and the listing's hidden reserve; a repeated event creates nothing, and an event
+// without a window (a publisher bug: every approved listing has one) is refused.
+func TestListingApprovedCreatesAuction(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	s := seed(t, tx)
+	repo := NewPostgresRepository(tx)
+	svc := NewService(repo, NoBids{}, &recordingBus{}, discardLogger())
+
+	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
+	e := catalog.ListingApproved{ListingID: s.listingID, SellerID: s.sellerID,
+		AuctionStartsAt: starts, AuctionEndsAt: starts.Add(7 * 24 * time.Hour)}
+	for range 2 {
+		if err := svc.onListingApproved(ctx, e); err != nil {
+			t.Fatalf("onListingApproved: %v", err)
+		}
+	}
+	a, err := repo.ByListing(ctx, s.listingID)
+	if err != nil {
+		t.Fatalf("ByListing: %v", err)
+	}
+	d := a.Details()
+	if a.State() != StateScheduled || !d.StartsAt.Equal(e.AuctionStartsAt) || !d.EndsAt.Equal(e.AuctionEndsAt) {
+		t.Errorf("auction %s %s–%s, want scheduled with the event's window", a.State(), d.StartsAt, d.EndsAt)
+	}
+	if d.SellerID != s.sellerID || d.Reserve != (money.Money{Amount: seededReserve, Currency: money.EUR}) {
+		t.Errorf("seller %s reserve %v, want the listing's", d.SellerID, d.Reserve)
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM auctions WHERE listing_id = $1`, s.listingID).Scan(&n); err != nil || n != 1 {
+		t.Errorf("auctions for the listing = %d (%v), want 1", n, err)
+	}
+
+	// No window: refused, nothing created.
+	if err := svc.onListingApproved(ctx, catalog.ListingApproved{ListingID: s.listingID}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("event without a window: err = %v, want ErrInvalid", err)
+	}
+}
+
+// TestServiceLifecycle drives one auction through Advance and AcceptBid with a settable clock:
+// start, a late bid that extends, a timer firing at the old end, the end below the reserve.
+func TestServiceLifecycle(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	s := seed(t, tx)
+	repo := NewPostgresRepository(tx)
+	bus := &recordingBus{}
+	bid := Outcome{HighBidderID: s.bidderID, HighBid: money.Money{Amount: 900_000, Currency: money.EUR}}
+	svc := NewService(repo, fixedBid{bid}, bus, discardLogger())
+
+	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
+	ends := starts.Add(24 * time.Hour)
+	if _, err := repo.Create(ctx, s.listingID, starts, ends); err != nil {
+		t.Fatal(err)
+	}
+	a, err := repo.ByListing(ctx, s.listingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.Details().ID
+	var now time.Time
+	svc.now = func() time.Time { return now }
+
+	steps := []struct {
+		name       string
+		at         time.Time
+		do         func() (time.Time, error) // returns the next deadline (bids: zero)
+		wantNext   time.Time
+		wantState  StateName
+		wantEvents []string
+	}{
+		{"timer before the start", starts.Add(-time.Second), advanceFn(svc, id), starts, StateScheduled, nil},
+		{"start", starts, advanceFn(svc, id), ends, StateActive, []string{"auction.started"}},
+		{"late bid", ends.Add(-time.Minute), bidFn(svc, id), time.Time{}, StateExtended, []string{"auction.extended"}},
+		{"timer at the old end", ends, advanceFn(svc, id), ends.Add(2 * time.Minute), StateExtended, nil},
+		{"end below the reserve", ends.Add(2 * time.Minute), advanceFn(svc, id), time.Time{}, StateNegotiation, []string{"auction.ended", "auction.reserve_not_met"}},
+	}
+	for _, st := range steps {
+		now = st.at
+		next, err := st.do()
+		if err != nil {
+			t.Fatalf("%s: %v", st.name, err)
+		}
+		if !next.Equal(st.wantNext) {
+			t.Errorf("%s: next deadline %s, want %s", st.name, next, st.wantNext)
+		}
+		got, err := repo.ByListing(ctx, s.listingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State() != st.wantState {
+			t.Errorf("%s: stored state %s, want %s", st.name, got.State(), st.wantState)
+		}
+		if names := bus.take(); !slices.Equal(names, st.wantEvents) {
+			t.Errorf("%s: events %v, want %v", st.name, names, st.wantEvents)
+		}
+	}
+
+	d, _ := repo.ByListing(ctx, s.listingID)
+	if dd := d.Details(); dd.BuyerID != s.bidderID || dd.Price != bid.HighBid || dd.ReserveMet {
+		t.Errorf("stored outcome buyer %s price %v reserveMet %t, want the bid, reserve not met", dd.BuyerID, dd.Price, dd.ReserveMet)
+	}
+
+	// Bidding is closed now; a refused bid stores nothing.
+	now = ends.Add(time.Hour)
+	if _, err := svc.AcceptBid(ctx, id, nopPlace); !errors.Is(err, ErrInvalidTransition) {
+		t.Errorf("bid after the end: %v, want ErrInvalidTransition", err)
+	}
+	if _, err := svc.Advance(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Advance(unknown): %v, want ErrNotFound", err)
+	}
+}
+
+// TestServiceBuyNow: an early bid is saved even though it records no event (HasBids), and then
+// buy-now is refused; on a fresh auction buy-now sells at once and the end timer does nothing.
+func TestServiceBuyNow(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	repo := NewPostgresRepository(tx)
+	bus := &recordingBus{}
+	svc := NewService(repo, NoBids{}, bus, discardLogger())
+	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
+	ends := starts.Add(24 * time.Hour)
+	svc.now = func() time.Time { return starts.Add(time.Hour) }
+
+	newBuyNow := func() (id string, s seeded) {
+		s = seed(t, tx)
+		if _, err := tx.Exec(ctx, `UPDATE listings SET type = 'buy_it_now', reserve_minor = NULL,
+			buy_now_minor = 2000000 WHERE id = $1`, s.listingID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Create(ctx, s.listingID, starts, ends); err != nil {
+			t.Fatal(err)
+		}
+		a, err := repo.ByListing(ctx, s.listingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Advance(ctx, a.Details().ID); err != nil { // start
+			t.Fatal(err)
+		}
+		bus.take()
+		return a.Details().ID, s
+	}
+
+	// An early bid: no event, but HasBids must be stored, so buy-now is gone.
+	id, s := newBuyNow()
+	if _, err := svc.AcceptBid(ctx, id, nopPlace); err != nil {
+		t.Fatalf("AcceptBid: %v", err)
+	}
+	if got, _ := repo.ByListing(ctx, s.listingID); !got.Details().HasBids || len(bus.take()) != 0 {
+		t.Fatalf("after an early bid: HasBids %t, want stored without an event", got.Details().HasBids)
+	}
+	if _, err := svc.BuyNow(ctx, id, s.bidderID, nopPlace); !errors.Is(err, ErrBuyNowClosed) {
+		t.Errorf("BuyNow after a bid: %v, want ErrBuyNowClosed", err)
+	}
+
+	// A fresh auction: bought at once.
+	id, s = newBuyNow()
+	d, err := svc.BuyNow(ctx, id, s.bidderID, nopPlace)
+	if err != nil {
+		t.Fatalf("BuyNow: %v", err)
+	}
+	if d.BuyerID != s.bidderID || d.Price != (money.Money{Amount: 2_000_000, Currency: money.EUR}) {
+		t.Errorf("sold to %s at %v, want the bidder at the buy-now price", d.BuyerID, d.Price)
+	}
+	if names := bus.take(); !slices.Equal(names, []string{"auction.ended", "auction.won"}) {
+		t.Errorf("events %v, want ended, won", names)
+	}
+	got, _ := repo.ByListing(ctx, s.listingID)
+	if got.State() != StateAwaitingCompletion || got.Details().BuyerID != s.bidderID {
+		t.Errorf("stored %s buyer %s, want awaiting_completion for the bidder", got.State(), got.Details().BuyerID)
+	}
+	svc.now = func() time.Time { return ends }
+	if next, err := svc.Advance(ctx, id); err != nil || !next.IsZero() || len(bus.take()) != 0 {
+		t.Errorf("end timer after the sale: %s, %v; want nothing to do", next, err)
+	}
+}
+
+func advanceFn(svc *Service, id string) func() (time.Time, error) {
+	return func() (time.Time, error) { return svc.Advance(context.Background(), id) }
+}
+
+func bidFn(svc *Service, id string) func() (time.Time, error) {
+	return func() (time.Time, error) {
+		_, err := svc.AcceptBid(context.Background(), id, nopPlace)
+		return time.Time{}, err
+	}
+}
+
+func nopPlace(context.Context, dbgen.DBTX, Locked) error { return nil }
+
+// TestBidAndEndAreSerialized is the anti-sniping race: a bid 1 s before the end holds the
+// auction's row lock while the end timer fires. The end must wait for the bid and then see the
+// extended end, instead of ending the auction under the bidder. Committed rows, two connections.
+func TestBidAndEndAreSerialized(t *testing.T) {
+	url := databaseURL(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := seed(t, pool)
+	t.Cleanup(func() { // registered after pool.Close, so it runs before it
+		_, _ = pool.Exec(ctx, `DELETE FROM auctions WHERE listing_id = $1`, s.listingID)
+		_, _ = pool.Exec(ctx, `DELETE FROM listings WHERE id = $1`, s.listingID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::uuid[])`, []string{s.sellerID, s.bidderID})
+	})
+
+	repo := NewPostgresRepository(pool)
+	ends := time.Date(2027, 1, 11, 16, 0, 0, 0, time.UTC)
+	if _, err := repo.Create(ctx, s.listingID, ends.Add(-24*time.Hour), ends); err != nil {
+		t.Fatal(err)
+	}
+	a, err := repo.ByListing(ctx, s.listingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.Details().ID
+
+	// Two services on one pool: the bidder's clock says 1 s before the end, the scheduler's
+	// says the end has come.
+	bidder := NewService(repo, NoBids{}, &recordingBus{}, discardLogger())
+	bidder.now = func() time.Time { return ends.Add(-time.Second) }
+	scheduler := NewService(repo, NoBids{}, &recordingBus{}, discardLogger())
+	scheduler.now = func() time.Time { return ends }
+	if _, err := bidder.Advance(ctx, id); err != nil { // start it (the bidder's clock is before the end)
+		t.Fatal(err)
+	}
+
+	locked, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock() // on a failed check too, so the bid's connection goes back to the pool
+	bidDone := make(chan error, 1)
+	go func() {
+		_, err := bidder.AcceptBid(ctx, id, func(context.Context, dbgen.DBTX, Locked) error {
+			close(locked) // the row is locked and the extension recorded
+			<-release
+			return nil
+		})
+		bidDone <- err
+	}()
+	select {
+	case <-locked:
+	case err := <-bidDone: // refused before it got to place: don't wait forever
+		t.Fatalf("AcceptBid didn't reach place: %v", err)
+	}
+
+	type result struct {
+		next time.Time
+		err  error
+	}
+	endDone := make(chan result, 1)
+	go func() {
+		next, err := scheduler.Advance(ctx, id)
+		endDone <- result{next, err}
+	}()
+	select {
+	case r := <-endDone:
+		t.Fatalf("Advance returned while the bid held the lock: %v, %v", r.next, r.err)
+	case <-time.After(200 * time.Millisecond): // it is waiting for the lock, as it should
+	}
+
+	unblock()
+	if err := <-bidDone; err != nil {
+		t.Fatalf("AcceptBid: %v", err)
+	}
+	r := <-endDone
+	if r.err != nil || !r.next.Equal(ends.Add(ExtensionTime)) {
+		t.Fatalf("Advance after the bid = %s, %v; want the extended end %s", r.next, r.err, ends.Add(ExtensionTime))
+	}
+	got, err := repo.ByListing(ctx, s.listingID)
+	if err != nil || got.State() != StateExtended {
+		t.Errorf("state after both = %v (%v), want extended", got.State(), err)
+	}
+}

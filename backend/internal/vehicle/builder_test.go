@@ -21,6 +21,12 @@ func carsCategory() catalog.Category {
 // fixedNow pins "now" to 2026, so the newest allowed model year is 2027.
 func fixedNow() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
 
+// window is an auction window starting startH hours after fixedNow and lasting lenH hours.
+func window(startH, lenH int) catalog.Schedule {
+	start := fixedNow().Add(time.Duration(startH) * time.Hour)
+	return catalog.Schedule{StartsAt: start, EndsAt: start.Add(time.Duration(lenH) * time.Hour)}
+}
+
 // validBuilder returns a builder with every step done, as the sell form's director would.
 func validBuilder() *CarListingBuilder {
 	b := NewCarListingBuilder(carsCategory())
@@ -120,8 +126,18 @@ func TestBuildValidation(t *testing.T) {
 			b.Sale(catalog.TypeReserveAuction, catalog.Prices{Start: 100, Reserve: 50})
 		}, wantField: "reservePrice"},
 		{name: "bad currency", change: func(b *CarListingBuilder) {
-			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Currency: "RON", BuyNow: 100})
+			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Currency: "RON", Start: 50, BuyNow: 100})
 		}, wantField: "currency"},
+		// The proposed auction window: the shape is catalog's rule, the future start the builder's.
+		{name: "proposed window", change: func(b *CarListingBuilder) { b.Schedule(window(24, 7*24)) }},
+		{name: "window starting in the past", change: func(b *CarListingBuilder) { b.Schedule(window(-1, 7*24)) }, wantField: "startsAt"},
+		{name: "window too short", change: func(b *CarListingBuilder) { b.Schedule(window(24, 1)) }, wantField: "endsAt"},
+		{name: "window on buy-it-now", change: func(b *CarListingBuilder) {
+			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Start: 50, BuyNow: 100}).Schedule(window(24, 7*24))
+		}},
+		{name: "buy-now price with a reserve", change: func(b *CarListingBuilder) {
+			b.Sale(catalog.TypeBuyItNow, catalog.Prices{Start: 50, Reserve: 80, BuyNow: 100})
+		}, wantField: "reservePrice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,7 +168,7 @@ func TestBuildPerListingType(t *testing.T) {
 	}{
 		{catalog.TypeEnglishAuction, catalog.Prices{Start: 800000}, "*catalog.EnglishAuction"},
 		{catalog.TypeReserveAuction, catalog.Prices{Start: 800000, Reserve: 1200000}, "*catalog.ReserveAuction"},
-		{catalog.TypeBuyItNow, catalog.Prices{BuyNow: 1400000}, "*catalog.BuyItNow"},
+		{catalog.TypeBuyItNow, catalog.Prices{Start: 800000, BuyNow: 1400000}, "*catalog.BuyItNow"},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.typ), func(t *testing.T) {
