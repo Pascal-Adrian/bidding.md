@@ -1,0 +1,93 @@
+@startuml chain-of-responsibility
+' Chain of Responsibility — bid validation (backend/internal/bidding/chain.go).
+' Roles: Handler = BidHandler, successor link = link (embedded), ConcreteHandlers =
+' AuctionOpen, BidderVerified, NotSeller, MinimumIncrement, BidLimit; Client = bidding service.
+' Go → UML: interface → «interface», embedding → composition, package func → «func».
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title Chain of Responsibility — bid validation (bidding)
+
+interface BidHandler <<interface>> <<Handler>> {
+  +Handle(ctx, b BidAttempt) error
+  -setNext(next BidHandler)
+}
+
+class link {
+  -next BidHandler
+  --
+  -setNext(next BidHandler)
+  -passOn(ctx, b BidAttempt) error
+}
+note right of link
+  passOn: next == nil → accept (nil);
+  otherwise next.Handle(ctx, b)
+end note
+
+package "ConcreteHandlers (DefaultChain order)" {
+  class "1. AuctionOpen" as AO <<ConcreteHandler>> {
+    +Handle() : active/extended, At < EndsAt
+  }
+  class "2. BidderVerified" as BV <<ConcreteHandler>> {
+    +Handle() : email + phone verified
+  }
+  class "3. NotSeller" as NS <<ConcreteHandler>> {
+    +Handle() : bidder ≠ seller
+  }
+  class "4. MinimumIncrement" as MI <<ConcreteHandler>> {
+    +Increments *IncrementSchedule
+    +Handle() : same currency, ≥ MinimumBid
+  }
+  class "5. BidLimit" as BL <<ConcreteHandler>> {
+    +Rates money.Rates
+    +NewAccountMax money.Money
+    +Handle() : new account ≤ €20 000 (in EUR)
+  }
+}
+
+class BidAttempt <<Request>> {
+  +Bidder Bidder
+  +Auction AuctionSnapshot
+  +Amount money.Money
+  +At time.Time
+}
+
+class "Chain / DefaultChain" as Builder <<func>> {
+  +Chain(handlers ...BidHandler) BidHandler
+  +DefaultChain(increments, rates) BidHandler
+}
+
+class "bidding service (next step)" as Client <<Client>>
+
+interface IncrementStrategy <<interface>> <<Strategy>>
+
+link o--> "0..1" BidHandler : next
+AO *-- link
+BV *-- link
+NS *-- link
+MI *-- link
+BL *-- link
+AO ..|> BidHandler
+BV ..|> BidHandler
+NS ..|> BidHandler
+MI ..|> BidHandler
+BL ..|> BidHandler
+
+AO ..> BV : passOn
+BV ..> NS : passOn
+NS ..> MI : passOn
+MI ..> BL : passOn
+MI ..> IncrementStrategy : MinimumBid
+
+Builder ..> BidHandler : links in order,\nreturns the first
+Client --> BidHandler : Handle(ctx, attempt)
+BidHandler ..> BidAttempt
+note bottom of BidAttempt
+  read under the auction's row lock;
+  passed by value: no handler can change
+  what the next one sees.
+  The first rejection stops the chain
+  with that handler's error
+end note
+@enduml

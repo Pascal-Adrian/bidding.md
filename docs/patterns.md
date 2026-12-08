@@ -24,7 +24,7 @@ it. A pattern is only described once it exists in the code.
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed, logged to `bid_commands`, replayable | planned |
-| Behavioral | Chain of Responsibility | `bidding`: validation chain (verified user → not own auction → auction active → min increment → new-account bid limit) | planned |
+| Behavioral | Chain of Responsibility | `bidding`: bid validation chain (auction open → bidder verified → not the seller → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
 
 Not used: Template Method (awkward in Go). shadcn/ui compound components and variant maps are
 React idioms, not GoF patterns, and are not counted.
@@ -989,7 +989,7 @@ would creep up €100 at a time), and it is far too much for a €20 item in the
 later. Steps also have to be round amounts in the listing's currency, because bids are placed
 in EUR, USD or MDL (€100, $100, 2,000 lei, not a converted €100 = 1,950 lei). The code that
 needs the minimum next bid (the bid panel's "minimum bid", the validation chain's
-"amount ≥ minimum" link, planned) shouldn't know any of this.
+`MinimumIncrement` handler) shouldn't know any of this.
 
 **Where:** `backend/internal/bidding/increment.go` (`IncrementStrategy`, `TieredIncrement`,
 `NewTieredIncrement`, `Tier`, `FixedIncrement`, `IncrementSchedule`,
@@ -1002,7 +1002,7 @@ needs the minimum next bid (the bid panel's "minimum bid", the validation chain'
 | Strategy | `IncrementStrategy` interface | `Increment(current money.Money) (money.Money, error)`: the step at the current high bid, in the same currency |
 | ConcreteStrategy | `TieredIncrement` (built by `NewTieredIncrement`), `FixedIncrement{Steps}` | tiered: per currency, a table of `Tier{From, Step}`; the highest tier with `From ≤ current` applies (at exactly a tier's `From`, that tier's step). Fixed: one step per currency. A currency without amounts is `ErrNoIncrement` |
 | Context | `IncrementSchedule` (picks the strategy for a category) and `MinimumBid` (uses it) | neither knows how a step is calculated |
-| Client | the bidding service and the validation chain (planned) | today the tests |
+| Client | `MinimumIncrement` in the validation chain; the bid panel's minimum (planned) | |
 
 `NewTieredIncrement` checks the tables once, when the schedule is built. Each table must start
 at 0 (so every amount falls in a tier), have strictly increasing `From` values (given in any
@@ -1056,5 +1056,115 @@ price, high + step, crossing a tier, overflow).
   (one step at any price) and a later rule such as "a percentage of the high bid, rounded" are
   different calculations. With Strategy each one is its own type behind the same method.
 - *Increments inside the bid validation code:* the validation chain (Chain of Responsibility,
-  planned) only asks `MinimumBid` and doesn't care how the step is chosen. The bid panel shows
+  `MinimumIncrement`) only asks `MinimumBid` and doesn't care how the step is chosen. The bid panel shows
   the same number without running the chain.
+
+## Chain of Responsibility — Behavioral
+**Problem:** before a bid is placed it must pass several independent rules: the auction is
+taking bids, the bidder has verified their email and phone, the bidder isn't the seller (shill
+bidding), the amount reaches the minimum (start price, then high bid + increment), and a new
+account stays under its bid limit. The rules come from different places (auction state, the
+user, the increment Strategy, exchange rates), each rejects with its own message, and the list
+will grow (banned buyers, a deposit once payments exist). Written as one function with a row of
+`if`s, every new rule edits it and the order is hidden in the code. The checks also have to stop
+at the first failure, so a bidder gets the most relevant reason ("the auction has ended", not
+"below the minimum").
+
+**Where:** `backend/internal/bidding/chain.go` (`BidHandler`, `link`, `Chain`, `DefaultChain`,
+the handlers `AuctionOpen`, `BidderVerified`, `NotSeller`, `MinimumIncrement`, `BidLimit`, the
+request `BidAttempt` with `Bidder` and `AuctionSnapshot`, the errors `ErrAuctionNotOpen`,
+`ErrNotVerified`, `ErrOwnAuction`, `ErrWrongCurrency`, `ErrBelowMinimum`, `ErrOverLimit`).
+
+**How:**
+
+| CoR role | Go type | Notes |
+|---|---|---|
+| Handler | `BidHandler` interface | `Handle(ctx, b BidAttempt) error` plus unexported `setNext`, so only this package's handlers can be linked |
+| successor link | `link` struct, embedded in every handler | holds `next`; `passOn` calls it, and the end of the chain (`next == nil`) accepts the bid |
+| ConcreteHandler | `AuctionOpen`, `BidderVerified`, `NotSeller`, `MinimumIncrement`, `BidLimit` | each checks one rule: reject with its error, or `passOn` |
+| building the chain | `Chain(handlers...)`, `DefaultChain(increments, rates)` | links the handlers in the order given and returns the first |
+| Client | the bidding service (next step), inside `auction.Service.AcceptBid`'s locked transaction | today the tests |
+| Request | `BidAttempt` (`Bidder`, `AuctionSnapshot`, `Amount`, `At`) | passed by value, so a handler can't change what the next one sees |
+
+Go has no abstract base class, so the shared successor logic is an embedded struct, the same
+technique as `refuseAll` in the State pattern. A handler writes only its rule:
+
+```go
+type link struct{ next BidHandler }
+
+func (l *link) setNext(next BidHandler) { l.next = next }
+
+func (l *link) passOn(ctx context.Context, b BidAttempt) error {
+    if l.next == nil {
+        return nil // the end of the chain accepts the bid
+    }
+    return l.next.Handle(ctx, b)
+}
+
+type NotSeller struct{ link }
+
+func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
+    if b.Bidder.ID == b.Auction.SellerID {
+        return ErrOwnAuction
+    }
+    return h.passOn(ctx, b)
+}
+```
+
+The order is decided in one place, where the chain is built. It goes from the most general and
+cheapest check to the most specific: is the auction open at all, who is bidding, then the
+amount:
+
+```go
+func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
+    return Chain(
+        &AuctionOpen{},                              // active or extended, before EndsAt
+        &BidderVerified{},                           // email and phone verified
+        &NotSeller{},                                // not the seller's own car
+        &MinimumIncrement{Increments: increments},   // same currency, ≥ MinimumBid (Strategy)
+        &BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit}, // new accounts ≤ €20,000
+    )
+}
+```
+
+`MinimumIncrement` uses the bid increment Strategy (`IncrementSchedule.For` + `MinimumBid`), so
+the two patterns meet here: the chain decides *whether* the amount is checked, the strategy
+*what* the minimum is. `BidLimit` converts the bid to EUR (`money.Rates`), so the limit is the
+same for EUR, USD and MDL listings. It applies until the bidder's first completed purchase.
+Deals aren't stored yet, so the caller passes `CompletedDeals = 0` and everyone is limited for
+now. There is no balance or deposit check: the platform doesn't take payments, and if it ever
+does, that is one more handler. The €20,000 limit is a placeholder.
+
+The chain runs on an `AuctionSnapshot` read while the auction row is locked, so the high bid
+and the state can't change between the check and the bid. `AuctionOpen` repeats what
+`Auction.OnBid` enforces anyway. It answers early with a clear error, before the amount is
+looked at, and the State pattern stays the last word.
+
+**Diagram:** `docs/diagrams/patterns/chain-of-responsibility.puml` (module:
+`docs/diagrams/class/bidding.puml`)
+
+**Test:** `backend/internal/bidding/chain_test.go`: `TestHandlersAlone` runs every handler on
+its own with a spy as its next handler. A valid bid must reach the spy, and a rejected one must
+return that handler's error without calling it. The cases: active / extended / last second /
+scheduled / ended / at the end time; verified or not; seller or not; exactly the minimum, one
+cent short, equal to the high bid, first bid at or below the start price, wrong currency;
+experienced buyer, new account at / above the limit, new account in MDL.
+`TestHandlerAtTheEndAccepts` (no next: accepted). `TestChainOrder` runs the full chain with a
+spy at the end: a valid bid reaches it, and with several problems at once the first handler in
+the order rejects the bid (ended auction before unverified before seller before too low before
+over the limit) and nothing after it runs. `TestDefaultChain` (the service's chain; the
+"below the minimum" error names the minimum), `TestChainCanBeReordered` (the order comes from
+`Chain`, not from the handlers), `TestChainNeedsHandlers`.
+
+**Why this pattern:**
+- *One `Validate` function with a row of `if`s:* shortest today, but every new rule edits it,
+  the rules can't be tested one by one, and the order isn't visible anywhere.
+- *A slice of check functions in a loop* (`for _, check := range checks`): close, and a valid
+  Go alternative. A handler that owns its successor can also decide not to continue, or to do
+  something after the next one answers (log, measure), and it maps one to one onto the GoF
+  roles, which this lab documents.
+- *Decorator:* the same linked structure, but a decorator always calls the wrapped object and
+  adds behaviour. Here each link may end the request, which is what a rejection is.
+- *Putting the rules in the auction's State pattern:* the auction knows its state and times,
+  not who the bidder is, their verification or limits. The chain lives in `bidding` and asks
+  each source for its part.

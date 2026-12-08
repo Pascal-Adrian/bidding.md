@@ -1,12 +1,12 @@
 @startuml bidding
-' Class diagram of backend/internal/bidding (bid increments only so far; the validation chain,
-' commands and storage come next). The Strategy roles are in patterns/strategy-increments.puml.
+' Class diagram of backend/internal/bidding (bid increments and the validation chain; commands
+' and storage come next). Roles: patterns/strategy-increments.puml, patterns/chain-of-responsibility.puml.
 ' Go → UML: struct → class, interface → «interface», package-level func → «func».
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title bidding — bid increments (Strategy)
+title bidding — bid increments (Strategy) and validation (Chain of Responsibility)
 
 package bidding {
   interface IncrementStrategy <<interface>> {
@@ -33,6 +33,38 @@ package bidding {
     +MinimumBid(s, start, high, hasBids) (money.Money, error)
   }
   class "ErrInvalidAmount, ErrNoIncrement,\nErrInvalidTiers" as Errors <<error>>
+
+  interface BidHandler <<interface>> {
+    +Handle(ctx, b BidAttempt) error
+    -setNext(next BidHandler)
+  }
+  class link {
+    -next BidHandler
+    -passOn(ctx, b) error
+  }
+  class "AuctionOpen, BidderVerified,\nNotSeller, MinimumIncrement,\nBidLimit" as Handlers
+  class "Chain(handlers...), DefaultChain(increments, rates)" as ChainFuncs <<func>>
+  class BidAttempt {
+    +Bidder Bidder
+    +Auction AuctionSnapshot
+    +Amount money.Money
+    +At time.Time
+  }
+  class Bidder {
+    +ID string
+    +Verified bool
+    +CompletedDeals int
+  }
+  class AuctionSnapshot {
+    +ID, SellerID string
+    +State auction.StateName
+    +EndsAt time.Time
+    +Currency money.Currency
+    +StartPrice, HighBid money.Money
+    +HasBids bool
+    +CategoryPath []string
+  }
+  class "ErrAuctionNotOpen, ErrNotVerified,\nErrOwnAuction, ErrWrongCurrency,\nErrBelowMinimum, ErrOverLimit" as RejectErrors <<error>>
 }
 
 class "money.Money" as Money {
@@ -47,4 +79,14 @@ IncrementSchedule --> IncrementStrategy
 Funcs ..> IncrementSchedule : builds
 Funcs ..> IncrementStrategy : MinimumBid uses
 IncrementStrategy ..> Money
+
+Handlers *-- link
+Handlers ..|> BidHandler
+link o--> BidHandler : next
+ChainFuncs ..> BidHandler : links
+BidHandler ..> BidAttempt
+BidAttempt *-- Bidder
+BidAttempt *-- AuctionSnapshot
+Handlers ..> RejectErrors : rejects with
+Handlers ..> IncrementSchedule : MinimumIncrement
 @enduml
