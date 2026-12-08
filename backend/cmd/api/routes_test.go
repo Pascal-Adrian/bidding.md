@@ -13,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
@@ -62,7 +66,16 @@ func testDeps() routerDeps {
 		Search:   search.NewHandler(search.NewService(nil, nil), discard),
 		Bidding:  bidding.NewHandler(nil, discard),
 		Media:    http.NotFoundHandler(),
+		WS:       testHub(),
 	}
+}
+
+func testHub() *ws.Hub {
+	hub, err := ws.NewHub(slog.New(slog.NewTextHandler(io.Discard, nil)), ws.Options{AllowTopic: live.AllowTopic})
+	if err != nil {
+		panic(err) // only fails without AllowTopic
+	}
+	return hub
 }
 
 // TestRoutes checks that routes are wired to the router; handler behaviour
@@ -99,6 +112,8 @@ func TestRoutes(t *testing.T) {
 		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
+		{name: "GET /ws without upgrade", method: http.MethodGet, path: "/ws", wantStatus: http.StatusUpgradeRequired},
+		{name: "ws only outside /api", method: http.MethodGet, path: "/api/ws", wantStatus: http.StatusNotFound},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
 		{name: "unknown path", method: http.MethodGet, path: "/nope", wantStatus: http.StatusNotFound},
 		{name: "health only under /api", method: http.MethodGet, path: "/health", wantStatus: http.StatusNotFound},
@@ -513,5 +528,48 @@ func TestBidRateLimit(t *testing.T) {
 				t.Errorf("another user: status = %d, want %d (own budget)", rec.Code, tt.underLimit)
 			}
 		})
+	}
+}
+
+// TestWebSocketRoute upgrades GET /ws through the whole middleware stack (httplog, security
+// headers… wrap the ResponseWriter, and the upgrade must still reach the connection) and
+// receives a broadcast on an auction topic.
+func TestWebSocketRoute(t *testing.T) {
+	deps := testDeps()
+	hub := testHub()
+	deps.WS = hub
+	srv := httptest.NewServer(newRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), testConfig(nil), deps))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hub.Shutdown(ctx)
+		srv.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatalf("Dial /ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	topic := live.AuctionTopic("0193a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b")
+	type message struct {
+		Type  string `json:"type"`
+		Topic string `json:"topic"`
+	}
+	if err := wsjson.Write(ctx, conn, message{Type: "subscribe", Topic: topic}); err != nil {
+		t.Fatal(err)
+	}
+	var got message
+	if err := wsjson.Read(ctx, conn, &got); err != nil || got.Type != "subscribed" {
+		t.Fatalf("subscribe reply = %+v, %v", got, err)
+	}
+	if err := hub.Broadcast(topic, message{Type: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Read(ctx, conn, &got); err != nil || got.Type != "hello" {
+		t.Errorf("broadcast = %+v, %v", got, err)
 	}
 }

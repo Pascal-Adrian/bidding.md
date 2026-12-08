@@ -24,7 +24,9 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': { target: backend, changeOrigin: true },
-      '/ws': { target: backend, ws: true, changeOrigin: true },
+      // No changeOrigin: the backend accepts a socket only when Origin matches Host, so Host
+      // must stay the page's (localhost:5173), not be rewritten to the backend's.
+      '/ws': { target: backend, ws: true },
       '/media': { target: backend, changeOrigin: true }, // uploaded photos
     },
   },

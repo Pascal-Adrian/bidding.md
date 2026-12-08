@@ -874,6 +874,37 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
+  /ws:
+    servers:
+      - url: /
+        description: Outside /api (no API timeout); same origin as the web app
+    get:
+      summary: Live auction updates (WebSocket)
+      description: |
+        Public, no session needed. Upgrades to a WebSocket (`ws(s)://<host>/ws`); the page's own
+        origin is allowed, any other is refused with 403 unless it is in CORS_ALLOWED_ORIGINS.
+        One socket per tab carries any number of auctions (at most 20). Limited to 30 opened
+        sockets per minute per IP.
+
+        All frames are JSON text. The client sends `WSClientMessage`
+        (`{"type":"subscribe","topic":"auction:<auctionID>"}`, `unsubscribe` the same way) and
+        gets a `WSReply` for each (`subscribed` / `unsubscribed`, or `error` for an unknown topic,
+        too many subscriptions, an unknown type or invalid JSON). After subscribing it receives
+        `WSBidPlaced`, `WSAuctionExtended` and `WSAuctionEnded` for that auction. Messages carry
+        no bidder IDs: on `bid_placed` the client refetches the bid history for bidder numbers.
+
+        Close codes: 1001 server shutting down, 1003 binary frame, 1008 the client read too slowly
+        (its queue filled up), 1009 a message over 512 bytes. The client reconnects with backoff
+        and subscribes again.
+      operationId: liveUpdates
+      responses:
+        "101":
+          description: Switched to the WebSocket protocol
+        "403":
+          description: Origin not allowed
+        "426":
+          description: Not a WebSocket upgrade request
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
   parameters:
     AuctionID:
@@ -971,6 +1002,48 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    WSClientMessage:
+      type: object
+      required: [type, topic]
+      properties:
+        type: { type: string, enum: [subscribe, unsubscribe] }
+        topic: { type: string, pattern: "^auction:[0-9a-f-]{36}$", example: "auction:0193a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b" }
+    WSReply:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [subscribed, unsubscribed, error] }
+        topic: { type: string }
+        message: { type: string, description: "Only on error", example: unknown topic }
+    WSBidPlaced:
+      type: object
+      required: [type, auctionId, bidId, amount, currency, placedAt, endsAt]
+      properties:
+        type: { type: string, const: bid_placed }
+        auctionId: { type: string, format: uuid }
+        bidId: { type: string, format: uuid }
+        amount: { type: integer, format: int64, description: "Minor units of currency" }
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        placedAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: "The end after this bid (moved by anti-sniping)" }
+    WSAuctionExtended:
+      type: object
+      required: [type, auctionId, endsAt]
+      properties:
+        type: { type: string, const: auction_extended }
+        auctionId: { type: string, format: uuid }
+        endsAt: { type: string, format: date-time }
+    WSAuctionEnded:
+      type: object
+      required: [type, auctionId, endedAt, highBid, reserveMet, boughtNow]
+      properties:
+        type: { type: string, const: auction_ended }
+        auctionId: { type: string, format: uuid }
+        endedAt: { type: string, format: date-time }
+        highBid: { type: [integer, "null"], format: int64, description: "Minor units; null without bids" }
+        currency: { type: string, enum: [EUR, USD, MDL], description: "Present when highBid is" }
+        reserveMet: { type: boolean, description: "Never the reserve amount itself" }
+        boughtNow: { type: boolean }
     PlaceBidRequest:
       type: object
       required: [amount, currency]

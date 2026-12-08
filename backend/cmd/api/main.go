@@ -16,6 +16,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -23,6 +24,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
@@ -108,6 +110,15 @@ func run(ctx context.Context) error {
 	})
 	defer stopScheduler()
 
+	// Live auction updates: the hub serves GET /ws, live pushes bus events into it.
+	hub, err := ws.NewHub(logger, ws.Options{AllowTopic: live.AllowTopic, OriginPatterns: cfg.CORSAllowedOrigins})
+	if err != nil {
+		return err
+	}
+	if err := live.Subscribe(bus, hub); err != nil {
+		return err
+	}
+
 	deps := routerDeps{
 		DB:       pool,
 		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
@@ -116,6 +127,7 @@ func run(ctx context.Context) error {
 		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
 		Bidding:  bidding.NewHandler(bids, logger),
 		Media:    media.Handler(),
+		WS:       hub,
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -151,6 +163,11 @@ func run(ctx context.Context) error {
 	// After Shutdown, ListenAndServe returns http.ErrServerClosed; anything else is a real error.
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server: %w", err)
+	}
+	// Shutdown doesn't wait for WebSockets (hijacked connections): close them here, so
+	// browsers reconnect to the next instance.
+	if err := hub.Shutdown(shutdownCtx); err != nil {
+		logger.Warn("websocket shutdown", "err", err)
 	}
 	// Drain the bus after HTTP and the scheduler (nothing can publish any more) and before the
 	// pool closes (subscribers may still need the database).

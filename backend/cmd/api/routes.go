@@ -29,6 +29,7 @@ type routerDeps struct {
 	Search   *search.Handler  // /api/search
 	Bidding  *bidding.Handler // /api/auctions/{auctionID}/bids
 	Media    http.Handler     // /media/* (uploaded photos from local disk storage)
+	WS       http.Handler     // GET /ws (live auction updates); the *ws.Hub in production
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
@@ -38,6 +39,13 @@ const mediaURLPrefix = "/media"
 // the server's WriteTimeout (15 s), so the client gets a 504 instead of a cut connection.
 // Handlers must pass r.Context() to the database for it to take effect.
 const apiTimeout = 10 * time.Second
+
+// Per-IP limit on opening WebSockets. A browser opens one per tab and reopens it after a
+// drop (with backoff), so this only stops a script from opening sockets in a loop.
+const (
+	wsConnectLimit  = 30
+	wsConnectWindow = time.Minute
+)
 
 // Per-user limit on photo uploads, so a script can't fill the disk.
 const (
@@ -110,7 +118,8 @@ const (
 //     is answered instead of becoming a 405.
 //
 // Timeout wraps the /api routes in groups (apiTimeout; photo uploads catalog.UploadTimeout), so
-// each route gets exactly one deadline. A WebSocket route (/ws, later) must never get one.
+// each route gets exactly one deadline. /ws is outside them: a live auction socket stays open
+// for as long as the page does, and a Timeout would cut it.
 func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Handler {
 	r := chi.NewRouter()
 
@@ -144,6 +153,10 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 		})
 		listingRoutes(r, deps)
 	})
+
+	// Live auction updates. Outside /api and its Timeout groups (see above). Public: anyone
+	// may watch an auction; the hub only accepts this site's origin (and CORS_ALLOWED_ORIGINS).
+	r.With(httpx.LimitByClientIP(wsConnectLimit, wsConnectWindow)).Get("/ws", deps.WS.ServeHTTP)
 
 	// Uploaded photos. Outside /api: static files, cached by browsers, no API timeout.
 	r.Handle(mediaURLPrefix+"/*", http.StripPrefix(mediaURLPrefix, deps.Media))

@@ -7,7 +7,7 @@ skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title Observer — platform/eventbus
+title Observer — platform/eventbus, live → platform/ws hub
 
 interface "Publisher" as Publisher <<interface>> {
   +Publish(ctx, e Event) error
@@ -37,6 +37,29 @@ class "module handler" as Concrete <<ConcreteObserver>> {
   +func(ctx, e E) error
 }
 
+package "live" {
+  class "Subscribe" as LiveSubscribe <<ConcreteObserver>> {
+    on BidPlaced, AuctionExtended,
+    AuctionEnded → Broadcast
+  }
+  interface "Broadcaster" as Broadcaster <<interface>> {
+    +Broadcast(topic string, msg any) error
+  }
+}
+
+package "platform/ws" {
+  class "Hub" as Hub <<Subject for browsers>> {
+    -topics map[string]map[*client]struct{}
+    +Broadcast(topic string, msg any) error
+    +ServeHTTP(w, r)
+    +Shutdown(ctx) error
+  }
+  class "client" as WSClient <<Observer>> {
+    -send chan []byte
+    -topics map[string]struct{}
+  }
+}
+
 Bus *-- Publisher
 Bus *-- Subscriber
 InProcessBus ..|> Bus
@@ -44,12 +67,15 @@ InProcessBus "1" o-- "*" Handler : notifies (one goroutine each)
 Handler ..> Event : receives (push)
 Concrete ..> On : registered via
 On ..> Handler : adapts to
+LiveSubscribe ..> On : registered via
+LiveSubscribe ..> Broadcaster : forwards to
+Hub ..|> Broadcaster
+Hub "1" o-- "*" WSClient : notifies (own queue each;\nfull queue → disconnected)
 
 note right of Concrete
-  e.g. notification sends an email on BidPlaced,
-  the ws hub pushes it to browsers.
-  (Those subscribers are planned; the tests
-  use recorder handlers.)
+  e.g. user.verification emails a code on
+  UserRegistered; live forwards BidPlaced to
+  the ws hub. (notification is planned.)
 end note
 
 note bottom of InProcessBus

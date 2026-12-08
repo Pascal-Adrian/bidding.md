@@ -27,7 +27,7 @@ type AuctionStarted struct {
 func (AuctionStarted) EventName() string { return "auction.started" }
 
 // AuctionExtended: a bid in the last 2 minutes moved the end (Active/Extended → Extended).
-// Planned subscribers: ws hub (new countdown), notification.
+// Subscribers: live (ws hub, new countdown); planned: notification.
 type AuctionExtended struct {
 	Ref
 	BidAt     time.Time
@@ -38,7 +38,7 @@ func (AuctionExtended) EventName() string { return "auction.extended" }
 
 // AuctionEnded: Active/Extended → Ended, at EndsAt or by a buy-now (BoughtNow: the buyer is
 // in HighBidderID and the buy-now price in HighBid). HighBidderID is empty when nobody bid.
-// Planned subscribers: ws hub, notification, search.
+// Subscribers: live (ws hub); planned: notification, search.
 type AuctionEnded struct {
 	Ref
 	EndedAt      time.Time

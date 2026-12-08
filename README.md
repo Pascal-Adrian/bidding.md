@@ -71,6 +71,17 @@ Uploaded photos are stored in `MEDIA_DIR` (docker-compose: the `media` volume; o
 curl -b jar -F photo=@car.jpg localhost:8080/api/listings/<id>/photos
 ```
 
+Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
+`{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`
+and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the
+app at http://localhost:5173 and run this in the browser console:
+
+```js
+const s = new WebSocket(`ws://${location.host}/ws`)
+s.onmessage = (e) => console.log(JSON.parse(e.data))
+s.onopen = () => s.send(JSON.stringify({ type: 'subscribe', topic: 'auction:<auctionId>' }))
+```
+
 Make a user an admin (no endpoint does this yet):
 `docker compose exec postgres psql -U bidding -d bidding -c "UPDATE users SET role = 'admin' WHERE email = 'ana@example.md';"`
 
