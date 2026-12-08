@@ -36,14 +36,16 @@ type AuctionExtended struct {
 
 func (AuctionExtended) EventName() string { return "auction.extended" }
 
-// AuctionEnded: Active/Extended → Ended. HighBidderID is empty when nobody bid. Planned
-// subscribers: ws hub, notification, search.
+// AuctionEnded: Active/Extended → Ended, at EndsAt or by a buy-now (BoughtNow: the buyer is
+// in HighBidderID and the buy-now price in HighBid). HighBidderID is empty when nobody bid.
+// Planned subscribers: ws hub, notification, search.
 type AuctionEnded struct {
 	Ref
 	EndedAt      time.Time
 	HighBidderID string
 	HighBid      money.Money
 	ReserveMet   bool
+	BoughtNow    bool
 }
 
 func (AuctionEnded) EventName() string { return "auction.ended" }

@@ -64,7 +64,9 @@ Go has no classes or inheritance, so diagrams follow one fixed mapping:
 differently later. An **English auction** (no reserve) needs a start price, and the seller must
 sell to the highest bidder. A **reserve auction** also needs a hidden reserve above the start
 price, and sells only if the high bid reaches it (otherwise: negotiation). A **Buy-It-Now**
-listing has one fixed price and takes no bids. Whoever creates a listing (the sell form today,
+auction has a start price and a public buy-now price above it: until the first bid a buyer can
+pay it and end the auction at once. It never has a reserve, because the public buy-now price
+would cap the hidden reserve and give it away, so the seller picks one or the other. Whoever creates a listing (the sell form today,
 relisting and seller templates later, and the repository every time it loads a row) should ask
 for "a listing of type X with these prices" and get back an object that already knows its rules,
 without a `switch type` in each of those places.
@@ -79,7 +81,7 @@ factories and products, `NewListing`); `backend/internal/catalog/repository.go`
 
 | Factory Method role | Go type | Notes |
 |---|---|---|
-| Product | `Listing` interface | `Type`, `Core`, `Prices`, `AcceptsBids`, `ReserveMet` |
+| Product | `Listing` interface | `Type`, `Core`, `Prices`, `BuyNowPrice`, `ReserveMet` |
 | ConcreteProduct | `*EnglishAuction`, `*ReserveAuction`, `*BuyItNow` | unexported fields, built only by their factory, so an invalid one can't exist |
 | Creator | `ListingFactory` interface | declares the factory method `New(core Core, p Prices) (Listing, error)` |
 | ConcreteCreator | `EnglishAuctionFactory`, `ReserveAuctionFactory`, `BuyItNowFactory` | each checks the prices its type needs and returns its product |
@@ -129,10 +131,11 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 }
 ```
 
-The products then differ in behaviour, not just data. `ReserveMet` is always true for an English
-auction, compares the high bid with the reserve for a reserve auction, and fails with
-`ErrNotAuction` for Buy-It-Now. The auction module (State pattern, later) will ask it when an
-auction ends: `Ended → AwaitingCompletion` or `Ended → Negotiation`.
+The products then differ in behaviour, not just data. `ReserveMet` compares the high bid with
+the reserve for a reserve auction and is always true for the other two (no reserve).
+`BuyNowPrice` gives the buy-now price only for Buy-It-Now. The auction module mirrors both rules
+on the auction it creates from the listing (`Details.Reserve`, `Details.BuyNow`), see the State
+section.
 
 **Storage.** One `listings` table holds the generic core, the `type` (enum `listing_type`) and
 three nullable price columns in **minor units** (`start_price_minor`, `reserve_minor`,
@@ -148,10 +151,11 @@ currencies), never floats.
 `docs/diagrams/class/catalog.puml`)
 
 **Test:** `backend/internal/catalog/listing_test.go`: `TestNewListingPicksTheFactory` (each
-type gives its own concrete product, `AcceptsBids` and prices; empty currency becomes EUR);
-`TestNewListingValidation` (each factory's price rules, unknown type, core fields);
-`TestReserveMet` (English always met, reserve below/at/above, currency mismatch, Buy-It-Now →
-`ErrNotAuction`); `TestFactoriesRegistered` (the map and each factory's `Type()` agree).
+type gives its own concrete product, `BuyNowPrice`, list price and prices; empty currency
+becomes EUR);
+`TestNewListingValidation` (each factory's price rules, buy-now above the start and never with
+a reserve, unknown type, core fields); `TestReserveMet` (English and Buy-It-Now always met,
+reserve below/at/above, currency mismatch); `TestFactoriesRegistered` (the map and each factory's `Type()` agree).
 `backend/internal/catalog/repository_test.go`: `TestPostgresRepositoryListings` (each type
 stored and loaded back as the same concrete product with the same prices);
 `TestListingsPriceConstraint` (the CHECK rejects bad combinations when Go is bypassed).
@@ -160,8 +164,9 @@ stored and loaded back as the same concrete product with the same prices);
 **Why this pattern:**
 - *One `Listing` struct with a `Type` field and `switch l.Type` wherever behaviour differs*:
   the simplest start, but the rules for each type end up spread over validation, `ReserveMet`,
-  bidding and the UI mapping; a fourth type (e.g. "auction with Buy-It-Now") would mean finding
-  every switch.
+  bidding and the UI mapping; a new type would mean finding every switch. (Turning Buy-It-Now
+  from a fixed-price listing into an auction with a buy-now price only changed its own factory
+  and product.)
 - *A single constructor `NewListing` with the switch inside* (Simple Factory): one switch
   instead of many, but every type's rules sit in one function that grows with each type. With
   Factory Method each type's rules are in its own creator, and adding a type adds code instead of
@@ -830,6 +835,7 @@ Lifecycle, as implemented (`docs/diagrams/state/auction-lifecycle.puml`):
 
 ```
 Scheduled → Active ⇄ Extended (bid in the last 2 min → +2 min; Extended extends again)
+Active → Ended (buy-now, before the first bid) → AwaitingCompletion
 Active/Extended → Ended → AwaitingCompletion (reserve met or no reserve)
                         → Negotiation         (reserve not met)
                         → Unsold              (no bids)
@@ -850,7 +856,15 @@ A stored auction comes back through `Restore(details, stateName)`, which maps th
 state value (`statesByName`) and records no event. Every change goes through
 `Repository.Change`, which locks the row, hands the context to the caller (`Service.Advance`:
 `Start`, then `End` + `Settle` once the deadline has come; `Service.AcceptBid`: `OnBid` +
-the bid), and saves only if a transition was recorded.
+the bid; `Service.BuyNow`: `BuyNow` + `Settle`), and saves only if the auction changed (an
+early bid records no event but sets `HasBids`).
+
+Buy-now shows why the pattern pays off. It is one new operation, written only on `active`:
+`extended` always has a bid, so `refuseAll` already refuses it there, and every later state
+refuses it too. In `active` it is refused once `HasBids` is set (`ErrBuyNowClosed`; every bid
+sets it in `extendIfLate`). Otherwise it ends the auction with the buyer and the buy-now
+price, records `AuctionEnded` with `BoughtNow`, and `Settle` takes it to `AwaitingCompletion`
+as usual. No other state changed.
 
 The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
 end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), and every
@@ -860,10 +874,10 @@ state after a deal was agreed has a buyer and a price.
 `docs/diagrams/state/auction-lifecycle.puml` (state machine);
 `docs/diagrams/class/auction.puml` (package).
 
-**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 10 operations in
-all 12 states (120 cases). The 16 allowed transitions must reach the expected state and record
+**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 11 operations in
+all 12 states (132 cases). The 17 allowed transitions must reach the expected state and record
 exactly the expected event; every other pair must fail with `ErrInvalidTransition` and leave
-the state, the details and the events unchanged. Also `TestNewScheduled`, `TestStartTooEarly`,
+the state, the details and the events unchanged. Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
 again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),
 `TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (agreed
@@ -875,14 +889,14 @@ Postgres).
 
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review
-  states): fine for four states and three operations, but with 12 states × 10 operations the
+  states): fine for four states and three operations, but with 12 states × 11 operations the
   rules of one state would be spread over ten functions.
 - *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
   arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
   state from data (`Settle`), so the table would need a function per cell, which is the State
   pattern without the types.
 - *One interface method per state, with no default*: each of the 12 types would have to
-  implement all 10 operations, about 100 refusal methods. Embedding `refuseAll` keeps each
+  implement all 11 operations, about 115 refusal methods. Embedding `refuseAll` keeps each
   state down to the operations it allows.
 
 ## Strategy (fees) — Behavioral

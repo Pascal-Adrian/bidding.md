@@ -16,6 +16,7 @@ Active --> Active : OnBid [> 2 min left]
 Active --> Extended : OnBid [≤ 2 min left]\n/ AuctionExtended (EndsAt += 2 min)
 Extended --> Extended : OnBid [≤ 2 min left]\n/ AuctionExtended
 Active --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
+Active --> Ended : BuyNow [buy-now price, no bids yet]\n/ AuctionEnded (BoughtNow)
 Extended --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
 
 Ended --> AwaitingCompletion : Settle [bids, reserve met\nor no reserve] / AuctionWon

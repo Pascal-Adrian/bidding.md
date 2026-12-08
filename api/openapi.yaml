@@ -73,7 +73,7 @@ paths:
         **Until the auction module exists:** every approved listing is `upcoming`; `live`,
         `ending_today` and `results` return no items; `ending_soonest` orders by approval time
         (approved first = auctioned first); `startsAt` / `endsAt` are null and `price` is the
-        start (or buy-now) price.
+        start price.
       operationId: searchListings
       tags: [search]
       parameters:
@@ -398,9 +398,8 @@ paths:
         Confirms the auction window and approves. The window stored is the one in the body,
         else the seller's proposal, else the default (18:00 Chisinau time the next day, for
         7 days). It must start in the future (at most 30 days ahead) and last 1 to 14 days, so a
-        proposal that passed during review needs new times here (422 on startsAt). Buy-it-now
-        listings have no window (a body with times is a 422). The auction module creates the
-        scheduled auction from ListingApproved.
+        proposal that passed during review needs new times here (422 on startsAt). The
+        auction module creates the scheduled auction from ListingApproved.
       operationId: approveListing
       tags: [admin]
       security:
@@ -969,9 +968,10 @@ components:
     CarListingRequest:
       type: object
       description: |
-        Prices are integer minor units (cents, bani) of currency. Which prices are required
-        depends on type: english_auction startPrice; reserve_auction startPrice and a
-        reservePrice above it; buy_it_now buyNowPrice only. Each price is at most 100 million
+        Prices are integer minor units (cents, bani) of currency. Every type is an auction with a
+        startPrice. english_auction: startPrice only; reserve_auction: a hidden reservePrice above
+        it; buy_it_now: a buyNowPrice above it, which a buyer can pay to end the auction before
+        the first bid (never together with a reserve: the public buy-now price would reveal it). Each price is at most 100 million
         (10000000000 minor units). Unknown fields are rejected.
       required: [type, make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, steering, region]
       properties:
@@ -981,7 +981,7 @@ components:
           description: Empty = EUR
         startPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1000000 }
         reservePrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, example: 1500000 }
-        buyNowPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000 }
+        buyNowPrice: { type: integer, format: int64, minimum: 1, maximum: 10000000000, description: buy_it_now only; above startPrice }
         make: { type: string, maxLength: 40, example: Volkswagen }
         model: { type: string, maxLength: 60, example: Passat B8 Variant }
         year: { type: integer, minimum: 1950, description: At most next year, example: 2018 }
@@ -1003,7 +1003,7 @@ components:
           type: string
           format: date-time
           description: |
-            Proposed auction start (auction types only; the form pre-fills 18:00 Chisinau time
+            Proposed auction start (the form pre-fills 18:00 Chisinau time
             tomorrow). Must be in the future, at most 30 days ahead. Give both startsAt and
             endsAt or neither (the admin's approval then applies the default window).
         endsAt:

@@ -31,7 +31,7 @@ type Repository interface {
 	// ByListing returns the listing's auction, or ErrNotFound.
 	ByListing(ctx context.Context, listingID string) (*Auction, error)
 	// Change locks the auction (SELECT … FOR UPDATE), calls change and, if change returns nil
-	// and recorded a transition, saves the auction, all in one transaction. It returns the
+	// and changed the auction, saves it, all in one transaction. It returns the
 	// auction with its recorded events, to publish after the commit. ErrNotFound if there is
 	// no such auction; change's error is returned as it is and nothing is saved.
 	Change(ctx context.Context, id string, change ChangeFunc) (*Auction, error)
@@ -87,7 +87,7 @@ func (r *PostgresRepository) ByListing(ctx context.Context, listingID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("auction: by listing: %w", err)
 	}
-	return toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor)
+	return toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor)
 }
 
 func (r *PostgresRepository) Change(ctx context.Context, id string, change ChangeFunc) (*Auction, error) {
@@ -105,13 +105,14 @@ func (r *PostgresRepository) Change(ctx context.Context, id string, change Chang
 		if err != nil {
 			return fmt.Errorf("auction: lock: %w", err)
 		}
-		if a, err = toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor); err != nil {
+		if a, err = toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor); err != nil {
 			return err
 		}
+		before := a.details // an early bid changes HasBids without an event
 		if err := change(ctx, tx, a); err != nil {
 			return err
 		}
-		if len(a.events) == 0 { // nothing happened (e.g. a timer that fired too early)
+		if len(a.events) == 0 && a.details == before { // nothing happened (e.g. a timer that fired too early)
 			return nil
 		}
 		return save(ctx, q, a)
@@ -155,6 +156,7 @@ func save(ctx context.Context, q *dbgen.Queries, a *Auction) error {
 		PriceMinor: pgtype.Int8{Int64: d.Price.Amount, Valid: d.BuyerID != ""},
 		// NULL until bidding has ended (CHECK auctions_outcome_matches_state).
 		ReserveMet: pgtype.Bool{Bool: d.ReserveMet, Valid: biddingOver(a.State())},
+		HasBids:    d.HasBids,
 	})
 	if err != nil {
 		return fmt.Errorf("auction: save: %w", err)
@@ -172,7 +174,7 @@ func biddingOver(s StateName) bool {
 }
 
 // toAuction rebuilds a stored auction (Restore) from its row and the listing's columns.
-func toAuction(row dbgen.Auction, sellerID pgtype.UUID, cur dbgen.CurrencyCode, reserve pgtype.Int8) (*Auction, error) {
+func toAuction(row dbgen.Auction, sellerID pgtype.UUID, cur dbgen.CurrencyCode, reserve, buyNow pgtype.Int8) (*Auction, error) {
 	c := money.Currency(cur)
 	d := Details{
 		ID:         row.ID.String(),
@@ -182,7 +184,9 @@ func toAuction(row dbgen.Auction, sellerID pgtype.UUID, cur dbgen.CurrencyCode, 
 		StartsAt:   row.StartsAt.Time.UTC(),
 		EndsAt:     row.EndsAt.Time.UTC(),
 		Reserve:    money.Money{Amount: reserve.Int64, Currency: c}, // 0 when NULL: no reserve
-		BuyerID:    row.BuyerID.String(),                            // "" when NULL
+		BuyNow:     money.Money{Amount: buyNow.Int64, Currency: c},  // 0 when NULL: no buy-now price
+		HasBids:    row.HasBids,
+		BuyerID:    row.BuyerID.String(), // "" when NULL
 		ReserveMet: row.ReserveMet.Bool,
 	}
 	if row.PriceMinor.Valid {

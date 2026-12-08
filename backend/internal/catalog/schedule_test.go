@@ -74,7 +74,7 @@ func TestScheduleRules(t *testing.T) {
 }
 
 // TestConfirmSchedule: approval keeps the admin's window, else the seller's, else the default;
-// a buy-it-now listing never gets one.
+// buy-it-now is an auction like the others.
 func TestConfirmSchedule(t *testing.T) {
 	now := mustTime(t, "2026-12-08T12:00:00Z")
 	day := 24 * time.Hour
@@ -89,7 +89,7 @@ func TestConfirmSchedule(t *testing.T) {
 		}
 		return l
 	}
-	bin, err := NewListing(TypeBuyItNow, Core{SellerID: "s", CategoryID: 1, Title: "car"}, Prices{BuyNow: 100})
+	bin, err := NewListing(TypeBuyItNow, Core{SellerID: "s", CategoryID: 1, Title: "car"}, Prices{Start: 50, BuyNow: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +106,8 @@ func TestConfirmSchedule(t *testing.T) {
 		{"no proposal: default", auction(Schedule{}), Schedule{}, DefaultSchedule(now), ""},
 		{"proposal passed in review", auction(passed), Schedule{}, Schedule{}, "startsAt"},
 		{"admin fixes a passed proposal", auction(passed), admin, admin, ""},
-		{"buy-it-now", bin, Schedule{}, Schedule{}, ""},
-		{"buy-it-now with a window", bin, admin, Schedule{}, "startsAt"},
+		{"buy-it-now gets the default too", bin, Schedule{}, DefaultSchedule(now), ""},
+		{"buy-it-now with the admin's window", bin, admin, admin, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

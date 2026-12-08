@@ -39,7 +39,10 @@ func newMemLifecycle() *memLifecycle {
 func (m *memLifecycle) add(t *testing.T, id string, startsIn, lasts time.Duration, reserve int64) {
 	t.Helper()
 	start := time.Now().Add(startsIn)
-	a, err := NewScheduled("listing-"+id, seller, money.EUR, reserve, start, start.Add(lasts))
+	a, err := NewScheduled(Details{
+		ListingID: "listing-" + id, SellerID: seller, Currency: money.EUR, StartsAt: start, EndsAt: start.Add(lasts),
+		Reserve: eur(reserve),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +96,21 @@ func (m *memLifecycle) bid(t *testing.T, id string, amount int64) {
 		t.Fatalf("bid on %s: %v", id, err)
 	}
 	m.bids[id] = Outcome{HighBidderID: highBidder, HighBid: money.Money{Amount: amount, Currency: money.EUR}}
+	m.events = append(m.events, a.TakeEvents()...)
+}
+
+// buyNow buys the auction now, as Service.BuyNow would: BuyNow, then Settle.
+func (m *memLifecycle) buyNow(t *testing.T, id string) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.auctions[id]
+	if err := a.BuyNow(highBidder, time.Now()); err != nil {
+		t.Fatalf("buy now %s: %v", id, err)
+	}
+	if err := a.Settle(time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	m.events = append(m.events, a.TakeEvents()...)
 }
 
@@ -215,6 +233,34 @@ func TestSchedulerEndsAuctions(t *testing.T) {
 	}
 }
 
+// TestSchedulerAfterBuyNow: an auction bought before its end is no longer due; its end timer
+// finds nothing to do and the auction ends only once.
+func TestSchedulerAfterBuyNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lc := newMemLifecycle()
+		start := time.Now().Add(time.Minute)
+		a, err := NewScheduled(Details{ListingID: "l", SellerID: seller, Currency: money.EUR,
+			StartsAt: start, EndsAt: start.Add(24 * time.Hour), BuyNow: eur(2_000_000)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.details.ID = "a1"
+		lc.auctions["a1"] = a
+		s := runScheduler(t, lc)
+
+		sleepUntil(start.Add(time.Hour))
+		lc.buyNow(t, "a1")
+		sleepUntil(start.Add(25 * time.Hour))
+		want := []string{"auction.started", "auction.ended", "auction.won"}
+		if got := lc.eventNames(); !slices.Equal(got, want) {
+			t.Errorf("events = %v, want %v", got, want)
+		}
+		if s.armed() != 0 {
+			t.Errorf("armed %d timers after the sale, want 0", s.armed())
+		}
+	})
+}
+
 // TestSchedulerCatchesUp: an auction whose start and end both passed while the server was
 // down is started and ended by the first sweep.
 func TestSchedulerCatchesUp(t *testing.T) {
@@ -256,16 +302,18 @@ func TestSchedulerPicksUpNewAuctions(t *testing.T) {
 func TestSchedulerRetriesAfterError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		lc := newMemLifecycle()
-		lc.add(t, "a1", time.Minute, 24*time.Hour, 0)
+		// 45 s: not on a sweep tick (every 30 s), so the failing timer and the retrying sweep
+		// don't fire at the same fake instant in an unspecified order.
+		lc.add(t, "a1", 45*time.Second, 24*time.Hour, 0)
 		lc.failNext = 1
-		start := time.Now().Add(time.Minute)
+		start := time.Now().Add(45 * time.Second)
 		runScheduler(t, lc)
 
 		sleepUntil(start)
 		if got := lc.state("a1"); got != StateScheduled {
 			t.Fatalf("after the failed start: %s, want scheduled", got)
 		}
-		sleepUntil(start.Add(DefaultSweepInterval))
+		sleepUntil(start.Add(DefaultSweepInterval)) // the sweep at 60 s has re-armed it
 		if got := lc.state("a1"); got != StateActive {
 			t.Errorf("one sweep later: %s, want active", got)
 		}

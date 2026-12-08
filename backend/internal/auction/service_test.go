@@ -224,6 +224,72 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 }
 
+// TestServiceBuyNow: an early bid is saved even though it records no event (HasBids), and then
+// buy-now is refused; on a fresh auction buy-now sells at once and the end timer does nothing.
+func TestServiceBuyNow(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	repo := NewPostgresRepository(tx)
+	bus := &recordingBus{}
+	svc := NewService(repo, NoBids{}, bus, discardLogger())
+	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
+	ends := starts.Add(24 * time.Hour)
+	svc.now = func() time.Time { return starts.Add(time.Hour) }
+
+	newBuyNow := func() (id string, s seeded) {
+		s = seed(t, tx)
+		if _, err := tx.Exec(ctx, `UPDATE listings SET type = 'buy_it_now', reserve_minor = NULL,
+			buy_now_minor = 2000000 WHERE id = $1`, s.listingID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Create(ctx, s.listingID, starts, ends); err != nil {
+			t.Fatal(err)
+		}
+		a, err := repo.ByListing(ctx, s.listingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Advance(ctx, a.Details().ID); err != nil { // start
+			t.Fatal(err)
+		}
+		bus.take()
+		return a.Details().ID, s
+	}
+
+	// An early bid: no event, but HasBids must be stored, so buy-now is gone.
+	id, s := newBuyNow()
+	if _, err := svc.AcceptBid(ctx, id, nopPlace); err != nil {
+		t.Fatalf("AcceptBid: %v", err)
+	}
+	if got, _ := repo.ByListing(ctx, s.listingID); !got.Details().HasBids || len(bus.take()) != 0 {
+		t.Fatalf("after an early bid: HasBids %t, want stored without an event", got.Details().HasBids)
+	}
+	if _, err := svc.BuyNow(ctx, id, s.bidderID, nopPlace); !errors.Is(err, ErrBuyNowClosed) {
+		t.Errorf("BuyNow after a bid: %v, want ErrBuyNowClosed", err)
+	}
+
+	// A fresh auction: bought at once.
+	id, s = newBuyNow()
+	d, err := svc.BuyNow(ctx, id, s.bidderID, nopPlace)
+	if err != nil {
+		t.Fatalf("BuyNow: %v", err)
+	}
+	if d.BuyerID != s.bidderID || d.Price != (money.Money{Amount: 2_000_000, Currency: money.EUR}) {
+		t.Errorf("sold to %s at %v, want the bidder at the buy-now price", d.BuyerID, d.Price)
+	}
+	if names := bus.take(); !slices.Equal(names, []string{"auction.ended", "auction.won"}) {
+		t.Errorf("events %v, want ended, won", names)
+	}
+	got, _ := repo.ByListing(ctx, s.listingID)
+	if got.State() != StateAwaitingCompletion || got.Details().BuyerID != s.bidderID {
+		t.Errorf("stored %s buyer %s, want awaiting_completion for the bidder", got.State(), got.Details().BuyerID)
+	}
+	svc.now = func() time.Time { return ends }
+	if next, err := svc.Advance(ctx, id); err != nil || !next.IsZero() || len(bus.take()) != 0 {
+		t.Errorf("end timer after the sale: %s, %v; want nothing to do", next, err)
+	}
+}
+
 func advanceFn(svc *Service, id string) func() (time.Time, error) {
 	return func() (time.Time, error) { return svc.Advance(context.Background(), id) }
 }

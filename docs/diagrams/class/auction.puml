@@ -14,10 +14,10 @@ package auction {
     -state State
     -events []eventbus.Event
     --
-    +NewScheduled(listingID, sellerID, currency, reserveMinor, startsAt, endsAt) (*Auction, error)
+    +NewScheduled(d Details) (*Auction, error)
     +Restore(d Details, name StateName) (*Auction, error)
     +Start / OnBid / End / Settle / Sell / BackOut
-    +OfferSecondChance / MarkUnsold / Relist / Cancel
+    +OfferSecondChance / MarkUnsold / Relist / Cancel / BuyNow
     +State() StateName
     +Details() Details
     +TakeEvents() []eventbus.Event
@@ -27,6 +27,8 @@ package auction {
     +Currency money.Currency
     +StartsAt, EndsAt time.Time
     +Reserve money.Money
+    +BuyNow money.Money
+    +HasBids bool
     +BuyerID string
     +Price money.Money
     +ReserveMet bool
@@ -57,6 +59,7 @@ package auction {
     +Due(ctx, before) ([]Due, error)
     +Advance(ctx, auctionID) (time.Time, error)
     +AcceptBid(ctx, auctionID, place PlaceFunc) (Details, error)
+    +BuyNow(ctx, auctionID, buyerID, record PlaceFunc) (Details, error)
   }
   interface Outcomes <<interface>> {
     +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)

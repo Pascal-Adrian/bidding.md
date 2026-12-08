@@ -47,6 +47,8 @@ var (
 	// ErrInvalid: bad input for a new auction or a transition (missing IDs, wrong currency,
 	// wrong price, …). The state did not change.
 	ErrInvalid = errors.New("auction: invalid")
+	// ErrBuyNowClosed: the buy-now price is gone because the auction has a bid.
+	ErrBuyNowClosed = errors.New("auction: buy-now is no longer available")
 	// ErrNotFound: no auction with that ID.
 	ErrNotFound = errors.New("auction: not found")
 )
@@ -63,6 +65,10 @@ type Details struct {
 	// Reserve is the listing's hidden reserve; zero Amount = no reserve. It never leaves this
 	// module: events and buyers only learn ReserveMet.
 	Reserve money.Money
+	// BuyNow is the listing's buy-now price; zero Amount = none. Never together with a reserve.
+	BuyNow money.Money
+	// HasBids is set by the first accepted bid; from then on the buy-now price is gone.
+	HasBids bool
 
 	// Set when the auction ends with bids.
 	BuyerID    string      // the high bidder; the next bidder after a second-chance offer
@@ -88,16 +94,20 @@ type Auction struct {
 	events  []eventbus.Event
 }
 
-// NewScheduled returns an auction for an approved listing, in the Scheduled state.
-// reserveMinor is the hidden reserve in minor units of currency; 0 = no reserve.
-func NewScheduled(listingID, sellerID string, currency money.Currency, reserveMinor int64, startsAt, endsAt time.Time) (*Auction, error) {
-	d := Details{
-		ListingID: listingID,
-		SellerID:  sellerID,
-		Currency:  currency,
-		StartsAt:  startsAt.UTC(),
-		EndsAt:    endsAt.UTC(),
-		Reserve:   money.Money{Amount: reserveMinor, Currency: currency},
+// NewScheduled returns an auction for an approved listing, in the Scheduled state. d gives the
+// listing, seller, currency, window and the optional Reserve or BuyNow price (a zero Money
+// means none; its currency is set to d.Currency). Nothing can have happened yet, so the
+// outcome fields (BuyerID, Price, ReserveMet, HasBids) must be empty.
+func NewScheduled(d Details) (*Auction, error) {
+	if d.BuyerID != "" || d.Price != (money.Money{}) || d.ReserveMet || d.HasBids {
+		return nil, fmt.Errorf("%w: a new auction has no outcome", ErrInvalid)
+	}
+	d.StartsAt, d.EndsAt = d.StartsAt.UTC(), d.EndsAt.UTC()
+	if d.Reserve.Amount == 0 {
+		d.Reserve = money.Money{Currency: d.Currency}
+	}
+	if d.BuyNow.Amount == 0 {
+		d.BuyNow = money.Money{Currency: d.Currency}
 	}
 	if err := checkDetails(d); err != nil {
 		return nil, err
@@ -132,6 +142,11 @@ func checkDetails(d Details) error {
 		return fmt.Errorf("%w: the end must be after the start", ErrInvalid)
 	case d.Reserve.Amount < 0 || d.Reserve.Currency != d.Currency:
 		return fmt.Errorf("%w: reserve %s", ErrInvalid, d.Reserve)
+	case d.BuyNow.Amount < 0 || d.BuyNow.Currency != d.Currency:
+		return fmt.Errorf("%w: buy-now price %s", ErrInvalid, d.BuyNow)
+	case d.Reserve.Amount > 0 && d.BuyNow.Amount > 0:
+		// A public buy-now price would cap the hidden reserve (catalog refuses it too).
+		return fmt.Errorf("%w: a reserve or a buy-now price, not both", ErrInvalid)
 	}
 	return nil
 }
@@ -155,6 +170,12 @@ func (a *Auction) Start(now time.Time) error { return a.state.start(a, now.UTC()
 // OnBid is called for every accepted bid. A bid in the last ExtensionWindow moves the end by
 // ExtensionTime: Active → Extended, or Extended again.
 func (a *Auction) OnBid(at time.Time) error { return a.state.onBid(a, at.UTC()) }
+
+// BuyNow sells at the buy-now price at once, before the first bid and before EndsAt:
+// Active → Ended (AuctionEnded with BoughtNow); Settle then moves it to AwaitingCompletion.
+func (a *Auction) BuyNow(buyerID string, now time.Time) error {
+	return a.state.buyNow(a, buyerID, now.UTC())
+}
 
 // End closes bidding with the result from bidding: Active/Extended → Ended, from EndsAt on.
 func (a *Auction) End(now time.Time, o Outcome) error { return a.state.end(a, now.UTC(), o) }

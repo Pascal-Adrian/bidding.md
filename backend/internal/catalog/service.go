@@ -292,14 +292,8 @@ func (s *Service) Approve(ctx context.Context, id, reviewerID string, sched Sche
 }
 
 // confirmSchedule picks the auction window an approval stores: the admin's, else the
-// seller's, else the default; zero for a listing without an auction.
+// seller's, else the default.
 func confirmSchedule(l Listing, admin Schedule, now time.Time) (Schedule, error) {
-	if !l.AcceptsBids() {
-		if !admin.IsZero() {
-			return Schedule{}, ValidationError{"startsAt": "is not allowed for buy_it_now: it has no auction"}
-		}
-		return Schedule{}, nil
-	}
 	sched := admin.UTC()
 	if sched.IsZero() {
 		sched = l.Core().Schedule

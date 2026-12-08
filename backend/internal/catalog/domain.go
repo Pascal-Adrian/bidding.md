@@ -99,8 +99,7 @@ type Repository interface {
 var ErrBrokenTree = errors.New("catalog: category rows don't form a tree")
 
 var (
-	ErrNotFound   = errors.New("catalog: not found")
-	ErrNotAuction = errors.New("catalog: listing takes no bids")
+	ErrNotFound = errors.New("catalog: not found")
 	// ErrNotEditable: the listing is in review or approved, so the seller can't change it.
 	ErrNotEditable = errors.New("catalog: listing can't be changed in its current status")
 	// ErrTooManyPhotos: the listing already has MaxPhotos photos.

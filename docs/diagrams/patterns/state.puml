@@ -24,6 +24,7 @@ class Auction <<Context>> {
   +MarkUnsold(now) error
   +Relist(now) error
   +Cancel(now) error
+  +BuyNow(buyerID, now) error
   +State() StateName
   +Details() Details
   +TakeEvents() []eventbus.Event
@@ -48,6 +49,7 @@ interface State <<interface>> <<State>> {
   -markUnsold(a, now) error
   -relist(a, now) error
   -cancel(a, now) error
+  -buyNow(a, buyerID, now) error
 }
 
 class refuseAll {
@@ -62,6 +64,7 @@ package "ConcreteStates (only the operations each one allows)" {
   class active {
     -onBid()
     -end()
+    -buyNow()
   }
   class extended {
     -onBid()

@@ -29,7 +29,7 @@ type ListingType string
 const (
 	TypeEnglishAuction ListingType = "english_auction" // highest bid wins; no reserve, seller must sell
 	TypeReserveAuction ListingType = "reserve_auction" // like English, but only sold if the hidden reserve is met
-	TypeBuyItNow       ListingType = "buy_it_now"      // fixed price, no bidding
+	TypeBuyItNow       ListingType = "buy_it_now"      // auction with a buy-now price, open until the first bid; no reserve
 )
 
 // MaxPriceMinor is the highest price a listing can have, in minor units of its currency
@@ -62,7 +62,7 @@ type Prices struct {
 	Currency money.Currency // "" means money.Default (EUR)
 	Start    int64          // auctions: the first bid must be at least this
 	Reserve  int64          // reserve auction: hidden minimum for a sale
-	BuyNow   int64          // buy-it-now: the fixed price
+	BuyNow   int64          // buy-it-now: the price that ends the auction at once, until the first bid
 }
 
 // Listing is the Product: what the rest of the system can ask of any listing.
@@ -70,26 +70,23 @@ type Listing interface {
 	Type() ListingType
 	Core() Core
 	Prices() Prices
-	// AcceptsBids is false for a fixed-price listing.
-	AcceptsBids() bool
+	// BuyNowPrice is the price a buyer can pay to end the auction before the first bid;
+	// ok is false for a listing without one.
+	BuyNowPrice() (price money.Money, ok bool)
 	// ReserveMet reports whether a high bid would sell the car: always true without a reserve.
-	// It fails with ErrNotAuction for a listing that takes no bids, and with
-	// money.ErrCurrencyMismatch for a bid in another currency.
+	// It fails with money.ErrCurrencyMismatch for a bid in another currency.
 	ReserveMet(highBid money.Money) (bool, error)
 }
 
-// ListPrice is the price a listing card shows before any bid: the start price of an auction,
-// the fixed price of a buy-it-now.
+// ListPrice is the price a listing card shows before any bid: the start price (every listing
+// type is an auction).
 func ListPrice(l Listing) money.Money {
 	p := l.Prices()
 	cur := p.Currency
 	if cur == "" {
 		cur = money.Default
 	}
-	if l.AcceptsBids() {
-		return money.Money{Amount: p.Start, Currency: cur}
-	}
-	return money.Money{Amount: p.BuyNow, Currency: cur}
+	return money.Money{Amount: p.Start, Currency: cur}
 }
 
 // ListingFactory is the Creator. New is the factory method: it checks the prices its type
@@ -194,9 +191,9 @@ func (EnglishAuctionFactory) New(core Core, p Prices) (Listing, error) {
 	return &EnglishAuction{core: core, start: money.Money{Amount: p.Start, Currency: cur}}, nil
 }
 
-func (a *EnglishAuction) Type() ListingType { return TypeEnglishAuction }
-func (a *EnglishAuction) Core() Core        { return a.core }
-func (a *EnglishAuction) AcceptsBids() bool { return true }
+func (a *EnglishAuction) Type() ListingType                { return TypeEnglishAuction }
+func (a *EnglishAuction) Core() Core                       { return a.core }
+func (a *EnglishAuction) BuyNowPrice() (money.Money, bool) { return money.Money{}, false }
 
 func (a *EnglishAuction) Prices() Prices {
 	return Prices{Currency: a.start.Currency, Start: a.start.Amount}
@@ -246,9 +243,9 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 	}, nil
 }
 
-func (a *ReserveAuction) Type() ListingType { return TypeReserveAuction }
-func (a *ReserveAuction) Core() Core        { return a.core }
-func (a *ReserveAuction) AcceptsBids() bool { return true }
+func (a *ReserveAuction) Type() ListingType                { return TypeReserveAuction }
+func (a *ReserveAuction) Core() Core                       { return a.core }
+func (a *ReserveAuction) BuyNowPrice() (money.Money, bool) { return money.Money{}, false }
 
 func (a *ReserveAuction) Prices() Prices {
 	return Prices{Currency: a.start.Currency, Start: a.start.Amount, Reserve: a.reserve.Amount}
@@ -264,13 +261,16 @@ func (a *ReserveAuction) ReserveMet(highBid money.Money) (bool, error) {
 
 // --- Buy-It-Now ---
 
-// BuyItNow is a fixed-price listing: no bidding.
+// BuyItNow is an auction with a buy-now price: until the first bid, a buyer can pay it and end
+// the auction at once. It never has a reserve: a public buy-now price would cap a hidden
+// reserve and give it away, so a seller picks one or the other.
 type BuyItNow struct {
-	core  Core
-	price money.Money
+	core   Core
+	start  money.Money
+	buyNow money.Money
 }
 
-// BuyItNowFactory creates fixed-price listings: a buy-now price only.
+// BuyItNowFactory creates buy-it-now auctions: a start price and a buy-now price above it.
 type BuyItNowFactory struct{}
 
 func (BuyItNowFactory) Type() ListingType { return TypeBuyItNow }
@@ -279,27 +279,41 @@ func (BuyItNowFactory) New(core Core, p Prices) (Listing, error) {
 	errs := ValidationError{}
 	core = checkCore(core, errs)
 	cur := checkCurrency(p.Currency, errs)
+	checkPrice("startPrice", p.Start, errs)
 	checkPrice("buyNowPrice", p.BuyNow, errs)
-	requireUnset("startPrice", p.Start, TypeBuyItNow, errs)
-	requireUnset("reservePrice", p.Reserve, TypeBuyItNow, errs)
-	if !core.Schedule.IsZero() {
-		errs["startsAt"] = "is not allowed for buy_it_now: it has no auction"
+	if p.Start > 0 && p.BuyNow > 0 && p.BuyNow <= p.Start {
+		// At or below the start price, the first bid would cost more than buying outright.
+		errs["buyNowPrice"] = "must be higher than the start price"
 	}
+	if p.Reserve != 0 {
+		errs["reservePrice"] = "is not allowed with a buy-now price: choose a reserve or a buy-now price"
+	}
+	checkScheduleShape(core.Schedule, errs)
 	if err := errs.orNil(); err != nil {
 		return nil, err
 	}
-	return &BuyItNow{core: core, price: money.Money{Amount: p.BuyNow, Currency: cur}}, nil
+	return &BuyItNow{
+		core:   core,
+		start:  money.Money{Amount: p.Start, Currency: cur},
+		buyNow: money.Money{Amount: p.BuyNow, Currency: cur},
+	}, nil
 }
 
-func (b *BuyItNow) Type() ListingType { return TypeBuyItNow }
-func (b *BuyItNow) Core() Core        { return b.core }
-func (b *BuyItNow) AcceptsBids() bool { return false }
+func (b *BuyItNow) Type() ListingType                { return TypeBuyItNow }
+func (b *BuyItNow) Core() Core                       { return b.core }
+func (b *BuyItNow) BuyNowPrice() (money.Money, bool) { return b.buyNow, true }
 
 func (b *BuyItNow) Prices() Prices {
-	return Prices{Currency: b.price.Currency, BuyNow: b.price.Amount}
+	return Prices{Currency: b.start.Currency, Start: b.start.Amount, BuyNow: b.buyNow.Amount}
 }
 
-func (b *BuyItNow) ReserveMet(money.Money) (bool, error) { return false, ErrNotAuction }
+// ReserveMet: no reserve, so any winning bid sells (as in an English auction).
+func (b *BuyItNow) ReserveMet(highBid money.Money) (bool, error) {
+	if _, err := highBid.Cmp(b.start); err != nil { // only checks the currency
+		return false, err
+	}
+	return true, nil
+}
 
 // Compile-time checks.
 var (

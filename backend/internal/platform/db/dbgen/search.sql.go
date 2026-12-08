@@ -33,7 +33,7 @@ WHERE l.status = 'approved'
   AND (cardinality($10::text[]) = 0 OR c.drivetrain::text = ANY($10::text[]))
   AND (cardinality($11::text[]) = 0 OR c.region = ANY($11::text[]))
   AND ($12::text IS NULL OR c.sector = $12)
-  AND (NOT $13::boolean OR l.type = 'english_auction')
+  AND (NOT $13::boolean OR l.type <> 'reserve_auction')
 ORDER BY
   CASE WHEN $14::text = 'price_asc' THEN l.price_eur_minor END ASC,
   CASE WHEN $14::text = 'price_desc' THEN l.price_eur_minor END DESC,

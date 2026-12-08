@@ -151,6 +151,29 @@ func (s *Service) AcceptBid(ctx context.Context, auctionID string, place PlaceFu
 	return a.Details(), nil
 }
 
+// BuyNow sells the auction at its buy-now price to buyerID (the bidding module calls it, after
+// its own checks on the buyer). Under the row lock it takes the time, runs Auction.BuyNow
+// (refused once there is a bid: ErrBuyNowClosed) and Settle, and calls record to store the
+// purchase in the same transaction. It holds the same lock as AcceptBid, so a bid and a
+// buy-now at the same moment can't both win: whichever locks first decides.
+func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record PlaceFunc) (Details, error) {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		at := s.now()
+		if err := a.BuyNow(buyerID, at); err != nil {
+			return err
+		}
+		if err := a.Settle(at); err != nil {
+			return err
+		}
+		return record(ctx, q, a.Details(), at)
+	})
+	if err != nil {
+		return Details{}, err
+	}
+	s.publish(ctx, a.TakeEvents())
+	return a.Details(), nil
+}
+
 // publish sends the events of a committed change. Delivery is best effort (see the event
 // catalog): a failure is logged and doesn't undo the change.
 func (s *Service) publish(ctx context.Context, events []eventbus.Event) {

@@ -26,9 +26,23 @@ const (
 	nextBidder = "bidder-2"
 )
 
+// eur is an amount in EUR minor units.
+func eur(amount int64) money.Money { return money.Money{Amount: amount, Currency: money.EUR} }
+
+// newDetails is a new EUR auction of seller over the test window; set Reserve or BuyNow on it.
+func newDetails() Details {
+	return Details{ListingID: "listing-1", SellerID: seller, Currency: money.EUR, StartsAt: startsAt, EndsAt: endsAt}
+}
+
+// buyNowPrice is the buy-now price of the buy-now test auction (€20 000).
+const buyNowPrice = 2_000_000
+
+// newAuction is the reserve auction most tests use.
 func newAuction(t *testing.T) *Auction {
 	t.Helper()
-	a, err := NewScheduled("listing-1", seller, money.EUR, reserveMinor, startsAt, endsAt)
+	d := newDetails()
+	d.Reserve = eur(reserveMinor)
+	a, err := NewScheduled(d)
 	if err != nil {
 		t.Fatalf("NewScheduled: %v", err)
 	}
@@ -51,6 +65,7 @@ var ops = map[string]func(a *Auction) error{
 		return a.OfferSecondChance(nextBidder, money.Money{Amount: 1_100_000, Currency: money.EUR}, a.Details().EndsAt)
 	},
 	"markUnsold": func(a *Auction) error { return a.MarkUnsold(a.Details().EndsAt) },
+	"buyNow":     func(a *Auction) error { return a.BuyNow(highBidder, a.Details().StartsAt.Add(time.Hour)) },
 	"relist":     func(a *Auction) error { return a.Relist(a.Details().EndsAt) },
 	"cancel":     func(a *Auction) error { return a.Cancel(a.Details().StartsAt) },
 
@@ -62,7 +77,7 @@ var ops = map[string]func(a *Auction) error{
 
 // lifecycleOps are the operations of the State interface, tried in every state.
 var lifecycleOps = []string{"start", "onBid", "end", "settle", "sell", "backOut",
-	"offerSecondChance", "markUnsold", "relist", "cancel"}
+	"offerSecondChance", "markUnsold", "relist", "cancel", "buyNow"}
 
 // pathTo is one way to reach each state from Scheduled.
 var pathTo = map[StateName][]string{
@@ -91,6 +106,24 @@ func auctionIn(t *testing.T, s StateName) *Auction {
 	}
 	if a.State() != s {
 		t.Fatalf("reaching %s: got %s", s, a.State())
+	}
+	a.TakeEvents()
+	return a
+}
+
+// buyNowAuctionIn is auctionIn for an auction with a buy-now price (and no reserve).
+func buyNowAuctionIn(t *testing.T, s StateName) *Auction {
+	t.Helper()
+	d := newDetails()
+	d.BuyNow = eur(buyNowPrice)
+	a, err := NewScheduled(d)
+	if err != nil {
+		t.Fatalf("NewScheduled: %v", err)
+	}
+	for _, op := range pathTo[s] {
+		if err := ops[op](a); err != nil {
+			t.Fatalf("reaching %s: %s: %v", s, op, err)
+		}
 	}
 	a.TakeEvents()
 	return a
@@ -132,12 +165,18 @@ func TestTransitions(t *testing.T) {
 		{StateSecondChanceOffer, "sell"}:           {StateSold, "auction.sold"},
 		{StateSecondChanceOffer, "markUnsold"}:     {StateUnsold, "auction.unsold"},
 		{StateUnsold, "relist"}:                    {StateRelisted, "auction.relisted"},
+		{StateActive, "buyNow"}:                    {StateEnded, "auction.ended"},
 	}
 
 	for from := range pathTo {
 		for _, op := range lifecycleOps {
 			t.Run(string(from)+"/"+op, func(t *testing.T) {
 				a := auctionIn(t, from)
+				if op == "buyNow" && from == StateActive {
+					// The reserve fixture has no buy-now price; every other state refuses
+					// buyNow before looking at prices, so it only matters here.
+					a = buyNowAuctionIn(t, StateActive)
+				}
 				before := a.Details()
 				err := ops[op](a)
 				events := eventNames(a.TakeEvents())
@@ -171,23 +210,30 @@ func TestNewScheduled(t *testing.T) {
 		name            string
 		listing, seller string
 		currency        money.Currency
-		reserve         int64
+		reserve, buyNow int64
 		starts, ends    time.Time
 		wantErr         bool
 	}{
-		{"valid", "l", "s", money.MDL, 0, startsAt, endsAt, false},
-		{"with a reserve", "l", "s", money.EUR, 500_000, startsAt, endsAt, false},
-		{"negative reserve", "l", "s", money.EUR, -1, startsAt, endsAt, true},
-		{"no listing", "", "s", money.EUR, 0, startsAt, endsAt, true},
-		{"no seller", "l", "", money.EUR, 0, startsAt, endsAt, true},
-		{"unknown currency", "l", "s", "GBP", 0, startsAt, endsAt, true},
-		{"no start", "l", "s", money.EUR, 0, time.Time{}, endsAt, true},
-		{"ends at start", "l", "s", money.EUR, 0, startsAt, startsAt, true},
-		{"ends before start", "l", "s", money.EUR, 0, endsAt, startsAt, true},
+		{"valid", "l", "s", money.MDL, 0, 0, startsAt, endsAt, false},
+		{"with a reserve", "l", "s", money.EUR, 500_000, 0, startsAt, endsAt, false},
+		{"with a buy-now price", "l", "s", money.EUR, 0, 900_000, startsAt, endsAt, false},
+		{"reserve and buy-now", "l", "s", money.EUR, 500_000, 900_000, startsAt, endsAt, true},
+		{"negative reserve", "l", "s", money.EUR, -1, 0, startsAt, endsAt, true},
+		{"negative buy-now", "l", "s", money.EUR, 0, -1, startsAt, endsAt, true},
+		{"no listing", "", "s", money.EUR, 0, 0, startsAt, endsAt, true},
+		{"no seller", "l", "", money.EUR, 0, 0, startsAt, endsAt, true},
+		{"unknown currency", "l", "s", "GBP", 0, 0, startsAt, endsAt, true},
+		{"no start", "l", "s", money.EUR, 0, 0, time.Time{}, endsAt, true},
+		{"ends at start", "l", "s", money.EUR, 0, 0, startsAt, startsAt, true},
+		{"ends before start", "l", "s", money.EUR, 0, 0, endsAt, startsAt, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := NewScheduled(tt.listing, tt.seller, tt.currency, tt.reserve, tt.starts, tt.ends)
+			a, err := NewScheduled(Details{
+				ListingID: tt.listing, SellerID: tt.seller, Currency: tt.currency, StartsAt: tt.starts, EndsAt: tt.ends,
+				Reserve: money.Money{Amount: tt.reserve, Currency: tt.currency},
+				BuyNow:  money.Money{Amount: tt.buyNow, Currency: tt.currency},
+			})
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalid) {
 					t.Fatalf("err = %v, want ErrInvalid", err)
@@ -206,7 +252,7 @@ func TestNewScheduled(t *testing.T) {
 
 // TestNoReserveAlwaysSells: without a reserve any winning bid is a sale (seller must sell).
 func TestNoReserveAlwaysSells(t *testing.T) {
-	a, err := NewScheduled("l", seller, money.EUR, 0, startsAt, endsAt)
+	a, err := NewScheduled(newDetails())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +270,70 @@ func TestNoReserveAlwaysSells(t *testing.T) {
 		t.Errorf("Settle: %v, state %s; want awaiting_completion", err, a.State())
 	}
 }
+
+// TestNewScheduledHasNoOutcome: a new auction can't start with a buyer or bids.
+func TestNewScheduledHasNoOutcome(t *testing.T) {
+	d := newDetails()
+	d.HasBids = true
+	if _, err := NewScheduled(d); !errors.Is(err, ErrInvalid) {
+		t.Errorf("err = %v, want ErrInvalid", err)
+	}
+}
+
+// TestBuyNow: before the first bid a buyer can end the auction at the buy-now price; the first
+// bid (early or late) takes the option away.
+func TestBuyNow(t *testing.T) {
+	during := startsAt.Add(time.Hour)
+	tests := []struct {
+		name    string
+		auction func(t *testing.T) *Auction
+		bidAt   time.Time // zero = no bid before buying
+		buyer   string
+		at      time.Time
+		wantErr error
+	}{
+		{"no bids yet", buyNowFixture, time.Time{}, highBidder, during, nil},
+		{"one second before the end", buyNowFixture, time.Time{}, highBidder, endsAt.Add(-time.Second), nil},
+		{"after an early bid", buyNowFixture, during, highBidder, during.Add(time.Minute), ErrBuyNowClosed},
+		{"at the end", buyNowFixture, time.Time{}, highBidder, endsAt, ErrBiddingClosed},
+		{"the seller", buyNowFixture, time.Time{}, seller, during, ErrInvalid},
+		{"no buyer", buyNowFixture, time.Time{}, "", during, ErrInvalid},
+		{"no buy-now price", func(t *testing.T) *Auction { return auctionIn(t, StateActive) }, time.Time{}, highBidder, during, ErrInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := tt.auction(t)
+			if !tt.bidAt.IsZero() {
+				if err := a.OnBid(tt.bidAt); err != nil || !a.Details().HasBids {
+					t.Fatalf("OnBid: %v, HasBids %t", err, a.Details().HasBids)
+				}
+			}
+			before := a.Details()
+			err := a.BuyNow(tt.buyer, tt.at)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) || a.State() != StateActive || a.Details() != before {
+					t.Fatalf("err = %v, state %s; want %v and nothing changed", err, a.State(), tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuyNow: %v", err)
+			}
+			ended, ok := a.TakeEvents()[0].(AuctionEnded)
+			if !ok || !ended.BoughtNow || ended.HighBidderID != tt.buyer || ended.HighBid != eur(buyNowPrice) || !ended.EndedAt.Equal(tt.at) {
+				t.Errorf("event = %+v, want AuctionEnded bought now by %s at %s", ended, tt.buyer, tt.at)
+			}
+			if err := a.Settle(tt.at); err != nil || a.State() != StateAwaitingCompletion {
+				t.Fatalf("Settle: %v, state %s; want awaiting_completion", err, a.State())
+			}
+			if d := a.Details(); d.BuyerID != tt.buyer || d.Price != eur(buyNowPrice) {
+				t.Errorf("buyer %s price %v, want %s at the buy-now price", d.BuyerID, d.Price, tt.buyer)
+			}
+		})
+	}
+}
+
+func buyNowFixture(t *testing.T) *Auction { return buyNowAuctionIn(t, StateActive) }
 
 // TestRestore: a stored auction comes back in its state, without events; bad rows are refused.
 func TestRestore(t *testing.T) {
@@ -336,7 +446,6 @@ func TestEndAndSettle(t *testing.T) {
 }
 
 func TestSellPrice(t *testing.T) {
-	eur := func(amount int64) money.Money { return money.Money{Amount: amount, Currency: money.EUR} }
 	tests := []struct {
 		name    string
 		from    StateName

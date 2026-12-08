@@ -21,6 +21,7 @@ import (
 //
 //	scheduled           start → active               cancel → cancelled
 //	active              onBid → active | extended    end → ended
+//	                    buyNow → ended (before the first bid)
 //	extended            onBid → extended             end → ended
 //	ended               settle → awaitingCompletion | negotiation | unsold
 //	awaitingCompletion  sell → sold                  backOut → buyerBackedOut
@@ -47,6 +48,7 @@ type State interface {
 	markUnsold(a *Auction, now time.Time) error
 	relist(a *Auction, now time.Time) error
 	cancel(a *Auction, now time.Time) error
+	buyNow(a *Auction, buyerID string, now time.Time) error
 }
 
 // statesByName maps a stored state name back to its state (Restore).
@@ -69,6 +71,7 @@ func (refuseAll) backOut(a *Auction, _ time.Time) error             { return a.r
 func (refuseAll) markUnsold(a *Auction, _ time.Time) error          { return a.refuse("mark unsold") }
 func (refuseAll) relist(a *Auction, _ time.Time) error              { return a.refuse("relist") }
 func (refuseAll) cancel(a *Auction, _ time.Time) error              { return a.refuse("cancel") }
+func (refuseAll) buyNow(a *Auction, _ string, _ time.Time) error    { return a.refuse("buy now") }
 func (refuseAll) sell(a *Auction, _ money.Money, _ time.Time) error { return a.refuse("sell") }
 func (refuseAll) offerSecondChance(a *Auction, _ string, _ money.Money, _ time.Time) error {
 	return a.refuse("offer a second chance on")
@@ -100,6 +103,28 @@ func (active) Name() StateName { return StateActive }
 func (active) onBid(a *Auction, at time.Time) error           { return extendIfLate(a, at) }
 func (active) end(a *Auction, now time.Time, o Outcome) error { return endBidding(a, now, o) }
 
+// buyNow is only written on active: extended always has a bid, so there it is refused anyway.
+func (active) buyNow(a *Auction, buyerID string, now time.Time) error {
+	d := a.details
+	switch {
+	case d.BuyNow.Amount == 0:
+		return fmt.Errorf("%w: the auction has no buy-now price", ErrInvalid)
+	case d.HasBids:
+		return ErrBuyNowClosed
+	case !now.Before(d.EndsAt):
+		return ErrBiddingClosed
+	case buyerID == "" || buyerID == d.SellerID:
+		return fmt.Errorf("%w: the buyer must be another user", ErrInvalid)
+	}
+	a.details.BuyerID = buyerID
+	a.details.Price = d.BuyNow
+	a.details.ReserveMet = true // no reserve with a buy-now price
+	a.moveTo(ended{}, AuctionEnded{
+		Ref: a.ref(), EndedAt: now, HighBidderID: buyerID, HighBid: d.BuyNow, ReserveMet: true, BoughtNow: true,
+	})
+	return nil
+}
+
 type extended struct{ refuseAll }
 
 func (extended) Name() StateName { return StateExtended }
@@ -107,12 +132,14 @@ func (extended) Name() StateName { return StateExtended }
 func (extended) onBid(a *Auction, at time.Time) error           { return extendIfLate(a, at) }
 func (extended) end(a *Auction, now time.Time, o Outcome) error { return endBidding(a, now, o) }
 
-// extendIfLate is the anti-sniping rule shared by active and extended. An early bid changes
-// nothing (active stays active); a late one moves the end and the auction to extended.
+// extendIfLate is the anti-sniping rule shared by active and extended. Every bid closes the
+// buy-now price (HasBids); an early bid changes nothing else (active stays active, no event),
+// a late one moves the end and the auction to extended.
 func extendIfLate(a *Auction, at time.Time) error {
 	if !at.Before(a.details.EndsAt) {
 		return ErrBiddingClosed
 	}
+	a.details.HasBids = true
 	if a.details.EndsAt.Sub(at) > ExtensionWindow {
 		return nil
 	}

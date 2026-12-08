@@ -514,6 +514,7 @@ type Auction struct {
 	ReserveMet pgtype.Bool
 	CreatedAt  pgtype.Timestamptz
 	UpdatedAt  pgtype.Timestamptz
+	HasBids    bool
 }
 
 type Car struct {
