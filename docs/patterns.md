@@ -12,10 +12,10 @@ it. A pattern is only described once it exists in the code.
 | Category | Pattern | Where | Status |
 |---|---|---|---|
 | Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
-| Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | planned |
+| Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | implemented (three families over mock gateway clients; not wired in `cmd/api` until something is charged) |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
-| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider); BNM, payment, shipping planned |
+| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; payment: each family's products adapt its mock gateway client, see Abstract Factory); BNM, shipping planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
@@ -176,6 +176,103 @@ stored and loaded back as the same concrete product with the same prices);
 - *Builder*: for assembling one complex object step by step (`vehicle.CarListingBuilder`, for
   the many car fields). It complements this pattern: the builder collects the fields, the
   factory for the chosen type makes the final listing (see the Builder section).
+
+## Abstract Factory — Creational
+**Problem:** Moldovan payments go through a few providers, each with its own API: **MAIB**
+e-commerce (a card payment page), **Paynet** (wallet, cards and terminals) and **MIA**, the
+national instant-payment system run by BNM (the customer scans a QR code in their bank app).
+To take money the platform needs three things from a provider: start a charge, refund it, and
+read the provider's callback (webhook) that says whether the customer paid. The three only
+work together: a MAIB refund needs a MAIB payment ID, and only MAIB's verifier knows how MAIB
+signs its callbacks (Paynet signs differently, with its own secret). Code that pays (checkout,
+buying a promotion later) must use the three of **one** provider and never mix them, without a
+`switch provider` in each place. Car payments are out of scope (the platform connects buyer
+and seller), so every provider is a mock for now; the interfaces are what the rest of the code
+depends on.
+
+**Where:** `backend/internal/payment/domain.go` (abstract products, `ProviderFactory`, request
+and result types, errors, `Providers`); one package per family, each with a ConcreteFactory and
+three ConcreteProducts in `factory.go` and a mock gateway in `client.go`:
+`backend/internal/payment/maib/`, `backend/internal/payment/paynet/`,
+`backend/internal/payment/mia/`; `backend/internal/payment/internal/sandbox/ledger.go` (the
+bookkeeping the three mocks share). Not wired in `cmd/api` yet: nothing charges until
+promotions are bought (Decorator section) and the checkout Facade exists.
+
+**How:**
+
+| Abstract Factory role | Go type | Notes |
+|---|---|---|
+| AbstractFactory | `payment.ProviderFactory` interface | `Provider()`, `NewProcessor()`, `NewRefunder()`, `NewWebhookVerifier()` |
+| ConcreteFactory | `maib.Factory`, `paynet.Factory`, `mia.Factory` | each holds its family's gateway client and merchant secret and hands them to its products |
+| AbstractProduct | `payment.Processor`, `payment.Refunder`, `payment.WebhookVerifier` interfaces | `Charge`, `Refund`, `Verify(header, body)` in the platform's vocabulary (`money.Money`, `Status`) |
+| ConcreteProduct | `maib.Processor`, `maib.Refunder`, `maib.WebhookVerifier`; the same three in `paynet` and `mia` | unexported fields, so they can only be made by their factory, already bound to the family's client and secret |
+| Client | the caller of `ProviderFactory` (tests today; the checkout Facade later), `payment.Providers` | picks a family by name and never names a concrete type |
+
+```go
+type ProviderFactory interface {
+    Provider() Provider
+    NewProcessor() Processor
+    NewRefunder() Refunder
+    NewWebhookVerifier() WebhookVerifier
+}
+
+func (f *Factory) NewProcessor() payment.Processor { return &Processor{client: f.client} }
+func (f *Factory) NewRefunder() payment.Refunder   { return &Refunder{client: f.client} }
+func (f *Factory) NewWebhookVerifier() payment.WebhookVerifier {
+    return &WebhookVerifier{secret: f.secret}
+}
+```
+
+The families really differ, which is what the products hide. Each mock client answers in its
+provider's vocabulary, and each product translates it (so every product is also an Adapter over
+its family's client, as in the VIN decoder section):
+
+| | MAIB | Paynet | MIA |
+|---|---|---|---|
+| Customer pays on | card page (`payUrl`) | Paynet page (`RedirectUrl`) | QR code (`qrAsText`) |
+| Amount | decimal string `"125.50"` | minor units + numeric currency `498` | bani, no currency field |
+| Currencies | EUR, USD, MDL | MDL only | MDL only |
+| Errors | codes like `REFUND_AMOUNT_EXCEEDED` | numeric `Code` | dotted codes like `qr.notFound` |
+| Callback signature | in the body: base64 HMAC-SHA256 of the raw `result` object | `X-Paynet-Signature` header: hex HMAC-SHA256 of the body | `X-MIA-Signature` header: base64 HMAC-SHA512 of the body |
+
+All three map to the same `payment` errors (`ErrUnsupportedCurrency`, `ErrUnknownPayment`,
+`ErrNotRefundable`, `ErrRefundTooLarge`, `ErrInvalidSignature`, `ErrMalformedWebhook`,
+`ErrProvider` for a failing gateway), so the caller handles errors once for every provider.
+Verifiers compare signatures with `hmac.Equal` (constant time) and check the signature
+**before** parsing the payload. `payment.Providers` holds the configured factories by name
+(`NewProviders`, `Get`), so a caller asks for "the MIA family" and gets three products that fit
+together. Each mock client also has `Complete(ref, paid)`, which plays the customer and returns
+the signed callback the provider would post, for tests and local demos.
+
+**Diagram:** `docs/diagrams/patterns/abstract-factory.puml` (class diagram of the module:
+`docs/diagrams/class/payment.puml`)
+
+**Test:** `backend/internal/payment/family_test.go` runs the same client code against every
+family: `TestFamilyPaymentFlow` (charge → callback → verified event → partial refund, a refund
+over the rest refused, the rest refunded), `TestFamilyFailedPayment` (failed callback, refund
+refused, unknown payment), `TestWebhookForgeries` (wrong secret, a changed body and garbage are
+refused), `TestFamiliesDoNotMix` (a callback from one provider is refused by every other
+provider's verifier, even with the same secret), `TestChargeCurrencies` (MAIB takes all three,
+Paynet and MIA only MDL), `TestProviderFailure` (a failing gateway is `ErrProvider` wrapping the
+cause), `TestProviders`. `backend/internal/payment/domain_test.go`: request validation.
+`backend/internal/payment/maib/client_test.go`: `TestAmountFormat` (decimal strings ↔ minor
+units without floats).
+
+**Why this pattern:**
+- *One `Gateway` interface with `Charge`, `Refund` and `Verify`, one struct per provider*:
+  simpler, and close to what Abstract Factory gives here. It was rejected because the three
+  jobs have different users and lifetimes: the checkout charges, an admin action refunds, the
+  webhook handler only verifies (it should hold the secret, not a client that can move money).
+  Separate products let each caller take only what it needs, and the factory still guarantees
+  they come from one family.
+- *Factory Method per product* (`NewMAIBProcessor`, `NewPaynetRefunder`…): each object would be
+  created correctly, but nothing would stop a caller from pairing a MAIB processor with a Paynet
+  verifier. The factory is the one place that decides the family.
+- *A `switch provider` in the caller*: every place that pays would repeat it, and adding a
+  provider would mean editing all of them. With the factory a new provider is a new package
+  with a factory and three products; callers don't change.
+- *Builder*: for assembling one complex object step by step; here each product is simple and
+  the problem is keeping several of them consistent.
 
 ## Builder — Creational
 **Problem:** a car listing has about twenty fields (make, model, year, mileage, fuel, gearbox,
@@ -388,8 +485,9 @@ reaches the decoder; not-found and provider errors leave the builder unchanged).
 - *Facade*: simplifies a whole subsystem behind a new interface. Here there is one call to make
   fit an interface that already exists (the Target), which is what Adapter is for.
 
-The same pattern is planned for the BNM exchange-rate XML, the payment gateways and shipping;
-each will get its own part in this section.
+The payment products use the same idea: each one translates its provider's API into the
+`payment` interfaces (see the Abstract Factory section, where they are described). The BNM
+exchange-rate XML and shipping are planned and will get their own part in this section.
 
 ## Composite — Structural
 **Problem:** listings are filed under categories that nest: Vehicles → Cars → Sedan, Hatchback,

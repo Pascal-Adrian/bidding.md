@@ -1,0 +1,169 @@
+@startuml payment
+' Class diagram of backend/internal/payment and its family packages maib, paynet, mia
+' (Abstract Factory) and the shared mock bookkeeping payment/internal/sandbox.
+' Go → UML: struct → class, interface → «interface», named string type → «enumeration»,
+' field of another struct type → association.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package payment {
+  enum Provider <<string>> {
+    maib
+    paynet
+    mia
+  }
+  enum Status <<string>> {
+    pending
+    succeeded
+    failed
+  }
+  class ChargeRequest {
+    +OrderID string
+    +Amount money.Money
+    +Description string
+    +ReturnURL string
+    +Validate() error
+  }
+  class Charge {
+    +Provider Provider
+    +ProviderRef string
+    +OrderID string
+    +Amount money.Money
+    +Status Status
+    +RedirectURL string
+  }
+  class RefundRequest {
+    +ProviderRef string
+    +Amount money.Money
+    +Validate() error
+  }
+  class Refund {
+    +ProviderRef string
+    +RefundRef string
+    +Amount money.Money
+  }
+  class WebhookEvent {
+    +Provider Provider
+    +ProviderRef string
+    +OrderID string
+    +Status Status
+    +Amount money.Money
+  }
+  interface Processor <<interface>> {
+    +Charge(ctx, req ChargeRequest) (Charge, error)
+  }
+  interface Refunder <<interface>> {
+    +Refund(ctx, req RefundRequest) (Refund, error)
+  }
+  interface WebhookVerifier <<interface>> {
+    +Verify(header http.Header, body []byte) (WebhookEvent, error)
+  }
+  interface ProviderFactory <<interface>> {
+    +Provider() Provider
+    +NewProcessor() Processor
+    +NewRefunder() Refunder
+    +NewWebhookVerifier() WebhookVerifier
+  }
+  class Providers <<map[Provider]ProviderFactory>> {
+    +NewProviders(factories ...ProviderFactory) Providers
+    +Get(p Provider) (ProviderFactory, error)
+    +Names() []Provider
+  }
+}
+
+package maib {
+  class "Factory" as MaibFactory {
+    -client *Client
+    -secret []byte
+  }
+  class "Processor / Refunder / WebhookVerifier" as MaibProducts
+  class "Client" as MaibClient {
+    +Pay(ctx, payRequest) (payResponse, error)
+    +Refund(ctx, payID, amount string) (refundResponse, error)
+    +Complete(payID string, paid bool) (http.Header, []byte, error)
+  }
+}
+
+package paynet {
+  class "Factory" as PaynetFactory {
+    -client *Client
+    -secret []byte
+  }
+  class "Processor / Refunder / WebhookVerifier" as PaynetProducts
+  class "Client" as PaynetClient {
+    +CreatePayment(ctx, paymentRequest) (paymentResponse, error)
+    +Reverse(ctx, paymentID string, amount int64) (reverseResponse, error)
+    +Complete(paymentID string, paid bool) (http.Header, []byte, error)
+  }
+}
+
+package mia {
+  class "Factory" as MiaFactory {
+    -client *Client
+    -secret []byte
+  }
+  class "Processor / Refunder / WebhookVerifier" as MiaProducts
+  class "Client" as MiaClient {
+    +CreateQR(ctx, qrRequest) (qrResponse, error)
+    +ReturnPayment(ctx, qrID string, amountBani int64) (returnResponse, error)
+    +Complete(qrID string, paid bool) (http.Header, []byte, error)
+  }
+}
+
+package sandbox <<internal>> {
+  class Ledger {
+    -payments map[string]*Payment
+    +Create(orderID string, amount int64, currency string) Payment
+    +Settle(ref string, paid bool) (Payment, error)
+    +Refund(ref string, amount int64) (string, error)
+  }
+  class Payment {
+    +Ref, OrderID, Currency string
+    +Amount, Refunded int64
+    +State State
+  }
+}
+
+ProviderFactory ..> Processor : creates
+ProviderFactory ..> Refunder : creates
+ProviderFactory ..> WebhookVerifier : creates
+Providers o-- ProviderFactory
+Processor ..> ChargeRequest
+Processor ..> Charge
+Refunder ..> RefundRequest
+Refunder ..> Refund
+WebhookVerifier ..> WebhookEvent
+Charge --> Status
+WebhookEvent --> Status
+Charge --> Provider
+
+MaibFactory ..|> ProviderFactory
+PaynetFactory ..|> ProviderFactory
+MiaFactory ..|> ProviderFactory
+MaibFactory ..> MaibProducts : creates
+PaynetFactory ..> PaynetProducts : creates
+MiaFactory ..> MiaProducts : creates
+MaibProducts ..|> Processor
+MaibProducts ..|> Refunder
+MaibProducts ..|> WebhookVerifier
+PaynetProducts ..|> Processor
+PaynetProducts ..|> Refunder
+PaynetProducts ..|> WebhookVerifier
+MiaProducts ..|> Processor
+MiaProducts ..|> Refunder
+MiaProducts ..|> WebhookVerifier
+MaibProducts --> MaibClient
+PaynetProducts --> PaynetClient
+MiaProducts --> MiaClient
+MaibClient --> Ledger
+PaynetClient --> Ledger
+MiaClient --> Ledger
+Ledger *-- Payment
+
+note bottom of sandbox
+  Only the mock clients use it;
+  a real gateway client replaces
+  the mock, the products stay.
+end note
+@enduml
