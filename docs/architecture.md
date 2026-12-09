@@ -18,7 +18,9 @@ marketplace later (`bidding.md`).
 - **Frontend:** one React 19 SPA (`web/apps/auto`) in a pnpm workspace, served by the Go backend,
   which injects SEO meta tags for listing URLs (**planned**).
 - **API contract:** `api/openapi.yaml` documents the HTTP API; no code generation on either side.
-- **Real time:** live bids, countdowns and notifications over WebSockets (**planned**).
+- **Real time:** live bids, countdowns and auction ends pushed over a WebSocket (`GET /ws`,
+  [§4.1](#41-real-time-updates-websocket), [ADR 0006](adr/0006-websocket-for-live-updates.md));
+  notifications and deal messages over the same socket (**planned**).
 
 Diagrams (to be added): `diagrams/architecture/c4-context.puml`, `c4-container.puml`,
 `component.puml`, `deployment.puml`, `frontend-architecture.puml`.
@@ -44,7 +46,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `cmd/api` | Entry point and wiring; chi router with `GET /api/health`, `/api/auth/*`, `GET /api/categories` | implemented |
+| `cmd/api` | Entry point and wiring; chi router with `GET /api/health`, `/api/auth/*`, `GET /api/categories`, `GET /ws` (live updates, no timeout) | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
@@ -54,14 +56,15 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
 | `internal/platform/money` | `Money` value type: `int64` minor units + `Currency` (`EUR` default, `USD`, `MDL`); `ParseCurrency`, `Cmp` (refuses mixed currencies), `String`. Shared by catalog, and later bidding and auction; `Rates` interface (`ToEUR`) with `FixedRates` / `PlaceholderRates` (1 USD = 0.92 EUR, 1 EUR = 19.50 MDL), the stand-in until the BNM adapter implements it | implemented |
 | `internal/platform/storage` | Uploaded files behind the `Storage` interface (`Put`, `Delete`, `URL`); `LocalDisk` writes under `MEDIA_DIR` (temp file + rename, keys can't leave the root) and serves files at `/media/*` (no directory listings, cached for a year). S3 later, same interface | implemented |
-| `internal/platform/ws` | WebSocket hub | planned |
+| `internal/platform/ws` | WebSocket hub (`coder/websocket`): `Hub` serves `GET /ws` (outside `/api` and its timeouts; same-origin, plus `CORS_ALLOWED_ORIGINS`), browsers subscribe to topics with JSON messages, `Broadcast(topic, msg)` fans out through one queue per connection (a full queue disconnects the slow browser), ping every 30 s, `Shutdown` closes every socket with "going away". Knows nothing about auctions: the topic rule comes from `Options.AllowTopic` | implemented |
+| `live` | Live auction updates (Observer subscriber, `live.go`): on `BidPlaced`, `AuctionExtended`, `AuctionEnded` broadcasts a JSON message to `auction:<id>` through the `Broadcaster` port (`*ws.Hub`); one subscription for the three (`eventbus.OnAny`), so a socket gets them in publish order (not always commit order: a last-second `bid_placed` can follow `auction_ended`, whose `highBid` already includes it, so the client treats `auction_ended` as final and ignores a later `bid_placed` or `auction_extended` for that auction); `AllowTopic` lets anyone watch any auction (canonical lower-case UUID only, the form broadcasts use); messages carry no bidder IDs and never the reserve. Imports the event types of `bidding` and `auction` only | implemented |
 | `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Password reset endpoints `/api/auth/password-reset/send` and `/api/auth/password-reset`, limited per IP and per email (`httpx.NewKeyLimiter`). Next: expired-session cleanup | in progress |
 | `catalog` | **Generic core**, nothing car-specific: listings, categories, promotions, fees. Done: `categories` table seeded with Vehicles → Cars → body types, category tree (Composite: `Category`, `Leaf`, `Group`, `BuildTree`), `Repository` + `PostgresRepository`, `Service.Categories`, `Handler` (`GET /api/categories`, public). Listings, generic core: `listings` table, listing types (Factory Method: `Listing`, `ListingFactory`, `EnglishAuction`, `ReserveAuction`, `BuyItNow`, `NewListing`; all three are auctions with a start price: no reserve, a hidden reserve, or a public buy-now price available until the first bid, never both a reserve and a buy-now price, migration 00013), `CreateListing` / `ListingByID` (loaded rows are rebuilt through the factories). Review and photos: `listings.status` (draft → pending_review → approved / rejected; a plain column that stays in catalog, the auction lifecycle starts after approval: [ADR 0002](adr/0002-auction-starts-at-scheduled.md)), `listing_photos`; auction window (`schedule.go`, migration 00012): `Core.Schedule` (`StartsAt`, `EndsAt`), proposed by the seller (the factories check its shape: both or neither, 1–14 days; the builder checks the start is in the future, ≤ 30 days ahead), confirmed on approval (admin's window, else the seller's, else `DefaultSchedule`: 18:00 Chisinau time the next day, 7 days; `time/tzdata` embedded); `Service` (delete, submit: verified seller and ≥ 5 photos; photos: upload with image checks, delete, reorder; admin review queue, approve with the window, reject) publishing `ListingApproved` / `ListingRejected`; `Handler`: `DELETE /api/listings/{id}`, `POST …/submit`, `…/photos` (upload, delete, reorder), `/api/admin/listings` (queue, approve, reject). Promotions (Decorator, `promotion.go`): `ListingCard` wrapped by `Featured` / `Highlighted` / `Urgent`, each adding badges, ranking boost and its fee; buying and storing them comes with payments. Sale fee (Strategy, `fee.go`): `FeeSchedule` picks `PercentFee` (cars: 3 %, €50–€500) or `FlatFee` (fallback €25) by category, inherited down the tree; `Service.SaleFee`. Amounts are placeholders | in progress |
 | `vehicle` | What makes a listing a car, on top of catalog's generic core. Done: `Car` (make, model, year, mileage, fuel, gearbox, drivetrain, body, engine cc + hp, colour, VIN, steering, location = region + sector, highlights; **no customs field**), the enums, Moldova's regions and Chișinău's sectors (`regions.go`), `CarListingBuilder` (Builder: validation in `Build()`, title derived from the car, body → Cars category leaf, listing made by catalog's Factory Method). Storage: `cars` table, `Repository` + `PostgresRepository` (`CreateCarListing` writes the `listings` row through the `ListingStore` port and the `cars` row in one transaction; `CarListingByID`). VIN autofill: `VINDecoder` port (Adapter Target), `vinmock` adapter around a fake provider, `Service.PrefillFromVIN` → `CarListingBuilder.Prefill`. Seller endpoints: `Service` (create, update, get, list mine; owner or admin only) and `Handler` (`POST /api/listings`, `GET /api/listings/mine`, `GET`/`PUT /api/listings/{id}`), built with `CarListingBuilder`; photos come from catalog through the `vehicle.Catalog` interface (one query for all of a seller's listings, `PhotosByListings`); `CarListingRequest.Validate` runs the builder's checks without the category tree before the service. `vinmock` is wired in `cmd/api`; no autofill endpoint yet | in progress |
 | `search` | **Read side** for browsing ([ADR 0001](adr/0001-search-read-side.md)): one read-only sqlc query over catalog's `listings` + `listing_photos` and vehicle's `cars` (auction's table later); writes nothing, imports no module. `ParseFilters` (query string → `Filters`, all problems at once), `Service.Search` (photo URLs; until auctions exist every approved listing is `upcoming` and the live / ending today / results tabs are empty), `Handler`: `GET /api/search` (public): filters make, model prefix, year, price in EUR, mileage, fuel, gearbox, drivetrain, region + sector, no reserve (English and buy-it-now), status tab; sorts ending soonest (default), newest, price, year, mileage; page / pageSize, total | in progress (auction fields are placeholders) |
 | `auction` | Selling lifecycle of an approved listing (review stays in catalog, [ADR 0002](adr/0002-auction-starts-at-scheduled.md)). Done: `auctions` table (migration 00011, one per listing); State pattern (`state.go`): `Auction` (Context) delegates `Start`, `OnBid` (anti-sniping: a bid with ≤ 2 min left adds 2 min), `End` (with the `Outcome` from bidding; evaluates the hidden reserve, `Details.Reserve`, which never leaves the module), `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MarkUnsold`, `Relist`, `Cancel` to one type per state (12, Scheduled → … → Sold / Unsold / Relisted / Cancelled); every transition records an event (`events.go`), taken with `TakeEvents`. `Repository` + `PostgresRepository` (`Change`: every change under the auction's row lock, `SELECT … FOR UPDATE`; `Restore` rebuilds the state); `Service`: `SubscribeListingApproved` (creates the scheduled auction with the confirmed window), `Advance` (start at `StartsAt`, end + settle at `EndsAt`; returns the next deadline), `AcceptBid` (the entry point for bidding: anti-sniping and the bid in one locked transaction; every bid sets `HasBids`), `AcceptRetraction` (bid retractions: the row lock, then `OnBidsWithdrawn` when no bid stands, so buy-now reopens); the three hand a `Locked` view (details, state, time after the lock) to the caller's `PlaceFunc`; `BuyNow` (before the first bid: Active → Ended → AwaitingCompletion at the buy-now price, under the same lock), publishing events after commit; `Scheduler` (`scheduler.go`): `time.Ticker` sweep every 30 s + one `time.AfterFunc` per due auction ([ADR 0003](adr/0003-auction-scheduler.md)). `Outcomes` port for the high bid: implemented by `bidding.Store` (standing bids; `NoBids` remains for tests) | in progress |
 | `bidding` | Bids. Done: bid increments (Strategy, `increment.go`): `IncrementStrategy` with `TieredIncrement` (per-currency tier tables) and `FixedIncrement`, `IncrementSchedule` per category slug path (cars €100 below €50,000, €250 from €50,000, €500 from €100,000; fallback €10; placeholders), `MinimumBid`. Bid validation (Chain of Responsibility, `chain.go`): `DefaultChain` = `BidderVerified` → `NotSeller` → `AuctionOpen` → `MinimumIncrement` → `BidLimit` (new accounts ≤ €100,000 until the first completed purchase; placeholder, high because deals aren't stored yet and every bidder counts as new). Bid commands (Command, `command.go`, `service.go`): `PlaceBid`, `RetractBid` (own standing bid, until `RetractCutoff` = 1 h before the end), run by `Service.Execute` under the auction's row lock (`auction.Service.AcceptBid` / `AcceptRetraction` through the `Auctions` port), bids and the `bid_commands` log written in one transaction, `BidPlaced` / `BidRetracted` published after commit; `Service.Replay` rebuilds the bids from the log. `Store` (`repository.go`) also implements `auction.Outcomes` (the high bid when an auction ends). HTTP (`handler.go`): `GET /api/auctions/{auctionID}/bids` (history newest first, bidders by number, `mine`, high bid, `minimumBid` via `Service.History`), `POST` (place; 20 per minute per user, `auth.LimitByUser`; amount ≤ 100,000,000.00), `DELETE …/bids/{bidID}` (retract; 5 per minute per user; the bid ID is normalised to lower case); errors mapped in `Handler.writeError`. Imports `auction` | in progress |
-| `notification` | Email (Mailpit in dev) and in-app notifications | planned |
+| `notification` | Tells users what happened in their auctions (Observer subscriber, `events.go`): on `BidPlaced` (outbid), `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` stores one in-app notification per recipient (`notifications` table, migration 00015: kind + role + listing title + amount, not rendered text, so the web app translates it). Pure mappings event → `[]Notification`; `Service.notify` stores them (one failing doesn't stop the others; off the bus goroutine: the handler hands each event to a background goroutine, at most 32 at once, and returns, so a slow database never fills the bus queue and holds up `Publish`; `Service.Wait` lets them finish on shutdown, after the bus drains; a failed insert is retried after 0.2 s, 1 s and 3 s with the same ID, within a 10 s timeout per recipient, except when the listing is gone — the bus delivers once, so this is what covers a short database outage; a duplicate ID on retry means an earlier attempt was stored, `ErrAlreadyStored`, and counts as success); `Repository` + `PostgresRepository` (create, list newest first with a cursor, count unread, mark read / all read). Reads `listings.title` read-only, like search ([ADR 0001](adr/0001-search-read-side.md)). HTTP (`handler.go`, the caller's own only): `GET /api/notifications` (`before` cursor = a UUIDv7 id, `limit` ≤ 50, `unreadCount`, `nextBefore`), `POST /api/notifications/{id}/read` (idempotent), `POST /api/notifications/read-all`. Next: email | in progress |
 | `messaging` | Buyer–seller deal threads, reports | planned |
 | `admin` | Review, moderation | planned |
 | `payment`, `checkout`, `shipping` | Out of MVP scope (mock implementations only) | planned |
@@ -90,14 +93,18 @@ Events travel through `internal/platform/eventbus` (Observer pattern, see
 [`patterns.md`](patterns.md#observer--behavioral); class diagram
 `diagrams/class/eventbus.puml`).
 
-**Delivery semantics.** `Publish` queues the event and returns; each subscriber has its own
+**Delivery semantics.** `Publish` queues the event and returns; each subscription has its own
 buffered queue (64 by default) and goroutine, so it receives events **in publish order**,
-**asynchronously**, **at most once**. A handler error or panic is logged and does not affect other
+**asynchronously**, **at most once**. Two subscriptions run independently: a subscriber that
+needs several event types in order registers them as one subscription (`SubscribeAll`, or
+`OnAny` with a type switch), as `live` does. A handler error or panic is logged and does not affect other
 subscribers. On shutdown the bus refuses new events and drains the queues (bounded by
 `SHUTDOWN_TIMEOUT`); events still queued if the process crashes are **lost** — acceptable for
 notifications and live updates, not for state that must survive (that is written to Postgres by
 the publishing module before it publishes). A full queue makes `Publish` wait (back-pressure)
-until the caller's context ends.
+until the caller's context ends, after it has queued the event for every subscriber with room,
+so one slow subscriber never delays the others. Handlers that do slow I/O (`notification`)
+return quickly and do it in the background, so their queue doesn't fill.
 
 **Conventions.** An event is a Go struct declared in the publishing module's `events.go`, passed
 by value, with a value-receiver `EventName()` returning a constant `"<module>.<snake_case>"`
@@ -115,17 +122,17 @@ row's payload matches its struct.
 | `PasswordReset` (`user.password_reset`) | `user` (`internal/user/events.go`) | planned: notification ("your password was changed" email), audit | UserID, ResetAt | implemented |
 | `ListingApproved` (`catalog.listing_approved`) | `catalog` (`internal/catalog/events.go`), after `POST /api/admin/listings/{id}/approve` | `auction` (`auction.Service.SubscribeListingApproved`: creates the scheduled auction; idempotent); planned: notification ("listing approved"), search (indexes the listing) | ListingID, SellerID, ReviewerID, ApprovedAt, AuctionStartsAt, AuctionEndsAt | implemented |
 | `ListingRejected` (`catalog.listing_rejected`) | `catalog` (`internal/catalog/events.go`), after `POST /api/admin/listings/{id}/reject` | planned: notification ("listing needs changes", with the reason) | ListingID, SellerID, ReviewerID, Reason, RejectedAt | implemented |
-| `AuctionStarted` (`auction.started`) | `auction` (`internal/auction/events.go`), Scheduled → Active, by the scheduler at `StartsAt` (`Service.Advance`) | planned: notification, ws hub, search | AuctionID, ListingID, SellerID, StartedAt, EndsAt | implemented |
-| `BidPlaced` (`bidding.bid_placed`) | `bidding` (`internal/bidding/events.go`), after a `PlaceBid` command commits (`Service.Execute`) | planned: ws hub (live price), notification (outbid email from `OutbidBidderID`), search, audit (anti-sniping is not a subscriber: it runs inside the bid's transaction, `auction.Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)) | AuctionID, ListingID, BidID, BidderID, Amount (`money.Money`), PlacedAt, EndsAt (after any extension), OutbidBidderID (previous high bidder; empty for the first bid or a raise of one's own bid) | implemented |
-| `BidRetracted` (`bidding.bid_retracted`) | `bidding`, after a `RetractBid` command commits | planned: ws hub, notification (the new high bidder), admin (retractions watched for abuse) | AuctionID, ListingID, BidID, BidderID, Amount, RetractedAt, HighBidderID and HighBid after the retraction (empty/zero when no bid stands) | implemented |
-| `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | planned (the data is in `BidPlaced.OutbidBidderID`; a separate event only if a subscriber needs it) |
-| `AuctionExtended` (`auction.extended`) | `auction`, a bid with ≤ 2 min left (Active/Extended → Extended), in `Service.AcceptBid` | planned: ws hub (new countdown), notification | AuctionID, ListingID, SellerID, BidAt, NewEndsAt | implemented |
-| `AuctionEnded` (`auction.ended`) | `auction`, Active/Extended → Ended, by the scheduler at `EndsAt` (`Service.Advance`); the hidden reserve is evaluated here | planned: notification, ws hub, search | AuctionID, ListingID, SellerID, EndedAt, HighBidderID (empty without bids), HighBid (`money.Money`), ReserveMet (never the reserve itself), BoughtNow (ended by a buy-now: the buyer and the buy-now price are in HighBidderID / HighBid) | implemented |
-| `AuctionWon` (`auction.won`) | `auction`, Ended → AwaitingCompletion, right after `AuctionEnded` | planned: messaging (opens the deal thread), notification | AuctionID, ListingID, SellerID, BuyerID, Amount, At | implemented |
-| `ReserveNotMet` (`auction.reserve_not_met`) | `auction`, Ended → Negotiation, right after `AuctionEnded` | planned: notification, messaging | AuctionID, ListingID, SellerID, HighBidderID, HighBid, At | implemented |
+| `AuctionStarted` (`auction.started`) | `auction` (`internal/auction/events.go`), Scheduled → Active, by the scheduler at `StartsAt` (`Service.Advance`) | planned: notification, live (ws hub), search | AuctionID, ListingID, SellerID, StartedAt, EndsAt | implemented |
+| `BidPlaced` (`bidding.bid_placed`) | `bidding` (`internal/bidding/events.go`), after a `PlaceBid` command commits (`Service.Execute`) | `live` (`live.Subscribe`: `bid_placed` to the auction's WebSocket topic, without the bidder), `notification` (`outbid` to `OutbidBidderID`, unless empty or the bidder themselves); planned: outbid email, search, audit (anti-sniping is not a subscriber: it runs inside the bid's transaction, `auction.Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)) | AuctionID, ListingID, BidID, BidderID, Amount (`money.Money`), PlacedAt, EndsAt (after any extension), OutbidBidderID (previous high bidder; empty for the first bid or a raise of one's own bid) | implemented |
+| `BidRetracted` (`bidding.bid_retracted`) | `bidding`, after a `RetractBid` command commits | planned: live (ws hub), notification (the new high bidder), admin (retractions watched for abuse) | AuctionID, ListingID, BidID, BidderID, Amount, RetractedAt, HighBidderID and HighBid after the retraction (empty/zero when no bid stands) | implemented |
+| `UserOutbid` | `bidding` | notification, ws hub | AuctionID, OutbidUserID, NewAmount, Currency | not needed so far: `notification` reads `BidPlaced.OutbidBidderID` |
+| `AuctionExtended` (`auction.extended`) | `auction`, a bid with ≤ 2 min left (Active/Extended → Extended), in `Service.AcceptBid` | `live` (`auction_extended`: the new countdown); planned: notification | AuctionID, ListingID, SellerID, BidAt, NewEndsAt | implemented |
+| `AuctionEnded` (`auction.ended`) | `auction`, Active/Extended → Ended, by the scheduler at `EndsAt` (`Service.Advance`); the hidden reserve is evaluated here | `live` (`auction_ended`: final price, reserve met or not); planned: notification, search | AuctionID, ListingID, SellerID, EndedAt, HighBidderID (empty without bids), HighBid (`money.Money`), ReserveMet (never the reserve itself), BoughtNow (ended by a buy-now: the buyer and the buy-now price are in HighBidderID / HighBid) | implemented |
+| `AuctionWon` (`auction.won`) | `auction`, Ended → AwaitingCompletion, right after `AuctionEnded` | `notification` (`auction_won` to the buyer and the seller); planned: messaging (opens the deal thread), email | AuctionID, ListingID, SellerID, BuyerID, Amount, At | implemented |
+| `ReserveNotMet` (`auction.reserve_not_met`) | `auction`, Ended → Negotiation, right after `AuctionEnded` | `notification` (`reserve_not_met` to the seller and the high bidder); planned: messaging, email | AuctionID, ListingID, SellerID, HighBidderID, HighBid, At | implemented |
 | `BuyerBackedOut` (`auction.buyer_backed_out`) | `auction`, AwaitingCompletion → BuyerBackedOut (triggered by admin later) | planned: user (ban), notification | AuctionID, ListingID, SellerID, BuyerID, At | implemented (recorded) |
-| `SecondChanceOffered` (`auction.second_chance_offered`) | `auction`, BuyerBackedOut → SecondChanceOffer | planned: notification (next bidder) | AuctionID, ListingID, SellerID, BidderID, Amount, At | implemented (recorded) |
-| `AuctionSold` (`auction.sold`) | `auction`, AwaitingCompletion/Negotiation/SecondChanceOffer → Sold | planned: notification, messaging, user (bid limit) | AuctionID, ListingID, SellerID, BuyerID, Amount, SoldAt | implemented (recorded) |
+| `SecondChanceOffered` (`auction.second_chance_offered`) | `auction`, BuyerBackedOut → SecondChanceOffer | `notification` (`second_chance_offer` to the next bidder); planned: email | AuctionID, ListingID, SellerID, BidderID, Amount, At | implemented (recorded) |
+| `AuctionSold` (`auction.sold`) | `auction`, AwaitingCompletion/Negotiation/SecondChanceOffer → Sold | `notification` (`auction_sold` to the buyer and the seller); planned: messaging, user (bid limit), email | AuctionID, ListingID, SellerID, BuyerID, Amount, SoldAt | implemented (recorded) |
 | `AuctionUnsold` (`auction.unsold`) | `auction`, Ended (no bids)/Negotiation/BuyerBackedOut/SecondChanceOffer → Unsold | planned: notification (offer to relist), search | AuctionID, ListingID, SellerID, At | implemented (published after an end without bids; recorded for the other transitions) |
 | `AuctionRelisted` (`auction.relisted`) | `auction`, Unsold → Relisted | planned: search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
 | `AuctionCancelled` (`auction.cancelled`) | `auction`, Scheduled → Cancelled | planned: notification, search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
@@ -133,6 +140,60 @@ row's payload matches its struct.
 | `MessageReported` | `messaging` | admin, notification | ThreadID, MessageID, ReporterID, Reason | planned |
 | `DealOverdue` | `messaging` (scheduler) | admin, notification | ThreadID, AuctionID, Deadline | planned |
 | `ModeratorActionTaken` | `admin` | notification, audit, messaging | ModeratorID, Action, TargetUserID / ThreadID | planned |
+
+### 4.1 Real-time updates (WebSocket)
+
+Why a WebSocket and not SSE or polling: [ADR 0006](adr/0006-websocket-for-live-updates.md).
+
+```
+bidding / auction ──Publish──▶ eventbus ──▶ live (subscriber) ──Broadcast("auction:<id>")──▶ ws.Hub
+                                                                                         │ one queue per socket
+                                                     browser tabs subscribed to the topic ◀┘
+```
+
+- **Path:** `GET /ws` (`internal/platform/ws.Hub`, `github.com/coder/websocket`). Mounted
+  outside `/api`, so no chi `Timeout`. net/http clears the server's 15 s read/write deadlines
+  on hijack. Behind the Vite proxy in dev (`ws: true`, without `changeOrigin`, so `Host` stays
+  the page's) and Caddy in prod.
+- **Who may connect:** anyone (bids are public), from the page's own origin (`Origin` must
+  equal `Host`) or one listed in `CORS_ALLOWED_ORIGINS`; other origins get 403. 300 new sockets
+  per minute per IP (`httpx.LimitByClientIP`): high, because many users can share one IP
+  (carrier-grade NAT on mobile, campus networks) and all of them reconnect after a deploy; it only
+  stops a script opening sockets in a loop. The client retries a 429 with its reconnect backoff.
+- **Protocol** (JSON text frames, documented in `api/openapi.yaml`): the client sends
+  `subscribe` / `unsubscribe` with a topic and gets `subscribed` / `unsubscribed` / `error`.
+  Topics: `auction:<auctionID>` with the ID in lower case (`live.AllowTopic`), at most 20 per socket, client messages
+  ≤ 512 bytes. Pushed messages:
+
+  | Message `type` | From event | Fields |
+  |---|---|---|
+  | `bid_placed` | `bidding.BidPlaced` | auctionId, bidId, amount (minor units), currency, placedAt, endsAt |
+  | `auction_extended` | `auction.AuctionExtended` | auctionId, endsAt |
+  | `auction_ended` | `auction.AuctionEnded` | auctionId, endedAt, highBid (null without bids), currency, reserveMet, boughtNow |
+
+  No bidder IDs and never the reserve amount. The browser refetches the bid history (bidder
+  numbers, `mine`) on `bid_placed`.
+- **Slow and dead clients:** each socket has its own queue (32 messages) drained by its own
+  writer goroutine. `Broadcast` never waits: a full queue closes that socket (1008), and a
+  ping every 30 s closes sockets whose browser is gone. Neither the bus nor other watchers
+  are held up.
+- **Delivery:** at most once, like the bus. A client that reconnects (network drop, kick,
+  deploy) refetches the auction and its bids, then subscribes again. Postgres is the source of
+  truth; messages are hints carrying the new values. Messages for one auction arrive in the
+  order their events were published (one bus subscription in `live`, one queue per socket).
+  Publish order isn't commit order across publishers: the bid request publishes `BidPlaced`
+  after its commit and the scheduler publishes `AuctionEnded` after its own, so a bid accepted
+  just before the end can arrive after `auction_ended`. Its `highBid` is read under the
+  auction's row lock after every accepted bid, so it is final: the client treats `auction_ended` as final and ignores a later `bid_placed` or `auction_extended` for that auction.
+- **Shutdown:** `http.Server.Shutdown` doesn't track hijacked connections, so `main` calls
+  `Hub.Shutdown` right after it. Every socket gets "going away" (1001) and the browser
+  reconnects to the next instance. Then the bus drains; broadcasts after that do nothing.
+  These steps run even when the HTTP shutdown times out (a request still running); they then
+  get a 5 s grace of their own (`drainGrace`) so the bus still drains.
+- **Scaling limit:** the hub lives in one process. With several instances, each would need
+  every event, which is what the planned NATS bus gives. Planned next on the same socket:
+  private topics (`user:<id>` notifications, deal threads) checked against the session at
+  connect time; `BidRetracted` and `AuctionStarted` pushes.
 
 ## 5. Integrations
 
@@ -166,6 +227,7 @@ own `repository.go`, so domain types never depend on sqlc/pgx types.
 | `auctions` | `auction` | One per listing (`listing_id` unique, → `listings`, `ON DELETE RESTRICT`); `state` enum `auction_state` (12 values, `scheduled` default); `starts_at`, `ends_at` (moves with each anti-sniping extension; CHECK end after start); `buyer_id` → `users` and `price_minor` (set together, CHECK `auctions_buyer_has_price`; the high bid, then the agreed price or the second-chance offer), `reserve_met` (NULL until the end); CHECK `auctions_outcome_matches_state` repeats the states' rules; seller and currency come from the listing; partial indexes for the scheduler: `starts_at` where scheduled, `ends_at` where active/extended (`ListAuctionsDue`); created from `ListingApproved` (`ON CONFLICT (listing_id) DO NOTHING`); every change locks the row first (`GetAuctionForUpdate`, which joins the listing's seller, currency, hidden `reserve_minor` and `buy_now_minor`); `has_bids` (migration 00013, set by the first bid; buy-now is only possible while false) |
 | `bids` | `bidding` | One row per placed bid: UUID key (UUIDv7 from the `PlaceBid` command), `auction_id` → `auctions`, `bidder_id` → `users` (both `ON DELETE RESTRICT`), `amount_minor` (> 0, the listing's currency), `placed_at`, `retracted_at` (null while the bid stands; CHECK not before `placed_at`); partial index (`auction_id`, `amount_minor` DESC) on standing bids for the high bid. A view of `bid_commands`: replaying the log rebuilds it |
 | `bid_commands` | `bidding` | The command log (Command pattern): `seq` identity = execution order, `auction_id`, `kind` enum `bid_command_kind` (`place_bid`, `retract_bid`), `issued_by` → `users`, `bid_id` → `bids` (placed or retracted), `amount_minor` (place_bid only, CHECK `bid_commands_amount_matches_kind`), `executed_at`; index (`auction_id`, `seq`). Written in the same transaction as the bid change; only executed commands are logged |
+| `notifications` | `notification` | One row per recipient: UUIDv7 key from Go (time-ordered, the list cursor), `user_id` → `users`, `kind` enum `notification_kind` (`outbid`, `auction_won`, `auction_sold`, `reserve_not_met`, `second_chance_offer`), `role` enum `notification_role` (`bidder`, `buyer`, `seller`), `auction_id` → `auctions`, `listing_id` → `listings` (all `ON DELETE RESTRICT`), `listing_title` (copied from the listing when created), `amount_minor` + `currency`, `created_at` (the event's time), `read_at` (null = unread); indexes (`user_id`, `id DESC`) for the list and partial (`user_id`) `WHERE read_at IS NULL` for the badge |
 
 Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`): columns named `*_minor` (bigint) next to a `currency` column (enum `currency_code`); in Go, `money.Money` (`internal/platform/money`).
 
@@ -186,7 +248,8 @@ _Stub._
 - **HTTP middleware** (`cmd/api/routes.go`, Decorator pattern; see `patterns.md`): chi
   `RequestID` → chi `ClientIPFromXFF(TRUSTED_PROXIES)` → `go-chi/httplog/v3` (request log, level
   by status, panic recovery) → `httpx.ExposeRequestID` → `httpx.SecurityHeaders` → `go-chi/cors`
-  (only when `CORS_ALLOWED_ORIGINS` is set) → routes; chi `Timeout` on `/api` only (never `/ws`).
+  (only when `CORS_ALLOWED_ORIGINS` is set) → routes; chi `Timeout` on `/api` only (never `/ws`,
+  which is long-lived; see §4.1).
 - **Client IP:** `X-Forwarded-For` is believed only for hops inside `TRUSTED_PROXIES` (Caddy's
   network in production, loopback by default); otherwise the TCP peer is the client.
   `r.RemoteAddr` is never rewritten (chi's deprecated `RealIP` is not used).

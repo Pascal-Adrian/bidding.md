@@ -20,7 +20,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
-| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus + first subscriber: verification email); more subscribers planned |
+| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
@@ -685,7 +685,12 @@ must not slow down the HTTP request that placed the bid.
 wired in `backend/cmd/api/main.go`. First concrete observer:
 `backend/internal/user/verification.go` (`Service.SubscribeVerification` emails a verification
 code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
-(`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`). `notification`, `ws` hub and `audit` are planned; each module
+(`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`);
+`backend/internal/live/live.go` (`live.Subscribe` pushes `bidding.BidPlaced`,
+`auction.AuctionExtended` and `auction.AuctionEnded` to browsers through the WebSocket hub in
+`backend/internal/platform/ws/hub.go`); `backend/internal/notification/events.go`
+(`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
+events). `audit` is planned; each module
 declares its events in its own `events.go`.
 
 **How:**
@@ -695,13 +700,18 @@ declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`); planned: `notification`, `ws` hub, `audit` |
-| attach / notify | `Subscribe(eventName, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications); planned: `audit` |
+| attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
 Two Go-specific choices. **Asynchronous notification:** each subscription has its own buffered
 channel and goroutine, so `Publish` returns as soon as the event is queued; one subscriber sees
-events in publish order, a slow or panicking subscriber doesn't affect the others. **Typed
+events in publish order, a slow or panicking subscriber doesn't affect the others. Two
+subscriptions are independent, so an observer that needs several event types in publish order
+(`live`: bids, extensions and the end of an auction, in the order they were published) attaches
+them as one subscription with `SubscribeAll`: one queue under several names. Publish order is
+not commit order when two goroutines publish (a bid request and the scheduler), so the browser
+treats `auction_ended` as final. **Typed
 events:** the generic `On[E Event]` wraps a `func(ctx, E) error` into a `Handler`, so a
 subscriber receives its concrete struct with no type assertion, and the event name comes from
 `E` itself (so it can't be misspelled):
@@ -718,7 +728,40 @@ for _, s := range subs {
 }
 
 // Attach (Observer side), with the typed helper:
-eventbus.On(bus, "notification", func(ctx context.Context, e auction.BidPlaced) error { … })
+eventbus.On(bus, "notification", func(ctx context.Context, e bidding.BidPlaced) error { … })
+```
+
+**The ws hub: observers outside the process.** `live` is an ordinary ConcreteObserver of the
+bus, and its handlers forward each event to `ws.Hub`, which plays the Subject a second time, for
+browsers: a WebSocket connection *attaches* by sending `{"type":"subscribe","topic":"auction:<id>"}`
+and *detaches* with `unsubscribe` or by closing — here detach matters, because browsers come and
+go all the time. `Hub.Broadcast(topic, msg)` is *notify*: it encodes the message once and queues
+it on every subscribed connection's own buffered channel, drained by that connection's writer
+goroutine. The same rule as the bus applies — a slow observer must not hold up the others — but
+a browser can't be waited for, so instead of back-pressure a connection whose queue is full is
+disconnected (it reconnects and refetches). The hub knows nothing about auctions: `live` owns the
+topic names, decides which topics a browser may join (`live.AllowTopic`) and maps events to
+messages without bidder IDs or the reserve.
+
+```go
+// live (ConcreteObserver of the bus, one subscription for three events) → hub (Subject for browsers)
+eventbus.OnAny(sub, "live", func(_ context.Context, e eventbus.Event) error {
+    switch e := e.(type) {
+    case bidding.BidPlaced:
+        return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
+    case auction.AuctionExtended: …
+    case auction.AuctionEnded: …
+    }
+}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+
+// ws.Hub.Broadcast: notify every connection subscribed to the topic, never block.
+for c := range h.topics[topic] {
+    select {
+    case c.send <- b:
+    default:
+        c.kick(websocket.StatusPolicyViolation, "too slow")
+    }
+}
 ```
 
 `Shutdown(ctx)` is the graceful drain: it refuses new events (`ErrClosed`), waits for in-flight
@@ -736,7 +779,13 @@ stopped and before the database pool closes.
 (error and panic), `TestPublishContext`, `TestConcurrentPublishAndShutdown` (no races, nothing
 accepted is lost). With a real subscriber: `TestSubscribeVerificationOnRegister`
 (`backend/internal/user/verification_test.go`) — registering publishes `UserRegistered` and the
-code email is sent asynchronously.
+code email is sent asynchronously. Live updates: `TestSubscribe_BroadcastsAuctionEvents`
+(`backend/internal/live/live_test.go`) — each published event reaches the auction's topic as the
+expected JSON, with no bidder ID; `TestHub_SubscribedClientGetsBroadcasts`, `TestHub_Unsubscribe`,
+`TestHub_SlowClientIsKicked`, `TestHub_Shutdown` (`backend/internal/platform/ws/hub_test.go`) —
+attach, detach, a slow observer is dropped instead of blocking, and every browser is told
+"going away" on shutdown; `TestWebSocketRoute` (`backend/cmd/api/routes_test.go`) — the same
+through the real router.
 
 **Why this pattern:**
 - *Direct calls between modules* — simplest, but couples `bidding` to every listener and breaks
@@ -747,6 +796,10 @@ code email is sent asynchronously.
   lower bid after a higher one) and has no back-pressure or clean shutdown.
 - *External broker (NATS) or a Postgres outbox now* — durable, but extra infrastructure the MVP
   doesn't need. Keeping modules behind `Publisher`/`Subscriber` lets us switch later.
+- *The hub subscribing to the bus itself* — one package fewer, but `platform/ws` would import
+  `bidding` and `auction` (platform code must not depend on modules) and every new live event
+  would edit the hub. With `live` in between, the hub stays a generic topic broadcaster that
+  notifications and deal messages can reuse.
 - *Observer interface with `Notify(Event)`* instead of a `Handler` func type — same pattern, but
   Go favours function types for one-method observers and they make `On[E]` straightforward.
 

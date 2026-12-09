@@ -16,6 +16,8 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -23,11 +25,16 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/vehicle/vinmock"
 )
+
+// drainGrace is how long the WebSockets and the event bus get to finish when the HTTP
+// shutdown has already used up SHUTDOWN_TIMEOUT.
+const drainGrace = 5 * time.Second
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -94,6 +101,25 @@ func run(ctx context.Context) error {
 	increments := bidding.DefaultIncrementSchedule()
 	bids := bidding.NewService(auctions, bidStore,
 		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
+	// Live auction updates: the hub serves GET /ws, live pushes bus events into it. Subscribed
+	// before notification, so live updates are queued first for the events both receive.
+	hub, err := ws.NewHub(logger, ws.Options{AllowTopic: live.AllowTopic, OriginPatterns: cfg.CORSAllowedOrigins})
+	if err != nil {
+		return err
+	}
+	if err := live.Subscribe(bus, hub); err != nil {
+		return err
+	}
+
+	// In-app notifications for outbid, won, sold, reserve not met and second-chance offers.
+	notifications := notification.NewService(notification.NewPostgresRepository(pool), logger)
+	if err := notifications.Subscribe(bus); err != nil {
+		return err
+	}
+
+	// Start the scheduler only once every subscriber is registered: its first sweep fires the
+	// timers that came due while the server was down, and the bus drops events nobody has
+	// subscribed to yet (an auction that ended during a restart would notify no one).
 	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
 	schedulerDone := make(chan struct{})
 	go func() {
@@ -109,13 +135,15 @@ func run(ctx context.Context) error {
 	defer stopScheduler()
 
 	deps := routerDeps{
-		DB:       pool,
-		Users:    user.NewHandler(users, logger, cfg.IsProduction()),
-		Catalog:  catalog.NewHandler(catalogSvc, logger),
-		Vehicles: vehicle.NewHandler(vehicles, logger),
-		Search:   search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
-		Bidding:  bidding.NewHandler(bids, logger),
-		Media:    media.Handler(),
+		DB:            pool,
+		Users:         user.NewHandler(users, logger, cfg.IsProduction()),
+		Catalog:       catalog.NewHandler(catalogSvc, logger),
+		Vehicles:      vehicle.NewHandler(vehicles, logger),
+		Search:        search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
+		Bidding:       bidding.NewHandler(bids, logger),
+		Notifications: notification.NewHandler(notifications, logger),
+		Media:         media.Handler(),
+		WS:            hub,
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -145,17 +173,42 @@ func run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
+	// Every step below runs even when an earlier one fails (a request still running when the
+	// timeout ends): returning early would cut the WebSockets without a close frame and drop
+	// the notifications still queued on the bus. The errors are reported together at the end.
+	var errs []error
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("http server shutdown: %w", err)
+		errs = append(errs, fmt.Errorf("http server shutdown: %w", err))
 	}
-	// After Shutdown, ListenAndServe returns http.ErrServerClosed; anything else is a real error.
+	// ListenAndServe returned as soon as Shutdown was called, with http.ErrServerClosed;
+	// anything else is a real error.
 	if err := <-serverErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("http server: %w", err)
+		errs = append(errs, fmt.Errorf("http server: %w", err))
+	}
+	// If HTTP used up the whole timeout, the steps below get a short grace of their own:
+	// with an expired context the bus would return without draining anything.
+	drainCtx := shutdownCtx
+	if shutdownCtx.Err() != nil {
+		var cancelDrain context.CancelFunc
+		drainCtx, cancelDrain = context.WithTimeout(context.Background(), drainGrace)
+		defer cancelDrain()
+	}
+	// Shutdown doesn't wait for WebSockets (hijacked connections): close them here, so
+	// browsers reconnect to the next instance.
+	if err := hub.Shutdown(drainCtx); err != nil {
+		errs = append(errs, fmt.Errorf("websocket shutdown: %w", err))
 	}
 	// Drain the bus after HTTP and the scheduler (nothing can publish any more) and before the
 	// pool closes (subscribers may still need the database).
 	stopScheduler()
-	if err := bus.Shutdown(shutdownCtx); err != nil {
+	if err := bus.Shutdown(drainCtx); err != nil {
+		errs = append(errs, err)
+	}
+	// The bus handed the last notifications to the background; let them reach the database.
+	if err := notifications.Wait(drainCtx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 

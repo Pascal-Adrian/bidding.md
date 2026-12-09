@@ -21,6 +21,7 @@ package eventbus {
 
   interface Subscriber <<interface>> {
     +Subscribe(eventName string, subscriber string, h Handler) error
+    +SubscribeAll(eventNames []string, subscriber string, h Handler) error
   }
 
   interface Bus <<interface>> {
@@ -32,19 +33,20 @@ package eventbus {
     -bufferSize int
     -mu sync.RWMutex
     -subs map[string][]*subscription
+    -all []*subscription
     -closed bool
     -publishing sync.WaitGroup
     -workers sync.WaitGroup
     -closeOnce sync.Once
     +Publish(ctx context.Context, e Event) error
     +Subscribe(eventName string, subscriber string, h Handler) error
+    +SubscribeAll(eventNames []string, subscriber string, h Handler) error
     +Shutdown(ctx context.Context) error
     -run(s *subscription)
     -deliver(s *subscription, d delivery)
   }
 
   class subscription {
-    -eventName string
     -name string
     -handler Handler
     -queue chan delivery
@@ -58,6 +60,7 @@ package eventbus {
   class "functions" as funcs <<package>> {
     +New(logger *slog.Logger, bufferSize int) *InProcessBus
     +On[E Event](s Subscriber, subscriber string, h func(context.Context, E) error) error
+    +OnAny(s Subscriber, subscriber string, h Handler, events ...Event) error
     -wait(ctx context.Context, wg *sync.WaitGroup) error
   }
 
@@ -76,7 +79,9 @@ package eventbus {
 
 note bottom of InProcessBus
   One buffered channel + one goroutine per subscription:
-  async delivery, in order per subscriber.
+  async delivery, in order per subscription.
+  SubscribeAll: one subscription under several
+  event names (one queue, one order); closed once via all.
   Shutdown: closed = true → wait publishers →
   close queues → wait workers (drain).
 end note

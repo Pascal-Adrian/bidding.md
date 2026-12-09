@@ -27,7 +27,7 @@ type AuctionStarted struct {
 func (AuctionStarted) EventName() string { return "auction.started" }
 
 // AuctionExtended: a bid in the last 2 minutes moved the end (Active/Extended → Extended).
-// Planned subscribers: ws hub (new countdown), notification.
+// Subscribers: live (ws hub, new countdown); planned: notification.
 type AuctionExtended struct {
 	Ref
 	BidAt     time.Time
@@ -38,7 +38,7 @@ func (AuctionExtended) EventName() string { return "auction.extended" }
 
 // AuctionEnded: Active/Extended → Ended, at EndsAt or by a buy-now (BoughtNow: the buyer is
 // in HighBidderID and the buy-now price in HighBid). HighBidderID is empty when nobody bid.
-// Planned subscribers: ws hub, notification, search.
+// Subscribers: live (ws hub); planned: notification, search.
 type AuctionEnded struct {
 	Ref
 	EndedAt      time.Time
@@ -50,8 +50,8 @@ type AuctionEnded struct {
 
 func (AuctionEnded) EventName() string { return "auction.ended" }
 
-// AuctionWon: Ended → AwaitingCompletion (reserve met or no reserve). Planned subscribers:
-// messaging (opens the deal thread), notification.
+// AuctionWon: Ended → AwaitingCompletion (reserve met or no reserve). Subscribers:
+// notification (buyer and seller); planned: messaging (opens the deal thread).
 type AuctionWon struct {
 	Ref
 	BuyerID string
@@ -61,8 +61,8 @@ type AuctionWon struct {
 
 func (AuctionWon) EventName() string { return "auction.won" }
 
-// ReserveNotMet: Ended → Negotiation. Planned subscribers: messaging (opens the thread between
-// seller and high bidder), notification.
+// ReserveNotMet: Ended → Negotiation. Subscribers: notification (seller and high bidder);
+// planned: messaging (opens the thread between them).
 type ReserveNotMet struct {
 	Ref
 	HighBidderID string
@@ -82,7 +82,7 @@ type BuyerBackedOut struct {
 
 func (BuyerBackedOut) EventName() string { return "auction.buyer_backed_out" }
 
-// SecondChanceOffered: BuyerBackedOut → SecondChanceOffer. Planned subscriber: notification
+// SecondChanceOffered: BuyerBackedOut → SecondChanceOffer. Subscriber: notification
 // (to the next bidder).
 type SecondChanceOffered struct {
 	Ref
@@ -93,8 +93,8 @@ type SecondChanceOffered struct {
 
 func (SecondChanceOffered) EventName() string { return "auction.second_chance_offered" }
 
-// AuctionSold: AwaitingCompletion/Negotiation/SecondChanceOffer → Sold. Planned subscribers:
-// notification, messaging, user (lifts the new-account bid limit).
+// AuctionSold: AwaitingCompletion/Negotiation/SecondChanceOffer → Sold. Subscribers:
+// notification (buyer and seller); planned: messaging, user (lifts the new-account bid limit).
 type AuctionSold struct {
 	Ref
 	BuyerID string

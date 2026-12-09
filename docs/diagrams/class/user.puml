@@ -202,6 +202,7 @@ package eventbus {
   }
   interface Subscriber <<interface>> {
     +Subscribe(eventName, subscriber string, h Handler) error
+    +SubscribeAll(eventNames []string, subscriber string, h Handler) error
   }
   interface Event <<interface>> {
     +EventName() string

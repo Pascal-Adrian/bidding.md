@@ -1,0 +1,125 @@
+@startuml notification
+' Class diagram of backend/internal/notification (in-app notifications, Observer subscriber).
+' Go → UML: struct → class, interface → «interface», func field → operation, package → package.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title notification — in-app notifications from bus events, /api/notifications
+
+package notification {
+  enum Kind <<string>> {
+    outbid
+    auction_won
+    auction_sold
+    reserve_not_met
+    second_chance_offer
+  }
+  enum Role <<string>> {
+    bidder
+    buyer
+    seller
+  }
+  class Notification {
+    +ID, UserID string
+    +Kind Kind
+    +Role Role
+    +AuctionID, ListingID, ListingTitle string
+    +Amount money.Money
+    +CreatedAt, ReadAt time.Time
+  }
+  interface Repository <<interface>> {
+    +Create(ctx, n Notification) (Notification, error)
+    +List(ctx, userID, before string, limit int) ([]Notification, error)
+    +CountUnread(ctx, userID string) (int, error)
+    +MarkRead(ctx, userID, id string, now time.Time) error
+    +MarkAllRead(ctx, userID string, now time.Time) (int, error)
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+  }
+  class Service <<ConcreteObserver>> {
+    -repo Repository
+    -logger *slog.Logger
+    -now func() time.Time
+    -inFlight chan struct{}
+    -storing sync.WaitGroup
+    +Subscribe(sub eventbus.Subscriber) error
+    +Wait(ctx) error
+    -handle(ctx, ns []Notification)
+    -notify(ctx, ns []Notification) error
+    -create(ctx, n Notification) error
+    +List(ctx, userID string, q ListQuery) (Page, error)
+    +MarkRead(ctx, userID, id string) error
+    +MarkAllRead(ctx, userID string) error
+  }
+  class ListQuery {
+    +Before string
+    +Limit int
+    +Validate() error
+  }
+  class Page {
+    +Notifications []Notification
+    +UnreadCount int
+    +NextBefore string
+  }
+  class ValidationError <<map[string]string>>
+  class Handler {
+    -svc *Service
+    -logger *slog.Logger
+    +List(w, r)
+    +MarkRead(w, r)
+    +MarkAllRead(w, r)
+  }
+  class "event mappings" as Mappings <<funcs>> {
+    fromBidPlaced(bidding.BidPlaced) []Notification
+    fromAuctionWon(auction.AuctionWon) []Notification
+    fromAuctionSold(auction.AuctionSold) []Notification
+    fromReserveNotMet(auction.ReserveNotMet) []Notification
+    fromSecondChanceOffered(auction.SecondChanceOffered) []Notification
+  }
+  class "on[E Event]" as On <<generic func>> {
+    on(s, sub, func(E) []Notification) error
+  }
+}
+
+package eventbus {
+  interface Subscriber <<interface>> {
+    +Subscribe(eventName, subscriber string, h Handler) error
+    +SubscribeAll(eventNames []string, subscriber string, h Handler) error
+  }
+}
+
+package "bidding / auction" as events {
+  class "bidding.BidPlaced" as BidPlaced
+  class "auction.AuctionWon" as AuctionWon
+  class "auction.AuctionSold" as AuctionSold
+  class "auction.ReserveNotMet" as ReserveNotMet
+  class "auction.SecondChanceOffered" as SecondChanceOffered
+}
+
+note bottom of PostgresRepository
+  db/queries/notifications.sql
+  table notifications (migration 00015);
+  reads listings.title read-only (ADR 0001)
+end note
+
+Notification --> Kind
+Notification --> Role
+PostgresRepository ..|> Repository
+Service --> Repository
+Service ..> ListQuery
+Service ..> Page : returns
+ListQuery ..> ValidationError : returns
+Page *-- Notification
+Handler --> Service
+Service ..> On : Subscribe registers
+On ..> Subscriber : eventbus.On
+On ..> Mappings : calls
+Mappings ..> Notification : returns
+Mappings ..> BidPlaced
+Mappings ..> AuctionWon
+Mappings ..> AuctionSold
+Mappings ..> ReserveNotMet
+Mappings ..> SecondChanceOffered
+@enduml

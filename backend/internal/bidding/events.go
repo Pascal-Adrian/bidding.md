@@ -13,7 +13,7 @@ import (
 // BidPlaced: a PlaceBid command executed. EndsAt is the auction's end after the bid (moved
 // when the bid was in the last 2 minutes; the auction publishes AuctionExtended for that).
 // OutbidBidderID is the previous high bidder, empty when there was none or they raised their
-// own bid. Planned subscribers: ws hub (live price), notification (UserOutbid), search.
+// own bid. Subscribers: live (ws hub, live price), notification (outbid); planned: search.
 type BidPlaced struct {
 	AuctionID      string
 	ListingID      string
@@ -28,7 +28,7 @@ type BidPlaced struct {
 func (BidPlaced) EventName() string { return "bidding.bid_placed" }
 
 // BidRetracted: a RetractBid command executed. HighBidderID and HighBid are the high bid
-// after the retraction (empty and zero when no bid stands). Planned subscribers: ws hub,
+// after the retraction (empty and zero when no bid stands). Planned subscribers: live (ws hub),
 // notification (the new high bidder), admin (retractions are watched for abuse).
 type BidRetracted struct {
 	AuctionID    string
