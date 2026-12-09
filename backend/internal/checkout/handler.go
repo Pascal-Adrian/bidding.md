@@ -231,6 +231,8 @@ var conflicts = []struct {
 	{ErrCompleted, "order_completed", "the sale is completed"},
 	{ErrCancelled, "order_cancelled", "the buyer backed out of this order"},
 	{auction.ErrInvalidTransition, "order_changed", "the deal changed, reload it"},
+	{auction.ErrNotParty, "order_changed", "the deal changed, reload it"},
+	{auction.ErrInvalid, "order_changed", "the deal changed, reload it"},
 	{ErrConflict, "order_changed", "the order changed, reload it"},
 }
 

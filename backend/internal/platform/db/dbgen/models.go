@@ -376,10 +376,11 @@ func (ns NullCurrencyCode) Value() (driver.Value, error) {
 type FeeStatus string
 
 const (
-	FeeStatusUnpaid  FeeStatus = "unpaid"
-	FeeStatusPending FeeStatus = "pending"
-	FeeStatusPaid    FeeStatus = "paid"
-	FeeStatusFailed  FeeStatus = "failed"
+	FeeStatusUnpaid   FeeStatus = "unpaid"
+	FeeStatusPending  FeeStatus = "pending"
+	FeeStatusPaid     FeeStatus = "paid"
+	FeeStatusFailed   FeeStatus = "failed"
+	FeeStatusRefunded FeeStatus = "refunded"
 )
 
 func (e *FeeStatus) Scan(src interface{}) error {

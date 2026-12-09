@@ -917,8 +917,9 @@ paths:
         `X-MIA-Signature`). Each provider has its own body format. Callbacks for already settled
         charges, or whose amount doesn't match the charge, are logged and answered 204 so the
         provider stops resending them. A paid charge that a newer one replaced becomes the fee
-        if it is still unpaid, or is refunded if the fee was paid already (500 if that refund
-        fails, so the provider resends). Body at most 64 KiB.
+        if it is still unpaid, or is refunded if the fee was paid already. A charge paid after
+        the order was cancelled is refunded (fee status `refunded`). If a refund fails the
+        answer is 500, so the provider resends. Body at most 64 KiB.
       operationId: paymentWebhook
       tags: [checkout]
       requestBody:
@@ -1181,7 +1182,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422":
-          description: Missing or invalid fields (validation_failed), or a userId that isn't this thread's buyer or seller (request_refused)
+          description: Missing or invalid fields (validation_failed), a userId that isn't this thread's buyer or seller, or a moderator who is a party to this deal (request_refused)
           content:
             application/json:
               schema:
@@ -1916,7 +1917,7 @@ components:
       required: [status]
       description: The seller gets only status.
       properties:
-        status: { type: string, enum: [unpaid, pending, paid, failed] }
+        status: { type: string, enum: [unpaid, pending, paid, failed, refunded], description: "refunded: paid after the order was cancelled, and given back" }
         amount: { type: integer, format: int64, description: As charged, minor units of currency }
         currency: { type: string, enum: [EUR, MDL] }
         provider: { type: string, enum: [maib, paynet, mia] }

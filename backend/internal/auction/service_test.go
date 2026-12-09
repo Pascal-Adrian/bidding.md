@@ -301,7 +301,18 @@ func TestServiceBuyNow(t *testing.T) {
 	}
 
 	// Checkout closes the deal: AwaitingCompletion → Sold at the buy-now price; again = no-op.
-	if err := svc.Sell(ctx, id); err != nil {
+	// An order of another buyer (stale, after a back-out) or at another price is refused.
+	price := money.Money{Amount: 2_000_000, Currency: money.EUR}
+	if err := svc.Sell(ctx, id, s.sellerID, price); !errors.Is(err, ErrNotParty) {
+		t.Errorf("Sell to someone else: %v, want ErrNotParty", err)
+	}
+	if err := svc.Sell(ctx, id, s.bidderID, money.Money{Amount: 1_000_000, Currency: money.EUR}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Sell at another price: %v, want ErrInvalid", err)
+	}
+	if len(bus.take()) != 0 {
+		t.Error("refused Sell published events")
+	}
+	if err := svc.Sell(ctx, id, s.bidderID, price); err != nil {
 		t.Fatalf("Sell: %v", err)
 	}
 	if got, _ := repo.ByListing(ctx, s.listingID); got.State() != StateSold {
@@ -310,8 +321,11 @@ func TestServiceBuyNow(t *testing.T) {
 	if names := bus.take(); !slices.Equal(names, []string{"auction.sold"}) {
 		t.Errorf("Sell events %v, want sold", names)
 	}
-	if err := svc.Sell(ctx, id); err != nil || len(bus.take()) != 0 {
+	if err := svc.Sell(ctx, id, s.bidderID, price); err != nil || len(bus.take()) != 0 {
 		t.Errorf("Sell again: %v; want nil and no event", err)
+	}
+	if err := svc.Sell(ctx, id, s.sellerID, price); !errors.Is(err, ErrNotParty) {
+		t.Errorf("Sell a sold auction to someone else: %v, want ErrNotParty", err)
 	}
 }
 

@@ -151,7 +151,9 @@ func (r *fakeRepo) SettleFee(_ context.Context, p payment.Provider, ref string, 
 	if err != nil {
 		return Order{}, err
 	}
-	o, err = r.change(o.ID, func(o *Order) bool { return o.Fee.Status == FeePending }, func(o *Order) {
+	o, err = r.change(o.ID, func(o *Order) bool {
+		return o.Fee.Status == FeePending && (o.Status != StatusCancelled || status != FeePaid)
+	}, func(o *Order) {
 		o.Fee.Status = status
 		if status == FeePaid {
 			o.Fee.PaidAt = now
@@ -166,9 +168,23 @@ func (r *fakeRepo) SettleFee(_ context.Context, p payment.Provider, ref string, 
 	return o, err
 }
 
+// RefundFee mirrors RefundOrderFee.
+func (r *fakeRepo) RefundFee(_ context.Context, p payment.Provider, ref string, _ time.Time) (Order, error) {
+	o, err := r.OrderByFeeRef(context.Background(), p, ref)
+	if err != nil {
+		return Order{}, err
+	}
+	o, err = r.change(o.ID, func(o *Order) bool { return o.Fee.Status == FeePending && o.Status == StatusCancelled },
+		func(o *Order) { o.Fee.Status = FeeRefunded })
+	if errors.Is(err, ErrConflict) {
+		return Order{}, ErrNotFound
+	}
+	return o, err
+}
+
 // SettleLateFee mirrors SettleLateOrderFee.
 func (r *fakeRepo) SettleLateFee(_ context.Context, id string, fee Fee, now time.Time) (Order, error) {
-	return r.change(id, func(o *Order) bool { return o.Fee.Status != FeePaid }, func(o *Order) {
+	return r.change(id, func(o *Order) bool { return o.Fee.Status != FeePaid && o.Status != StatusCancelled }, func(o *Order) {
 		if o.Fee.ChargedAt.IsZero() {
 			o.Fee.ChargedAt = now
 		}
@@ -249,11 +265,11 @@ func (s *fakeSales) BuyerBackOut(_ context.Context, auctionID, buyerID string) e
 	return nil
 }
 
-func (s *fakeSales) Sell(_ context.Context, auctionID string) error {
+func (s *fakeSales) Sell(_ context.Context, auctionID, buyerID string, _ money.Money) error {
 	if s.err != nil {
 		return s.err
 	}
-	s.sold = append(s.sold, auctionID)
+	s.sold = append(s.sold, auctionID+"/"+buyerID)
 	return nil
 }
 
@@ -485,6 +501,48 @@ func TestReplacedChargePaid(t *testing.T) {
 	}
 }
 
+// TestPaidAfterCancel: the buyer pays on a payment page opened before a moderator closed the
+// deal. The fee is refunded in full and recorded as refunded, not kept; a resent callback
+// changes nothing. A replaced charge paid after the cancellation is refunded too.
+func TestPaidAfterCancel(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	ctx := context.Background()
+	replaced, err := h.f.PayFee(ctx, o.ID, buyerID, payment.MAIB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(ChargeExpiry + time.Second)
+	current, err := h.f.PayFee(ctx, o.ID, buyerID, payment.Paynet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.CancelOpen(ctx, auctionID, h.now); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, fee := range []Fee{current, replaced} {
+		header, body, err := h.complete[fee.Provider](fee.Ref, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // the provider resends
+			if err := h.f.HandleWebhook(ctx, fee.Provider, header, body); err != nil {
+				t.Fatalf("webhook for %s: %v", fee.Ref, err)
+			}
+		}
+		_, err = h.f.payments[fee.Provider].NewRefunder().Refund(ctx, payment.RefundRequest{
+			ProviderRef: fee.Ref, Amount: money.Money{Amount: 1, Currency: fee.Amount.Currency}})
+		if !errors.Is(err, payment.ErrRefundTooLarge) {
+			t.Errorf("refund what is left of %s: %v, want ErrRefundTooLarge (refunded in full)", fee.Ref, err)
+		}
+	}
+	d, _ := h.repo.Details(ctx, o.ID)
+	if d.Status != StatusCancelled || d.Fee.Status != FeeRefunded || d.Fee.Ref != current.Ref || !d.Fee.PaidAt.IsZero() {
+		t.Errorf("order %s, fee %+v; want cancelled with the current charge refunded", d.Status, d.Fee)
+	}
+}
+
 // TestStartOtherBuyersOpenOrder: a second-chance AuctionWon while the previous buyer's order is
 // still open (not cancelled yet) doesn't hand that order to the new buyer.
 func TestStartOtherBuyersOpenOrder(t *testing.T) {
@@ -609,7 +667,7 @@ func TestChecklistAndConfirm(t *testing.T) {
 	}
 	h.sales.err = nil
 	v, err = h.f.Confirm(ctx, o.ID, sellerID)
-	if err != nil || v.Order.Status != StatusCompleted || v.Order.CompletedAt.IsZero() || !slices.Equal(h.sales.sold, []string{auctionID}) {
+	if err != nil || v.Order.Status != StatusCompleted || v.Order.CompletedAt.IsZero() || !slices.Equal(h.sales.sold, []string{auctionID + "/" + buyerID}) {
 		t.Fatalf("seller confirms: status %s, %v; sold %v", v.Order.Status, err, h.sales.sold)
 	}
 	if v, err := h.f.Confirm(ctx, o.ID, buyerID); err != nil || v.Order.Status != StatusCompleted || len(h.sales.sold) != 1 {

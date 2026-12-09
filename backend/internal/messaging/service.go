@@ -155,8 +155,9 @@ func (s *Service) Report(ctx context.Context, threadID, messageID string, v View
 // Act carries out a moderator's action on the thread's deal, records it, posts a note in the
 // thread and publishes ModeratorActionTaken. Deal actions go through the auction State
 // machine (Deals), so a refused transition (auction.ErrInvalidTransition, …) comes back
-// unchanged and nothing is recorded. If recording fails after the action took effect, the
-// error is returned and logged; the action itself stands.
+// unchanged and nothing is recorded. A moderator who is the thread's buyer or seller can't act
+// on their own deal (ErrInvalid). If recording fails after the action took effect, the error is
+// returned and logged; the action itself stands.
 func (s *Service) Act(ctx context.Context, threadID, moderatorID string, req ActionRequest) (ModeratorAction, error) {
 	if err := req.Validate(); err != nil {
 		return ModeratorAction{}, err
@@ -164,6 +165,9 @@ func (s *Service) Act(ctx context.Context, threadID, moderatorID string, req Act
 	t, err := s.repo.Thread(ctx, threadID)
 	if err != nil {
 		return ModeratorAction{}, err
+	}
+	if moderatorID == t.BuyerID || moderatorID == t.SellerID {
+		return ModeratorAction{}, fmt.Errorf("%w: you can't moderate a deal you are a party to", ErrInvalid)
 	}
 	now := s.now().UTC()
 	a := ModeratorAction{ThreadID: t.ID, ModeratorID: moderatorID, Action: req.Action,

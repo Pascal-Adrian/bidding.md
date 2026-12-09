@@ -143,6 +143,16 @@ func (r *PostgresRepository) SettleFee(ctx context.Context, provider payment.Pro
 	return toOrder(row), nil
 }
 
+func (r *PostgresRepository) RefundFee(ctx context.Context, provider payment.Provider, ref string, now time.Time) (Order, error) {
+	row, err := r.q.RefundOrderFee(ctx, dbgen.RefundOrderFeeParams{
+		Now: timestamptz(now), Provider: text(string(provider)), Ref: text(ref),
+	})
+	if err != nil {
+		return Order{}, notFound(err, "refund fee")
+	}
+	return toOrder(row), nil
+}
+
 func (r *PostgresRepository) SettleLateFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error) {
 	uid, err := parseUUID(id)
 	if err != nil {

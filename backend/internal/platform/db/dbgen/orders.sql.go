@@ -557,6 +557,55 @@ func (q *Queries) MarkOrdersOverdue(ctx context.Context, now pgtype.Timestamptz)
 	return items, nil
 }
 
+const refundOrderFee = `-- name: RefundOrderFee :one
+UPDATE orders
+SET fee_status = 'refunded', updated_at = $1
+WHERE fee_provider = $2 AND fee_ref = $3 AND fee_status = 'pending' AND status = 'cancelled'
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at
+`
+
+type RefundOrderFeeParams struct {
+	Now      pgtype.Timestamptz
+	Provider pgtype.Text
+	Ref      pgtype.Text
+}
+
+// The pending charge of a cancelled order was paid and the facade refunded it.
+// No row = no such pending charge on a cancelled order (recorded already).
+func (q *Queries) RefundOrderFee(ctx context.Context, arg RefundOrderFeeParams) (Order, error) {
+	row := q.db.QueryRow(ctx, refundOrderFee, arg.Now, arg.Provider, arg.Ref)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.AuctionID,
+		&i.ListingID,
+		&i.BuyerID,
+		&i.SellerID,
+		&i.PriceMinor,
+		&i.Currency,
+		&i.Status,
+		&i.FeeStatus,
+		&i.FeeMinor,
+		&i.FeeCurrency,
+		&i.FeeProvider,
+		&i.FeeRef,
+		&i.FeeRedirectUrl,
+		&i.FeeChargedAt,
+		&i.FeePaidAt,
+		&i.BuyerSteps,
+		&i.SellerSteps,
+		&i.BuyerConfirmedAt,
+		&i.SellerConfirmedAt,
+		&i.DeadlineAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+		&i.CancelledAt,
+		&i.OverdueAt,
+	)
+	return i, err
+}
+
 const setBuyerStep = `-- name: SetBuyerStep :one
 UPDATE orders
 SET buyer_steps = CASE WHEN $1::boolean THEN buyer_steps | $2::smallint
@@ -676,7 +725,7 @@ SET fee_status = 'paid', fee_minor = $1, fee_currency = $2,
     fee_charged_at = COALESCE(fee_charged_at, $5), fee_paid_at = $5,
     status      = CASE WHEN status = 'awaiting_fee' THEN 'in_progress'::order_status ELSE status END,
     updated_at  = $5
-WHERE id = $6 AND fee_status <> 'paid'
+WHERE id = $6 AND fee_status <> 'paid' AND status <> 'cancelled'
 RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at
 `
 
@@ -690,8 +739,8 @@ type SettleLateOrderFeeParams struct {
 }
 
 // A charge that was replaced (StartOrderFee after ChargeExpiry) was paid after all: it becomes
-// the order's fee, as SettleOrderFee would have done, unless the fee is paid already.
-// No row = paid already (the facade refunds the late charge).
+// the order's fee, as SettleOrderFee would have done, unless the fee is paid already or the
+// order was cancelled. No row = either of those (the facade refunds the late charge).
 func (q *Queries) SettleLateOrderFee(ctx context.Context, arg SettleLateOrderFeeParams) (Order, error) {
 	row := q.db.QueryRow(ctx, settleLateOrderFee,
 		arg.FeeMinor,
@@ -741,6 +790,7 @@ SET fee_status  = $1::fee_status,
                        THEN 'in_progress'::order_status ELSE status END,
     updated_at  = $2
 WHERE fee_provider = $3 AND fee_ref = $4 AND fee_status = 'pending'
+  AND (status <> 'cancelled' OR $1::fee_status <> 'paid')
 RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at
 `
 
@@ -751,9 +801,9 @@ type SettleOrderFeeParams struct {
 	Ref       pgtype.Text
 }
 
-// The provider's verdict on a pending charge. Paid opens the order (contacts, checklist),
-// unless it was cancelled meanwhile (the fee is still recorded as paid).
-// No row = no such pending charge (unknown, or settled already).
+// The provider's verdict on a pending charge. Paid opens the order (contacts, checklist).
+// A cancelled order is never marked paid: the facade refunds that charge (RefundOrderFee).
+// No row = no such pending charge (unknown, settled already, or paid on a cancelled order).
 func (q *Queries) SettleOrderFee(ctx context.Context, arg SettleOrderFeeParams) (Order, error) {
 	row := q.db.QueryRow(ctx, settleOrderFee,
 		arg.FeeStatus,

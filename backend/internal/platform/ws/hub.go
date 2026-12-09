@@ -12,8 +12,9 @@
 //	{"type":"unsubscribe","topic":"auction:<id>"}
 //
 // Server → client: {"type":"subscribed","topic":…} / {"type":"unsubscribed","topic":…} after
-// each request, {"type":"error","topic":…,"message":…} when one is refused, and whatever
-// Broadcast sends.
+// each request, {"type":"error","topic":…,"message":…} when one is refused,
+// {"type":"unsubscribed","topic":…,"message":"access revoked"} when a topic the browser may no
+// longer see is dropped (see Options.AllowTopic), and whatever Broadcast sends.
 package ws
 
 import (
@@ -24,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -47,7 +49,9 @@ type Options struct {
 	// the connection's upgrade request (e.g. the caller's identity, set by an auth middleware
 	// on GET /ws) but is never cancelled; an implementation that does I/O sets its own
 	// timeout. It is called without the hub's lock held. Topics it refuses can still be
-	// broadcast to by the server.
+	// broadcast to by the server. It is asked again for every subscribed topic on each ping
+	// (PingInterval), so a browser that loses access (an admin role revoked, …) stops getting
+	// that topic: the hub drops it and tells the browser "access revoked".
 	AllowTopic func(ctx context.Context, topic string) bool
 	// KeepOpen, if set, reports whether a connection may stay open (e.g. its user's session
 	// hasn't ended). The hub asks every PingInterval, with the same ctx as AllowTopic, and
@@ -84,6 +88,8 @@ type client struct {
 	conn   *websocket.Conn
 	send   chan []byte
 	topics map[string]struct{}
+
+	rechecking atomic.Bool // a recheck of its topics is running (one at a time)
 
 	kickOnce   sync.Once
 	kicked     chan struct{} // closed by kick: the writer closes the socket
@@ -274,6 +280,10 @@ func (h *Hub) write(ctx context.Context, c *client) {
 				c.conn.Close(websocket.StatusPolicyViolation, "session ended")
 				return
 			}
+			// Off the writer: AllowTopic may query the database for each topic.
+			if c.rechecking.CompareAndSwap(false, true) {
+				go h.recheck(c)
+			}
 			// A browser that vanished (laptop closed, network gone) never answers.
 			pingCtx, cancel := context.WithTimeout(ctx, h.opts.WriteTimeout)
 			err := c.conn.Ping(pingCtx)
@@ -282,6 +292,34 @@ func (h *Hub) write(ctx context.Context, c *client) {
 				c.conn.CloseNow()
 				return
 			}
+		}
+	}
+}
+
+// recheck asks AllowTopic again for each of c's topics and drops the ones it now refuses,
+// telling the browser. Started by the writer on each ping; c.rechecking keeps it to one at a
+// time.
+func (h *Hub) recheck(c *client) {
+	defer c.rechecking.Store(false)
+	h.mu.Lock()
+	topics := make([]string, 0, len(c.topics))
+	for topic := range c.topics {
+		topics = append(topics, topic)
+	}
+	h.mu.Unlock()
+
+	for _, topic := range topics { // without the lock, as in handle
+		if h.opts.AllowTopic(c.values, topic) {
+			continue
+		}
+		h.mu.Lock()
+		_, subscribed := c.topics[topic] // not if the browser left it meanwhile
+		if subscribed {
+			h.leave(c, topic)
+		}
+		h.mu.Unlock()
+		if subscribed {
+			h.answer(c, reply{Type: "unsubscribed", Topic: topic, Message: "access revoked"})
 		}
 	}
 }

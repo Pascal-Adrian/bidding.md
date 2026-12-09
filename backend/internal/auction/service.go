@@ -200,15 +200,20 @@ func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record 
 	return a.Details(), nil
 }
 
-// Sell completes the deal at the agreed price (the checkout module calls it once buyer and
-// seller have both confirmed the handover): AwaitingCompletion → Sold, publishing AuctionSold.
-// Selling an auction that is already sold does nothing, so a caller can retry after a failure.
-func (s *Service) Sell(ctx context.Context, auctionID string) error {
+// Sell completes the deal with buyerID at price (the checkout module calls it with its order's
+// buyer and price once both parties have confirmed the handover): AwaitingCompletion → Sold,
+// publishing AuctionSold. A buyer who isn't the auction's current one (a stale order of a
+// buyer who backed out) is ErrNotParty; another price is ErrInvalid. Selling an auction that
+// is already sold to the same buyer does nothing, so a caller can retry after a failure.
+func (s *Service) Sell(ctx context.Context, auctionID, buyerID string, price money.Money) error {
 	_, err := s.change(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
-		if a.State() == StateSold {
+		if buyerID == "" || buyerID != a.details.BuyerID {
+			return fmt.Errorf("%w: %s is not the buyer of auction %s", ErrNotParty, buyerID, auctionID)
+		}
+		if a.State() == StateSold && price == a.details.Price {
 			return nil
 		}
-		return a.Sell(a.details.Price, s.now())
+		return a.Sell(price, s.now())
 	})
 	return err
 }

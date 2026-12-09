@@ -32,13 +32,15 @@ const (
 //
 //	unpaid → pending → paid
 //	                 → failed → pending (a new charge) → …
+//	                 → refunded (paid after the order was cancelled, given back)
 type FeeStatus string
 
 const (
-	FeeUnpaid  FeeStatus = "unpaid"
-	FeePending FeeStatus = "pending"
-	FeePaid    FeeStatus = "paid"
-	FeeFailed  FeeStatus = "failed"
+	FeeUnpaid   FeeStatus = "unpaid"
+	FeePending  FeeStatus = "pending"
+	FeePaid     FeeStatus = "paid"
+	FeeFailed   FeeStatus = "failed"
+	FeeRefunded FeeStatus = "refunded"
 )
 
 // Role is which side of the sale the caller is on.
@@ -211,10 +213,14 @@ type Repository interface {
 	// or replacing a pending charge started before now - ChargeExpiry. ErrConflict otherwise.
 	StartFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error)
 	// SettleFee marks a pending charge paid (the order opens) or failed. ErrNotFound if there
-	// is no pending charge with this ID.
+	// is no pending charge with this ID, or if it would mark a cancelled order's charge paid.
 	SettleFee(ctx context.Context, provider payment.Provider, ref string, status FeeStatus, now time.Time) (Order, error)
+	// RefundFee marks the pending charge of a cancelled order refunded (it was paid and the
+	// facade gave it back). ErrNotFound if there is no such charge.
+	RefundFee(ctx context.Context, provider payment.Provider, ref string, now time.Time) (Order, error)
 	// SettleLateFee records fee (a replaced charge the buyer paid after all) as the order's paid
-	// fee, opening the order like SettleFee. ErrConflict if the fee is paid already.
+	// fee, opening the order like SettleFee. ErrConflict if the fee is paid already or the order
+	// is cancelled.
 	SettleLateFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error)
 	// SetStep ticks or clears step n of role's checklist, while the order is in progress and
 	// role hasn't confirmed. Confirm records role's confirmation once its four steps are done.
@@ -244,10 +250,11 @@ type Converter interface {
 }
 
 // Sales is the auction side of the deal (auction.Service): Sell closes it once the deal is done
-// (AwaitingCompletion → Sold, publishes AuctionSold); BuyerBackOut records that the buyer
+// (AwaitingCompletion → Sold, publishes AuctionSold), refusing a buyer or price that isn't the
+// auction's current deal (auction.ErrNotParty, auction.ErrInvalid); BuyerBackOut records that the buyer
 // withdrew (AwaitingCompletion → BuyerBackedOut, publishes BuyerBackedOut).
 type Sales interface {
-	Sell(ctx context.Context, auctionID string) error
+	Sell(ctx context.Context, auctionID, buyerID string, price money.Money) error
 	BuyerBackOut(ctx context.Context, auctionID, buyerID string) error
 }
 

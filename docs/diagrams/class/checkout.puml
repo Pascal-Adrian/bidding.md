@@ -81,6 +81,7 @@ package checkout {
     pending
     paid
     failed
+    refunded
   }
   enum Role <<string>> {
     buyer
@@ -93,6 +94,7 @@ package checkout {
     +OrderByFeeRef(ctx, provider, ref) (Order, error)
     +StartFee(ctx, id, fee, now) (Order, error)
     +SettleFee(ctx, provider, ref, status, now) (Order, error)
+    +RefundFee(ctx, provider, ref, now) (Order, error)
     +SettleLateFee(ctx, id, fee, now) (Order, error)
     +SetStep(ctx, id, role, n, done, now) (Order, error)
     +Confirm(ctx, id, role, now) (Order, error)
@@ -124,7 +126,7 @@ package checkout {
     +Convert(ctx, m, to) (money.Money, error)
   }
   interface Sales <<interface>> {
-    +Sell(ctx, auctionID) error
+    +Sell(ctx, auctionID, buyerID, price) error
     +BuyerBackOut(ctx, auctionID, buyerID) error
   }
   class Handler {

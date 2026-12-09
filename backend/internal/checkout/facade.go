@@ -138,7 +138,8 @@ func (f *CheckoutFacade) PayFee(ctx context.Context, orderID, userID string, pro
 // charge it is about. Callbacks for unknown, already settled or mismatching charges are logged
 // and ignored (nil), so the provider stops resending them. A callback that fails verification
 // is ErrInvalidWebhook. A paid charge that is no longer the order's (PayFee replaced it) is
-// handled by settleReplaced, so a buyer who paid on an old page never loses the money.
+// handled by settleReplaced, so a buyer who paid on an old page never loses the money. A charge
+// paid after the order was cancelled is refunded (refundCancelled).
 func (f *CheckoutFacade) HandleWebhook(ctx context.Context, provider payment.Provider, header http.Header, body []byte) error {
 	factory, err := f.payments.Get(provider)
 	if err != nil {
@@ -169,6 +170,9 @@ func (f *CheckoutFacade) HandleWebhook(ctx context.Context, provider payment.Pro
 	if ev.Status == payment.StatusSucceeded {
 		status = FeePaid
 	}
+	if status == FeePaid && o.Status == StatusCancelled {
+		return f.refundCancelled(ctx, factory, ev, log)
+	}
 	if _, err := f.orders.SettleFee(ctx, provider, ev.ProviderRef, status, f.now().UTC()); errors.Is(err, ErrNotFound) {
 		// A concurrent callback settled it first, or a new charge replaced it meanwhile.
 		return f.settleReplaced(ctx, factory, ev, log)
@@ -183,8 +187,8 @@ func (f *CheckoutFacade) HandleWebhook(ctx context.Context, provider payment.Pro
 // buyer paid on a payment page whose charge PayFee has since replaced. The provider signed the
 // callback, so its OrderID and Amount are what the buyer really paid for. A failed charge
 // needs nothing. A paid one becomes the order's fee if the fee isn't paid yet; otherwise the
-// buyer paid twice and the late charge is refunded. A failed refund is an error, so the
-// provider sends the callback again.
+// buyer paid twice and the late charge is refunded, as is a charge paid on a cancelled order.
+// A failed refund is an error, so the provider sends the callback again.
 func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent, log *slog.Logger) error {
 	if ev.Status != payment.StatusSucceeded {
 		log.InfoContext(ctx, "payment webhook: a replaced charge failed, ignored", "order", ev.OrderID)
@@ -201,6 +205,9 @@ func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.Pro
 	if d.Fee.Provider == ev.Provider && d.Fee.Ref == ev.ProviderRef && d.Fee.Status != FeePending {
 		return nil // a repeated callback for the current charge, settled already
 	}
+	if d.Status == StatusCancelled { // cancelled after the read in HandleWebhook
+		return f.refundCancelled(ctx, factory, ev, log)
+	}
 	fee := Fee{Status: FeePaid, Amount: ev.Amount, Provider: ev.Provider, Ref: ev.ProviderRef}
 	_, err = f.orders.SettleLateFee(ctx, d.ID, fee, f.now().UTC())
 	if err == nil {
@@ -210,14 +217,42 @@ func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.Pro
 	if !errors.Is(err, ErrConflict) {
 		return err
 	}
-	// The fee was paid by another charge: give this one back.
-	r, err := factory.NewRefunder().Refund(ctx, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
-	if err != nil && !errors.Is(err, payment.ErrRefundTooLarge) { // too large: refunded already
-		log.ErrorContext(ctx, "payment webhook: refund of a second buyer fee failed", "order", d.ID, "amount", ev.Amount, "err", err)
-		return fmt.Errorf("checkout: refund a second buyer fee: %w", err)
+	// The fee was paid by another charge, or the order was cancelled meanwhile: give this one back.
+	refundRef, err := refund(ctx, factory, ev)
+	if err != nil {
+		log.ErrorContext(ctx, "payment webhook: refund of a late buyer fee failed", "order", d.ID, "amount", ev.Amount, "err", err)
+		return err
 	}
-	log.WarnContext(ctx, "buyer fee paid twice, the replaced charge was refunded", "order", d.ID, "amount", ev.Amount, "refund", r.RefundRef)
+	log.WarnContext(ctx, "buyer fee paid twice or after a cancellation, the replaced charge was refunded",
+		"order", d.ID, "amount", ev.Amount, "refund", refundRef)
 	return nil
+}
+
+// refundCancelled gives back a charge paid after its order was cancelled (a moderator closed
+// the deal, or the buyer backed out, while the payment page was open): the deal can't happen,
+// so the platform keeps nothing. The order's pending charge is then recorded as refunded.
+func (f *CheckoutFacade) refundCancelled(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent, log *slog.Logger) error {
+	refundRef, err := refund(ctx, factory, ev)
+	if err != nil {
+		log.ErrorContext(ctx, "payment webhook: refund of a cancelled order's buyer fee failed", "order", ev.OrderID, "amount", ev.Amount, "err", err)
+		return err
+	}
+	// ErrNotFound: recorded by an earlier attempt, or not the order's current charge.
+	if _, err := f.orders.RefundFee(ctx, ev.Provider, ev.ProviderRef, f.now().UTC()); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	log.WarnContext(ctx, "buyer fee paid on a cancelled order, refunded", "order", ev.OrderID, "amount", ev.Amount, "refund", refundRef)
+	return nil
+}
+
+// refund gives a paid charge back in full. A refund that is too large means it was refunded
+// already (a repeated callback), which is fine.
+func refund(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent) (string, error) {
+	r, err := factory.NewRefunder().Refund(ctx, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
+	if err != nil && !errors.Is(err, payment.ErrRefundTooLarge) {
+		return "", fmt.Errorf("checkout: refund a buyer fee: %w", err)
+	}
+	return r.RefundRef, nil
 }
 
 // SetStep ticks (done) or clears step n (1–4) of the caller's checklist.
@@ -272,10 +307,11 @@ func (f *CheckoutFacade) Confirm(ctx context.Context, orderID, userID string) (V
 	return f.view(ctx, d, role), nil
 }
 
-// complete closes the auction, then the order. Sell is idempotent on a sold auction, so after
-// a failure in between the next Confirm finishes the job.
+// complete closes the auction, then the order. Sell is idempotent on an auction sold to this
+// order's buyer, so after a failure in between the next Confirm finishes the job. It refuses an
+// order that isn't the auction's current deal (a stale order of a buyer who backed out).
 func (f *CheckoutFacade) complete(ctx context.Context, o Order) (Order, error) {
-	if err := f.sales.Sell(ctx, o.AuctionID); err != nil {
+	if err := f.sales.Sell(ctx, o.AuctionID, o.BuyerID, o.Price); err != nil {
 		return Order{}, fmt.Errorf("checkout: close the auction: %w", err)
 	}
 	done, err := f.orders.Complete(ctx, o.ID, f.now().UTC())

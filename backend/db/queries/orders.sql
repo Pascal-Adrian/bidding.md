@@ -54,9 +54,9 @@ WHERE id = @id AND status = 'awaiting_fee'
 RETURNING *;
 
 -- name: SettleOrderFee :one
--- The provider's verdict on a pending charge. Paid opens the order (contacts, checklist),
--- unless it was cancelled meanwhile (the fee is still recorded as paid).
--- No row = no such pending charge (unknown, or settled already).
+-- The provider's verdict on a pending charge. Paid opens the order (contacts, checklist).
+-- A cancelled order is never marked paid: the facade refunds that charge (RefundOrderFee).
+-- No row = no such pending charge (unknown, settled already, or paid on a cancelled order).
 UPDATE orders
 SET fee_status  = @fee_status::fee_status,
     fee_paid_at = CASE WHEN @fee_status::fee_status = 'paid' THEN @now::timestamptz END,
@@ -64,19 +64,28 @@ SET fee_status  = @fee_status::fee_status,
                        THEN 'in_progress'::order_status ELSE status END,
     updated_at  = @now
 WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status = 'pending'
+  AND (status <> 'cancelled' OR @fee_status::fee_status <> 'paid')
+RETURNING *;
+
+-- name: RefundOrderFee :one
+-- The pending charge of a cancelled order was paid and the facade refunded it.
+-- No row = no such pending charge on a cancelled order (recorded already).
+UPDATE orders
+SET fee_status = 'refunded', updated_at = @now
+WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status = 'pending' AND status = 'cancelled'
 RETURNING *;
 
 -- name: SettleLateOrderFee :one
 -- A charge that was replaced (StartOrderFee after ChargeExpiry) was paid after all: it becomes
--- the order's fee, as SettleOrderFee would have done, unless the fee is paid already.
--- No row = paid already (the facade refunds the late charge).
+-- the order's fee, as SettleOrderFee would have done, unless the fee is paid already or the
+-- order was cancelled. No row = either of those (the facade refunds the late charge).
 UPDATE orders
 SET fee_status = 'paid', fee_minor = @fee_minor, fee_currency = @fee_currency,
     fee_provider = @provider, fee_ref = @ref, fee_redirect_url = NULL,
     fee_charged_at = COALESCE(fee_charged_at, @now), fee_paid_at = @now,
     status      = CASE WHEN status = 'awaiting_fee' THEN 'in_progress'::order_status ELSE status END,
     updated_at  = @now
-WHERE id = @id AND fee_status <> 'paid'
+WHERE id = @id AND fee_status <> 'paid' AND status <> 'cancelled'
 RETURNING *;
 
 -- name: SetBuyerStep :one

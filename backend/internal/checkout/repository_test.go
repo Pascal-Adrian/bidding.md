@@ -213,6 +213,44 @@ func TestPostgresSettleLateFee(t *testing.T) {
 	}
 }
 
+// TestPostgresPaidAfterCancel: a cancelled order's pending charge is never marked paid, by
+// SettleFee or SettleLateFee; RefundFee records it as refunded, once.
+func TestPostgresPaidAfterCancel(t *testing.T) {
+	tx := newTestTx(t)
+	repo := NewPostgresRepository(tx)
+	f := insertFixture(t, tx)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+	o, err := repo.CreateOrder(ctx, Order{AuctionID: f.auctionID, ListingID: f.listingID, BuyerID: f.buyer,
+		SellerID: f.seller, Price: money.Money{Amount: 1_460_000, Currency: money.EUR},
+		DeadlineAt: at.Add(DealDeadline), CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fee := money.Money{Amount: 43_800, Currency: money.EUR}
+	if _, err := repo.StartFee(ctx, o.ID, Fee{Amount: fee, Provider: payment.MAIB, Ref: "maib-1",
+		RedirectURL: "https://maib.example/pay"}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CancelOpen(ctx, f.auctionID, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	later := at.Add(time.Hour)
+	if _, err := repo.SettleFee(ctx, payment.MAIB, "maib-1", FeePaid, later); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SettleFee(paid) on a cancelled order: %v, want ErrNotFound", err)
+	}
+	if _, err := repo.SettleLateFee(ctx, o.ID, Fee{Amount: fee, Provider: payment.MIA, Ref: "mia-old"}, later); !errors.Is(err, ErrConflict) {
+		t.Errorf("SettleLateFee on a cancelled order: %v, want ErrConflict", err)
+	}
+	got, err := repo.RefundFee(ctx, payment.MAIB, "maib-1", later)
+	if err != nil || got.Fee.Status != FeeRefunded || got.Status != StatusCancelled || !got.Fee.PaidAt.IsZero() {
+		t.Fatalf("RefundFee = %+v, %v; want the cancelled order with the fee refunded", got, err)
+	}
+	if _, err := repo.RefundFee(ctx, payment.MAIB, "maib-1", later); !errors.Is(err, ErrNotFound) {
+		t.Errorf("RefundFee twice: %v, want ErrNotFound", err)
+	}
+}
+
 // TestOrdersConstraints: the CHECKs refuse rows the facade would never write.
 func TestOrdersConstraints(t *testing.T) {
 	tx := newTestTx(t)

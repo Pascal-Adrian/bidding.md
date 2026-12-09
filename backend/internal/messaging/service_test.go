@@ -505,4 +505,14 @@ func TestActRefused(t *testing.T) {
 	if _, err := h.svc.Act(context.Background(), "nope", moderator, ActionRequest{Action: ActionClose}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown thread: %v", err)
 	}
+	// An admin who is a party (the handler lets any admin through) can't moderate their own deal.
+	for _, party := range []string{seller, buyer} {
+		_, err := h.svc.Act(context.Background(), h.thread.ID, party, ActionRequest{Action: ActionWarn, UserID: buyer, Note: "x"})
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s acts on their own deal: %v, want ErrInvalid", party, err)
+		}
+	}
+	if len(h.repo.actions) != 0 || len(h.bus.take()) != 0 {
+		t.Error("a party's action left a trace")
+	}
 }

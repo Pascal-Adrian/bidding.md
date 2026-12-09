@@ -121,7 +121,9 @@ func run(ctx context.Context) error {
 	// topics), messaging pushes new messages (private thread topics, checked against the
 	// caller set by OptionalAuth on /ws). Subscribed before notification, so live updates are
 	// queued first for the events both receive. KeepOpen closes a logged-in connection once
-	// its session ends (logout, suspension), so it stops getting private thread messages.
+	// its session ends (logout, suspension), so it stops getting private thread messages; the
+	// hub also asks AllowTopic again on every ping and drops a thread topic the user may no
+	// longer see (admin role revoked).
 	hub, err := ws.NewHub(logger, ws.Options{
 		AllowTopic: func(ctx context.Context, topic string) bool {
 			return live.AllowTopic(ctx, topic) || messages.AllowTopic(ctx, topic)

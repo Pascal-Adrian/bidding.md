@@ -66,7 +66,7 @@ package auction {
     +AcceptBid(ctx, auctionID, place PlaceFunc) (Details, error)
     +BuyNow(ctx, auctionID, buyerID, record PlaceFunc) (Details, error)
     +AcceptRetraction(ctx, auctionID, retract PlaceFunc) (Details, error)
-    +Sell(ctx, auctionID) error
+    +Sell(ctx, auctionID, buyerID, price) error
     +Deal(ctx, auctionID, userID) (Deal, error)
     +MakeOffer(ctx, auctionID, userID, amount) (Deal, error)
     +Accept / Decline(ctx, auctionID, userID) (Deal, error)
