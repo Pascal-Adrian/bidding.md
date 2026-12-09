@@ -65,7 +65,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 }
 
 const suspendUser = `-- name: SuspendUser :execrows
-UPDATE users SET suspended_until = $1 WHERE id = $2
+UPDATE users SET suspended_until = GREATEST(suspended_until, $1::timestamptz) WHERE id = $2
 `
 
 type SuspendUserParams struct {
@@ -73,7 +73,8 @@ type SuspendUserParams struct {
 	ID    pgtype.UUID
 }
 
-// Suspends the user until @until (a later suspension replaces an earlier one).
+// Suspends the user until @until, or keeps a running suspension that lasts longer: a shorter
+// suspension never cuts a longer one.
 func (q *Queries) SuspendUser(ctx context.Context, arg SuspendUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, suspendUser, arg.Until, arg.ID)
 	if err != nil {

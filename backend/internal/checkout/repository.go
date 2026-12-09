@@ -143,6 +143,22 @@ func (r *PostgresRepository) SettleFee(ctx context.Context, provider payment.Pro
 	return toOrder(row), nil
 }
 
+func (r *PostgresRepository) SettleLateFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error) {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return Order{}, err
+	}
+	row, err := r.q.SettleLateOrderFee(ctx, dbgen.SettleLateOrderFeeParams{
+		FeeMinor:    pgtype.Int8{Int64: fee.Amount.Amount, Valid: true},
+		FeeCurrency: dbgen.NullCurrencyCode{CurrencyCode: dbgen.CurrencyCode(fee.Amount.Currency), Valid: true},
+		Provider:    text(string(fee.Provider)), Ref: text(fee.Ref), Now: timestamptz(now), ID: uid,
+	})
+	if err != nil {
+		return Order{}, conflict(err, "settle late fee")
+	}
+	return toOrder(row), nil
+}
+
 func (r *PostgresRepository) SetStep(ctx context.Context, id string, role Role, n int, done bool, now time.Time) (Order, error) {
 	uid, err := parseUUID(id)
 	if err != nil {

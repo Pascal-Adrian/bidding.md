@@ -49,13 +49,14 @@ VALUES (@thread_id, @author_id, @author_role, @body, @created_at)
 RETURNING *;
 
 -- name: ListMessages :many
--- The thread's messages, oldest first (deal threads are short; capped at 500), each with how
--- many times it was reported.
+-- The thread's newest 500 messages (deal threads are short), newest first so the cap drops the
+-- oldest ones, never the latest; the repository reverses them to oldest first. Each comes with
+-- how many times it was reported.
 SELECT sqlc.embed(m),
        (SELECT count(*) FROM message_reports r WHERE r.message_id = m.id)::int AS report_count
 FROM messages m
 WHERE m.thread_id = @thread_id
-ORDER BY m.created_at, m.id
+ORDER BY m.created_at DESC, m.id DESC
 LIMIT 500;
 
 -- name: GetMessage :one

@@ -29,7 +29,8 @@ import (
 //	negotiation         makeOffer, extend → negotiation      accept → awaitingCompletion
 //	                    decline, expire, markUnsold → unsold
 //	buyerBackedOut      offerSecondChance → secondChanceOffer    markUnsold → unsold
-//	secondChanceOffer   accept → awaitingCompletion
+//	secondChanceOffer   accept → awaitingCompletion (below the reserve: the first of bidder
+//	                      and seller to accept → secondChanceOffer, the second → awaitingCompletion)
 //	                    decline, expire, markUnsold → unsold
 //	unsold              relist → relisted
 //	sold, relisted, cancelled: final, nothing allowed
@@ -250,6 +251,9 @@ func (negotiation) makeOffer(a *Auction, byID string, amount money.Money, now ti
 	if err := a.checkParty(byID); err != nil {
 		return err
 	}
+	if err := checkDeadline(a, now); err != nil {
+		return err
+	}
 	if err := a.checkAmount(amount); err != nil {
 		return err
 	}
@@ -267,6 +271,9 @@ func (negotiation) makeOffer(a *Auction, byID string, amount money.Money, now ti
 func (negotiation) accept(a *Auction, userID string, now time.Time) error {
 	d := a.details
 	if err := a.checkParty(userID); err != nil {
+		return err
+	}
+	if err := checkDeadline(a, now); err != nil {
 		return err
 	}
 	price := d.Offer
@@ -287,18 +294,26 @@ func (negotiation) decline(a *Auction, userID string, now time.Time) error {
 	if err := a.checkParty(userID); err != nil {
 		return err
 	}
+	if err := checkDeadline(a, now); err != nil {
+		return err
+	}
 	markUnsold(a, now, UnsoldDeclined, userID)
 	return nil
 }
 
 func (negotiation) expire(a *Auction, now time.Time) error { return expire(a, now) }
 
-// extend: a moderator gives the negotiation more time, from its current deadline.
+// extend: a moderator gives the negotiation more time, from its current deadline or, if that
+// has passed already (the scheduler hasn't closed it yet), from now.
 func (negotiation) extend(a *Auction, by time.Duration, now time.Time) error {
 	if by <= 0 || by > MaxNegotiationExtension {
 		return fmt.Errorf("%w: extend by up to %s", ErrInvalid, MaxNegotiationExtension)
 	}
-	a.details.DeadlineAt = a.details.DeadlineAt.Add(by)
+	from := a.details.DeadlineAt
+	if now.After(from) {
+		from = now
+	}
+	a.details.DeadlineAt = from.Add(by)
 	a.moveTo(negotiation{}, NegotiationExtended{Ref: a.ref(), DeadlineAt: a.details.DeadlineAt, At: now})
 	return nil
 }
@@ -326,7 +341,7 @@ func (buyerBackedOut) offerSecondChance(a *Auction, bidderID string, amount mone
 	a.details.Price = amount
 	a.details.DeadlineAt = now.Add(SecondChanceWindow)
 	a.moveTo(secondChanceOffer{}, SecondChanceOffered{Ref: a.ref(), BidderID: bidderID, Amount: amount,
-		DeadlineAt: a.details.DeadlineAt, At: now})
+		SellerMustAccept: a.details.SellerMustAccept(), DeadlineAt: a.details.DeadlineAt, At: now})
 	return nil
 }
 
@@ -339,20 +354,59 @@ type secondChanceOffer struct{ refuseAll }
 
 func (secondChanceOffer) Name() StateName { return StateSecondChanceOffer }
 
-// accept: only the bidder the offer went to, at the offered price.
+// accept: the bidder the offer went to, at the offered price. If that price is below the
+// hidden reserve (Details.SellerMustAccept), the seller must accept too: whoever accepts first
+// is recorded as the standing offer (Offer, OfferBy) and the deal is won when the other one
+// accepts. At or above the reserve, or without one, the seller is bound and the bidder alone
+// decides.
 func (secondChanceOffer) accept(a *Auction, userID string, now time.Time) error {
-	if userID != a.details.BuyerID {
-		return fmt.Errorf("%w: the offer went to another bidder", ErrNotParty)
+	d := a.details
+	if err := checkSecondChanceParty(a, userID); err != nil {
+		return err
 	}
-	win(a, a.details.Price, now)
+	if err := checkDeadline(a, now); err != nil {
+		return err
+	}
+	if !d.SellerMustAccept() {
+		if userID != d.BuyerID {
+			return fmt.Errorf("%w: only the bidder accepts this offer", ErrInvalid)
+		}
+		win(a, d.Price, now)
+		return nil
+	}
+	switch d.OfferBy {
+	case "":
+		a.details.Offer, a.details.OfferBy = d.Price, userID
+		a.moveTo(secondChanceOffer{}, SecondChanceAccepted{Ref: a.ref(), BidderID: d.BuyerID, ByID: userID,
+			Amount: d.Price, DeadlineAt: d.DeadlineAt, At: now})
+		return nil
+	case userID:
+		return fmt.Errorf("%w: you have accepted already; waiting for the other party", ErrInvalid)
+	}
+	win(a, d.Price, now)
 	return nil
 }
 
+// decline: the bidder, or the seller when the seller must accept too.
 func (secondChanceOffer) decline(a *Auction, userID string, now time.Time) error {
-	if userID != a.details.BuyerID {
-		return fmt.Errorf("%w: the offer went to another bidder", ErrNotParty)
+	if err := checkSecondChanceParty(a, userID); err != nil {
+		return err
+	}
+	if userID == a.details.SellerID && !a.details.SellerMustAccept() {
+		return fmt.Errorf("%w: the offer is at or above your reserve; only the bidder can decline", ErrInvalid)
+	}
+	if err := checkDeadline(a, now); err != nil {
+		return err
 	}
 	markUnsold(a, now, UnsoldDeclined, userID)
+	return nil
+}
+
+// checkSecondChanceParty: the bidder the offer went to, or the seller.
+func checkSecondChanceParty(a *Auction, userID string) error {
+	if err := a.checkParty(userID); err != nil {
+		return fmt.Errorf("%w: the offer went to another bidder", ErrNotParty)
+	}
 	return nil
 }
 
@@ -411,6 +465,15 @@ func expire(a *Auction, now time.Time) error {
 		return fmt.Errorf("%w: open until %s", ErrTooEarly, a.details.DeadlineAt.Format(time.RFC3339))
 	}
 	markUnsold(a, now, UnsoldExpired, "")
+	return nil
+}
+
+// checkDeadline refuses a party's move once the deal's deadline has passed: the deal has
+// lapsed, even if the scheduler hasn't moved it to Unsold yet (it expires it on its next run).
+func checkDeadline(a *Auction, now time.Time) error {
+	if !now.Before(a.details.DeadlineAt) {
+		return fmt.Errorf("%w: it lapsed at %s", ErrDealExpired, a.details.DeadlineAt.Format(time.RFC3339))
+	}
 	return nil
 }
 

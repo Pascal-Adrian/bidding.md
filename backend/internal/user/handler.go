@@ -261,7 +261,9 @@ func (h *Handler) RequireAuth(next http.Handler) http.Handler {
 
 // OptionalAuth is RequireAuth for public routes that serve more to a logged-in caller (GET
 // /ws: private topics). With a valid session it puts the caller's auth.Identity in the request
-// context; without one the request goes on anonymous.
+// context, and an auth.RecheckFunc that checks the same session again later (a WebSocket
+// outlives the request: the user may log out or be suspended meanwhile). Without a valid
+// session the request goes on anonymous.
 func (h *Handler) OptionalAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(SessionCookie)
@@ -277,8 +279,30 @@ func (h *Handler) OptionalAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(auth.NewContext(r.Context(), identityOf(u))))
+		ctx := auth.NewContext(r.Context(), identityOf(u))
+		next.ServeHTTP(w, r.WithContext(auth.WithRecheck(ctx, h.recheck(c.Value, identityOf(u)))))
 	})
+}
+
+// recheckTimeout bounds one session check of a long-lived connection.
+const recheckTimeout = 3 * time.Second
+
+// recheck returns the auth.RecheckFunc for the session behind token. A database error keeps
+// the last identity (logged): a hiccup must not drop every open WebSocket.
+func (h *Handler) recheck(token string, last auth.Identity) auth.RecheckFunc {
+	return func(ctx context.Context) (auth.Identity, bool) {
+		ctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+		defer cancel()
+		u, err := h.svc.Authenticate(ctx, token)
+		switch {
+		case errors.Is(err, ErrUnauthenticated):
+			return auth.Identity{}, false
+		case err != nil:
+			h.logger.ErrorContext(ctx, "recheck session", "err", err)
+			return last, true
+		}
+		return identityOf(u), true
+	}
 }
 
 // identityOf is what other modules learn about the caller.

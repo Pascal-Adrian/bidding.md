@@ -72,8 +72,10 @@ type dealResponse struct {
 	Currency   money.Currency `json:"currency"`
 	Price      int64          `json:"price"` // the high bid in a negotiation, else the offered or agreed price
 	ReserveMet bool           `json:"reserveMet"`
-	Offer      *offerResponse `json:"offer"`               // negotiation: the standing offer, null if none
+	Offer      *offerResponse `json:"offer"`               // negotiation: the standing offer; second chance: who accepted first; null if none
 	DeadlineAt time.Time      `json:"deadlineAt,omitzero"` // negotiation / second-chance offer
+	// SellerMustAccept: a second-chance offer below the reserve, which the seller must accept too.
+	SellerMustAccept bool `json:"sellerMustAccept"`
 }
 
 type offerResponse struct {
@@ -85,6 +87,7 @@ func toDealResponse(d Deal) dealResponse {
 	r := dealResponse{
 		AuctionID: d.ID, ListingID: d.ListingID, State: d.State, Role: d.Role, Currency: d.Currency,
 		Price: d.Price.Amount, ReserveMet: d.ReserveMet, DeadlineAt: d.DeadlineAt,
+		SellerMustAccept: d.State == StateSecondChanceOffer && d.SellerMustAccept(),
 	}
 	if d.OfferBy != "" {
 		by := RoleBuyer
@@ -177,6 +180,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		// The offer or acceptance doesn't fit the deal (below the high bid, own offer, …).
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "deal_refused",
 			Message: strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")})
+	case errors.Is(err, ErrDealExpired):
+		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "deal_expired", Message: "the deal has lapsed"})
 	case errors.Is(err, ErrNoNextBidder):
 		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "no_next_bidder", Message: "no other bidder to offer the car to; mark it unsold"})
 	case errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrTooEarly):

@@ -25,6 +25,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/mia"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/paynet"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -119,10 +120,18 @@ func run(ctx context.Context) error {
 	// Live updates: the hub serves GET /ws; live pushes auction events into it (public
 	// topics), messaging pushes new messages (private thread topics, checked against the
 	// caller set by OptionalAuth on /ws). Subscribed before notification, so live updates are
-	// queued first for the events both receive.
+	// queued first for the events both receive. KeepOpen closes a logged-in connection once
+	// its session ends (logout, suspension), so it stops getting private thread messages.
 	hub, err := ws.NewHub(logger, ws.Options{
 		AllowTopic: func(ctx context.Context, topic string) bool {
 			return live.AllowTopic(ctx, topic) || messages.AllowTopic(ctx, topic)
+		},
+		KeepOpen: func(ctx context.Context) bool {
+			if _, loggedIn := auth.FromContext(ctx); !loggedIn {
+				return true // anonymous: public topics only, nothing to end
+			}
+			_, ok := auth.Recheck(ctx)
+			return ok
 		},
 		OriginPatterns: cfg.CORSAllowedOrigins,
 	})

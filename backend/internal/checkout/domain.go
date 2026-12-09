@@ -213,6 +213,9 @@ type Repository interface {
 	// SettleFee marks a pending charge paid (the order opens) or failed. ErrNotFound if there
 	// is no pending charge with this ID.
 	SettleFee(ctx context.Context, provider payment.Provider, ref string, status FeeStatus, now time.Time) (Order, error)
+	// SettleLateFee records fee (a replaced charge the buyer paid after all) as the order's paid
+	// fee, opening the order like SettleFee. ErrConflict if the fee is paid already.
+	SettleLateFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error)
 	// SetStep ticks or clears step n of role's checklist, while the order is in progress and
 	// role hasn't confirmed. Confirm records role's confirmation once its four steps are done.
 	// Complete closes an order both confirmed. All three return ErrConflict when the order is

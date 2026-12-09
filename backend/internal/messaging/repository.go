@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -132,6 +133,7 @@ func (r *PostgresRepository) Messages(ctx context.Context, threadID string) ([]M
 	for i, row := range rows {
 		msgs[i] = toMessage(row.Message, int(row.ReportCount))
 	}
+	slices.Reverse(msgs) // the query returns the newest first, so its cap drops the oldest
 	return msgs, nil
 }
 

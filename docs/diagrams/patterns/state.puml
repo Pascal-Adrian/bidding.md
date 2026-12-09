@@ -116,7 +116,10 @@ package "ConcreteStates (only the operations each one allows)" {
 note bottom of negotiation
   accept on negotiation: the other party's offer
   (or the high bid, by the seller); on
-  secondChanceOffer: only its bidder.
+  secondChanceOffer: its bidder, and below the
+  reserve also the seller (the first acceptance
+  stays in secondChanceOffer). Both refuse a move
+  past the deadline (ErrDealExpired).
   Same operation, different behaviour per state.
 end note
 note bottom of refuseAll

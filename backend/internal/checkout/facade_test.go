@@ -166,6 +166,21 @@ func (r *fakeRepo) SettleFee(_ context.Context, p payment.Provider, ref string, 
 	return o, err
 }
 
+// SettleLateFee mirrors SettleLateOrderFee.
+func (r *fakeRepo) SettleLateFee(_ context.Context, id string, fee Fee, now time.Time) (Order, error) {
+	return r.change(id, func(o *Order) bool { return o.Fee.Status != FeePaid }, func(o *Order) {
+		if o.Fee.ChargedAt.IsZero() {
+			o.Fee.ChargedAt = now
+		}
+		chargedAt := o.Fee.ChargedAt
+		o.Fee = fee
+		o.Fee.Status, o.Fee.ChargedAt, o.Fee.PaidAt = FeePaid, chargedAt, now
+		if o.Status == StatusAwaitingFee {
+			o.Status = StatusInProgress
+		}
+	})
+}
+
 func (r *fakeRepo) SetStep(_ context.Context, id string, role Role, n int, done bool, _ time.Time) (Order, error) {
 	return r.change(id, func(o *Order) bool {
 		return o.Status == StatusInProgress && o.confirmedAt(role).IsZero()
@@ -413,17 +428,72 @@ func TestPayFeeRules(t *testing.T) {
 		t.Errorf("after ChargeExpiry: %+v, %v; want a new MIA charge", fresh, err)
 	}
 
-	// The old MAIB charge completes late: unknown now, ignored, the new charge stays pending.
-	header, body, _ := h.complete[payment.MAIB](first.Ref, true)
-	if err := h.f.HandleWebhook(ctx, payment.MAIB, header, body); err != nil {
-		t.Errorf("late webhook: %v, want ignored", err)
+	// What happens when the replaced charge is paid anyway: TestReplacedChargePaid.
+}
+
+// TestReplacedChargePaid: the buyer pays on payment pages whose charges PayFee has replaced.
+// A failed one changes nothing; a paid one becomes the fee; one paid after that is refunded.
+func TestReplacedChargePaid(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	ctx := context.Background()
+
+	// Three charges, each replacing the one before after ChargeExpiry.
+	var charges []Fee
+	for _, p := range []payment.Provider{payment.MAIB, payment.Paynet, payment.MIA} {
+		fee, err := h.f.PayFee(ctx, o.ID, buyerID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		charges = append(charges, fee)
+		h.now = h.now.Add(ChargeExpiry + time.Second)
 	}
-	header, body, _ = h.complete[payment.MIA](fresh.Ref, true)
-	if err := h.f.HandleWebhook(ctx, payment.MIA, header, body); err != nil {
-		t.Fatal(err)
+	failed, late, current := charges[0], charges[1], charges[2]
+	settle := func(fee Fee, paid bool) {
+		t.Helper()
+		header, body, err := h.complete[fee.Provider](fee.Ref, paid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // the provider resends: nothing happens twice
+			if err := h.f.HandleWebhook(ctx, fee.Provider, header, body); err != nil {
+				t.Fatalf("webhook for %s: %v", fee.Ref, err)
+			}
+		}
 	}
-	if _, err := h.f.PayFee(ctx, o.ID, buyerID, payment.MAIB); !errors.Is(err, ErrFeeAlreadyPaid) {
-		t.Errorf("paying twice: %v, want ErrFeeAlreadyPaid", err)
+
+	settle(failed, false)
+	if d, _ := h.repo.Details(ctx, o.ID); d.Fee.Ref != current.Ref || d.Fee.Status != FeePending {
+		t.Fatalf("after a failed replaced charge: %+v", d.Fee)
+	}
+
+	settle(late, true)
+	d, _ := h.repo.Details(ctx, o.ID)
+	if d.Fee.Status != FeePaid || d.Fee.Provider != late.Provider || d.Fee.Ref != late.Ref ||
+		d.Fee.Amount != late.Amount || d.Status != StatusInProgress || d.Fee.PaidAt.IsZero() {
+		t.Fatalf("after a paid replaced charge: order %s, fee %+v", d.Status, d.Fee)
+	}
+
+	settle(current, true) // the buyer paid twice
+	_, err := h.f.payments[current.Provider].NewRefunder().Refund(ctx, payment.RefundRequest{
+		ProviderRef: current.Ref, Amount: money.Money{Amount: 1, Currency: current.Amount.Currency}})
+	if !errors.Is(err, payment.ErrRefundTooLarge) {
+		t.Errorf("refund what is left of the second payment: %v, want ErrRefundTooLarge (refunded in full)", err)
+	}
+	if d, _ := h.repo.Details(ctx, o.ID); d.Fee.Ref != late.Ref || d.Fee.Status != FeePaid {
+		t.Errorf("fee after the refund: %+v", d.Fee)
+	}
+}
+
+// TestStartOtherBuyersOpenOrder: a second-chance AuctionWon while the previous buyer's order is
+// still open (not cancelled yet) doesn't hand that order to the new buyer.
+func TestStartOtherBuyersOpenOrder(t *testing.T) {
+	h := newHarness(t)
+	h.start(t)
+	e := won()
+	e.BuyerID = "buyer-2"
+	if _, err := h.f.Start(context.Background(), e); !errors.Is(err, ErrConflict) {
+		t.Errorf("Start for another buyer: %v, want ErrConflict", err)
 	}
 }
 

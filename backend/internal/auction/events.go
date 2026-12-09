@@ -112,16 +112,32 @@ type BuyerBackedOut struct {
 func (BuyerBackedOut) EventName() string { return "auction.buyer_backed_out" }
 
 // SecondChanceOffered: BuyerBackedOut → SecondChanceOffer, open until DeadlineAt.
-// Subscriber: notification (to the next bidder).
+// SellerMustAccept: the price is below the hidden reserve, so the seller must accept too.
+// Subscriber: notification (to the next bidder); planned: notification to the seller.
 type SecondChanceOffered struct {
 	Ref
+	BidderID         string
+	Amount           money.Money
+	SellerMustAccept bool
+	DeadlineAt       time.Time
+	At               time.Time
+}
+
+func (SecondChanceOffered) EventName() string { return "auction.second_chance_offered" }
+
+// SecondChanceAccepted: SecondChanceOffer → SecondChanceOffer, the first of the bidder and the
+// seller accepted an offer below the reserve (ByID); the deal is won when the other accepts.
+// Planned subscriber: notification (to the other party).
+type SecondChanceAccepted struct {
+	Ref
 	BidderID   string
+	ByID       string
 	Amount     money.Money
 	DeadlineAt time.Time
 	At         time.Time
 }
 
-func (SecondChanceOffered) EventName() string { return "auction.second_chance_offered" }
+func (SecondChanceAccepted) EventName() string { return "auction.second_chance_accepted" }
 
 // AuctionSold: AwaitingCompletion → Sold, when both parties confirmed the handover. Subscribers:
 // notification (buyer and seller); planned: messaging, user (lifts the new-account bid limit).

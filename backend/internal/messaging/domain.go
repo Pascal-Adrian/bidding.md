@@ -164,7 +164,7 @@ type Repository interface {
 	FlagOverdue(ctx context.Context, auctionID, buyerID string, now time.Time) error
 
 	AddMessage(ctx context.Context, m Message) (Message, error)
-	// Messages returns the thread's messages, oldest first, with Reports.
+	// Messages returns the thread's newest 500 messages, oldest first, with Reports.
 	Messages(ctx context.Context, threadID string) ([]Message, error)
 	// Message returns ErrNotFound for an unknown (or malformed) ID.
 	Message(ctx context.Context, id string) (Message, error)

@@ -24,6 +24,7 @@ package checkout {
     +BackOut(ctx, orderID, userID) (View, error)
     +Subscribe(sub eventbus.Subscriber) error
     -complete(ctx, o Order) (Order, error)
+    -settleReplaced(ctx, factory, ev, log) error
     -feeEUR(ctx, d Details) (money.Money, error)
     -view(ctx, d Details, role Role) View
   }
@@ -92,6 +93,7 @@ package checkout {
     +OrderByFeeRef(ctx, provider, ref) (Order, error)
     +StartFee(ctx, id, fee, now) (Order, error)
     +SettleFee(ctx, provider, ref, status, now) (Order, error)
+    +SettleLateFee(ctx, id, fee, now) (Order, error)
     +SetStep(ctx, id, role, n, done, now) (Order, error)
     +Confirm(ctx, id, role, now) (Order, error)
     +Complete(ctx, id, now) (Order, error)

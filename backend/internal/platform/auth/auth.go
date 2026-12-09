@@ -40,6 +40,29 @@ func FromContext(ctx context.Context) (id Identity, ok bool) {
 	return id, ok
 }
 
+// recheckKey holds a RecheckFunc; unexported like ctxKey.
+type recheckKey struct{}
+
+// RecheckFunc reads the caller's identity again. ok is false once the session behind the
+// request has ended (logout, suspension, expiry).
+type RecheckFunc func(ctx context.Context) (id Identity, ok bool)
+
+// WithRecheck returns a copy of ctx that carries fn. A connection that outlives its request
+// (GET /ws) keeps the request's values, so the identity in it can be stale; fn tells what it
+// is now.
+func WithRecheck(ctx context.Context, fn RecheckFunc) context.Context {
+	return context.WithValue(ctx, recheckKey{}, fn)
+}
+
+// Recheck returns the caller's identity as it is now: the answer of the RecheckFunc stored by
+// WithRecheck, or FromContext when there is none (an ordinary request, or an anonymous one).
+func Recheck(ctx context.Context) (Identity, bool) {
+	if fn, ok := ctx.Value(recheckKey{}).(RecheckFunc); ok {
+		return fn(ctx)
+	}
+	return FromContext(ctx)
+}
+
 // RequireRole lets a request through only if its identity has one of roles: 401 without an
 // identity, 403 with the wrong role. Use it after the user module's RequireAuth.
 func RequireRole(roles ...string) func(http.Handler) http.Handler {

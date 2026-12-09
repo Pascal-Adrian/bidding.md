@@ -77,8 +77,10 @@ var ops = map[string]func(a *Auction) error{
 	"decline": func(a *Auction) error { return a.Decline(a.Details().BuyerID, a.Details().EndsAt) },
 	"expire":  func(a *Auction) error { return a.Expire(a.Details().DeadlineAt) },
 	"extend":  func(a *Auction) error { return a.ExtendNegotiation(24*time.Hour, a.Details().EndsAt) },
+	// offerSecondChance: at the reserve, so the bidder alone decides (TestSecondChanceOffer
+	// covers an offer below it).
 	"offerSecondChance": func(a *Auction) error {
-		return a.OfferSecondChance(nextBidder, money.Money{Amount: 1_100_000, Currency: money.EUR}, a.Details().EndsAt)
+		return a.OfferSecondChance(nextBidder, eur(reserveMinor), a.Details().EndsAt)
 	},
 	"markUnsold":    func(a *Auction) error { return a.MarkUnsold(a.Details().EndsAt) },
 	"buyNow":        func(a *Auction) error { return a.BuyNow(highBidder, a.Details().StartsAt.Add(time.Hour)) },
@@ -705,31 +707,38 @@ func TestExtendNegotiation(t *testing.T) {
 	}
 }
 
-// TestSecondChanceOffer: only the next bidder answers it; accepting goes to checkout at the
-// offered price, and that buyer can back out in turn.
+// TestSecondChanceOffer: at or above the reserve only the next bidder answers it (the seller
+// is bound); accepting goes to checkout at the offered price, and that buyer can back out in
+// turn.
 func TestSecondChanceOffer(t *testing.T) {
-	offered := func(t *testing.T) *Auction {
+	offered := func(t *testing.T, amount int64) *Auction {
 		a := auctionIn(t, StateBuyerBackedOut)
-		if err := a.OfferSecondChance(nextBidder, eur(1_100_000), endsAt); err != nil {
+		if err := a.OfferSecondChance(nextBidder, eur(amount), endsAt); err != nil {
 			t.Fatal(err)
 		}
-		a.TakeEvents()
+		if e, ok := a.TakeEvents()[0].(SecondChanceOffered); !ok || e.SellerMustAccept != (amount < reserveMinor) {
+			t.Fatalf("event %+v, want SellerMustAccept = %v", e, amount < reserveMinor)
+		}
 		return a
 	}
 
-	a := offered(t)
-	for _, who := range []string{highBidder, seller} {
-		if err := a.Accept(who, endsAt); !errors.Is(err, ErrNotParty) {
-			t.Errorf("accept by %s: %v, want ErrNotParty", who, err)
-		}
-		if err := a.Decline(who, endsAt); !errors.Is(err, ErrNotParty) {
-			t.Errorf("decline by %s: %v, want ErrNotParty", who, err)
-		}
+	a := offered(t, reserveMinor)
+	if err := a.Accept(highBidder, endsAt); !errors.Is(err, ErrNotParty) {
+		t.Errorf("accept by the old buyer: %v, want ErrNotParty", err)
+	}
+	if err := a.Decline(highBidder, endsAt); !errors.Is(err, ErrNotParty) {
+		t.Errorf("decline by the old buyer: %v, want ErrNotParty", err)
+	}
+	if err := a.Accept(seller, endsAt); !errors.Is(err, ErrInvalid) {
+		t.Errorf("accept by the seller at the reserve: %v, want ErrInvalid", err)
+	}
+	if err := a.Decline(seller, endsAt); !errors.Is(err, ErrInvalid) {
+		t.Errorf("decline by the seller at the reserve: %v, want ErrInvalid", err)
 	}
 	if err := a.Accept(nextBidder, endsAt); err != nil || a.State() != StateAwaitingCompletion {
 		t.Fatalf("accept: %v, state %s", err, a.State())
 	}
-	if won, ok := a.TakeEvents()[0].(AuctionWon); !ok || won.BuyerID != nextBidder || won.Amount != eur(1_100_000) {
+	if won, ok := a.TakeEvents()[0].(AuctionWon); !ok || won.BuyerID != nextBidder || won.Amount != eur(reserveMinor) {
 		t.Errorf("event %+v, want AuctionWon to the next bidder at the offer", won)
 	}
 	if err := a.BackOut(true, endsAt); err != nil || a.State() != StateBuyerBackedOut {
@@ -739,8 +748,104 @@ func TestSecondChanceOffer(t *testing.T) {
 		t.Errorf("event %+v, want BuyerBackedOut of the next bidder by a moderator", b)
 	}
 
-	a = offered(t)
+	a = offered(t, reserveMinor)
 	if err := a.Decline(nextBidder, endsAt); err != nil || a.State() != StateUnsold {
 		t.Fatalf("decline: %v, state %s", err, a.State())
+	}
+}
+
+// TestSecondChanceBelowReserve: an offer below the hidden reserve needs both the bidder and
+// the seller, in either order; either of them may decline it.
+func TestSecondChanceBelowReserve(t *testing.T) {
+	const below = reserveMinor - 100_000
+	offered := func(t *testing.T) *Auction {
+		a := auctionIn(t, StateBuyerBackedOut)
+		if err := a.OfferSecondChance(nextBidder, eur(below), endsAt); err != nil {
+			t.Fatal(err)
+		}
+		a.TakeEvents()
+		return a
+	}
+	for _, order := range [][2]string{{nextBidder, seller}, {seller, nextBidder}} {
+		first, second := order[0], order[1]
+		t.Run(first+" first", func(t *testing.T) {
+			a := offered(t)
+			if err := a.Accept(first, endsAt); err != nil || a.State() != StateSecondChanceOffer {
+				t.Fatalf("first accept: %v, state %s", err, a.State())
+			}
+			e, ok := a.TakeEvents()[0].(SecondChanceAccepted)
+			if !ok || e.ByID != first || e.BidderID != nextBidder || e.Amount != eur(below) {
+				t.Errorf("event %+v, want SecondChanceAccepted by %s", e, first)
+			}
+			if d := a.Details(); d.OfferBy != first || d.Offer != eur(below) {
+				t.Errorf("standing acceptance %s by %q", d.Offer, d.OfferBy)
+			}
+			if err := a.Accept(first, endsAt); !errors.Is(err, ErrInvalid) {
+				t.Errorf("accept twice: %v, want ErrInvalid", err)
+			}
+			if err := a.Accept(second, endsAt); err != nil || a.State() != StateAwaitingCompletion {
+				t.Fatalf("second accept: %v, state %s", err, a.State())
+			}
+			won, ok := a.TakeEvents()[0].(AuctionWon)
+			if !ok || won.BuyerID != nextBidder || won.Amount != eur(below) || a.Details().OfferBy != "" {
+				t.Errorf("event %+v, offer by %q; want AuctionWon to the next bidder", won, a.Details().OfferBy)
+			}
+		})
+	}
+	a := offered(t)
+	if err := a.Decline(seller, endsAt); err != nil || a.State() != StateUnsold {
+		t.Fatalf("seller declines: %v, state %s", err, a.State())
+	}
+	if u, ok := a.TakeEvents()[0].(AuctionUnsold); !ok || u.Reason != UnsoldDeclined || u.ByID != seller {
+		t.Errorf("event %+v, want AuctionUnsold declined by the seller", u)
+	}
+}
+
+// TestDealDeadline: once a negotiation's or second-chance offer's deadline has passed, the
+// parties can no longer act (ErrDealExpired) even if the scheduler hasn't expired it yet.
+func TestDealDeadline(t *testing.T) {
+	negotiation := func(t *testing.T) *Auction { return auctionIn(t, StateNegotiation) }
+	secondChance := func(t *testing.T) *Auction { return auctionIn(t, StateSecondChanceOffer) }
+	tests := []struct {
+		name  string
+		reach func(t *testing.T) *Auction
+		op    func(a *Auction, at time.Time) error
+	}{
+		{"negotiation offer", negotiation, func(a *Auction, at time.Time) error {
+			return a.MakeOffer(highBidder, eur(a.Details().Price.Amount+10_000), at)
+		}},
+		{"negotiation accept", negotiation, func(a *Auction, at time.Time) error { return a.Accept(seller, at) }},
+		{"negotiation decline", negotiation, func(a *Auction, at time.Time) error { return a.Decline(highBidder, at) }},
+		{"second chance accept", secondChance, func(a *Auction, at time.Time) error { return a.Accept(nextBidder, at) }},
+		{"second chance decline", secondChance, func(a *Auction, at time.Time) error { return a.Decline(nextBidder, at) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := tt.reach(t)
+			deadline := a.Details().DeadlineAt
+			before := a.State()
+			if err := tt.op(a, deadline); !errors.Is(err, ErrDealExpired) || a.State() != before {
+				t.Fatalf("at the deadline: %v, state %s; want ErrDealExpired, %s", err, a.State(), before)
+			}
+			if err := tt.op(a, deadline.Add(-time.Second)); err != nil {
+				t.Errorf("a second before: %v", err)
+			}
+		})
+	}
+}
+
+// TestExtendAfterDeadline: extending a negotiation whose deadline has already passed counts
+// from now, so the moderator's extra time is real.
+func TestExtendAfterDeadline(t *testing.T) {
+	a := auctionIn(t, StateNegotiation)
+	now := a.Details().DeadlineAt.Add(5 * time.Hour)
+	if err := a.ExtendNegotiation(2*time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+	if want := now.Add(2 * time.Hour); !a.Details().DeadlineAt.Equal(want) {
+		t.Errorf("deadline %s, want %s", a.Details().DeadlineAt, want)
+	}
+	if err := a.Accept(seller, now); err != nil {
+		t.Errorf("accept after the extension: %v", err)
 	}
 }

@@ -155,6 +155,19 @@ func TestPostgresRepositorySuspension(t *testing.T) {
 	if byEmail, _ := repo.UserByEmail(ctx, "vlad@example.md"); !byEmail.Suspended(now) {
 		t.Error("UserByEmail doesn't show the suspension")
 	}
+	// A shorter suspension doesn't cut a longer one; a longer one extends it.
+	if err := repo.SuspendUser(ctx, u.ID, until.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.UserByEmail(ctx, "vlad@example.md"); !got.SuspendedUntil.Equal(until) {
+		t.Errorf("after a shorter suspension: until %s, want %s", got.SuspendedUntil, until)
+	}
+	if err := repo.SuspendUser(ctx, u.ID, until.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.UserByEmail(ctx, "vlad@example.md"); !got.SuspendedUntil.Equal(until.Add(time.Hour)) {
+		t.Errorf("after a longer suspension: until %s, want %s", got.SuspendedUntil, until.Add(time.Hour))
+	}
 	if err := repo.SuspendUser(ctx, "not-a-uuid", until); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SuspendUser(bad id): %v", err)
 	}

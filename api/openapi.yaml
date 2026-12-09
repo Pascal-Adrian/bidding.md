@@ -646,7 +646,8 @@ paths:
       description: |
         Reserve not met: the seller and the high bidder have 72 h after the end to agree. An
         offer is at least the high bid, in the listing's currency, and replaces the standing
-        offer whoever made it (a counter-offer). Records NegotiationOfferMade.
+        offer whoever made it (a counter-offer). Records NegotiationOfferMade. Refused with 409
+        `deal_expired` from the deadline on, even before the deal shows as unsold.
       operationId: makeDealOffer
       tags: [deals]
       security:
@@ -683,7 +684,11 @@ paths:
       summary: Accept the deal
       description: |
         Negotiation: the party who didn't make the standing offer accepts it; without an offer
-        the seller may accept the high bid. Second-chance offer: only the bidder it went to.
+        the seller may accept the high bid. Second-chance offer: the bidder it went to; when
+        `sellerMustAccept` (the offer is below the hidden reserve) the seller must accept too, in
+        either order: the first acceptance returns the deal still in second_chance_offer with
+        `offer.by` set (SecondChanceAccepted), the second one wins it. Refused with 409
+        `deal_expired` from the deal's deadline on, even before it shows as unsold.
         The deal goes to checkout (state awaiting_completion, AuctionWon with the agreed price):
         see `GET /auctions/{auctionID}/order`.
       operationId: acceptDeal
@@ -692,7 +697,7 @@ paths:
         - sessionCookie: []
       responses:
         "200":
-          description: The deal, now awaiting_completion
+          description: The deal, now awaiting_completion (or still second_chance_offer after the first of two acceptances)
           content:
             application/json:
               schema:
@@ -708,8 +713,9 @@ paths:
     post:
       summary: Walk away from the deal
       description: |
-        Negotiation: either party. Second-chance offer: only the bidder it went to. The auction
-        ends unsold (AuctionUnsold, reason declined).
+        Negotiation: either party. Second-chance offer: the bidder it went to, and the seller
+        when `sellerMustAccept`. The auction ends unsold (AuctionUnsold, reason declined).
+        Refused with 409 `deal_expired` from the deal's deadline on.
       operationId: declineDeal
       tags: [deals]
       security:
@@ -908,9 +914,11 @@ paths:
       description: |
         Public: the provider's signature is the authentication, checked by that provider's
         verifier on the raw body (MAIB: in the body; Paynet: `X-Paynet-Signature`; MIA:
-        `X-MIA-Signature`). Each provider has its own body format. Callbacks for unknown or
-        already settled charges, or whose amount doesn't match the charge, are logged and
-        answered 204 so the provider stops resending them. Body at most 64 KiB.
+        `X-MIA-Signature`). Each provider has its own body format. Callbacks for already settled
+        charges, or whose amount doesn't match the charge, are logged and answered 204 so the
+        provider stops resending them. A paid charge that a newer one replaced becomes the fee
+        if it is still unpaid, or is refunded if the fee was paid already (500 if that refund
+        fails, so the provider resends). Body at most 64 KiB.
       operationId: paymentWebhook
       tags: [checkout]
       requestBody:
@@ -994,7 +1002,7 @@ paths:
       summary: A deal thread with its messages
       description: |
         Only for the thread's buyer and seller and for moderators (admins); anyone else gets
-        403. Messages oldest first (at most 500). Moderators also get each message's report
+        403. Messages oldest first (the newest 500). Moderators also get each message's report
         count and the thread's moderator actions. Live updates: subscribe to the WebSocket topic
         `thread:<threadID>` (see /ws).
       operationId: getThread
@@ -1571,11 +1579,13 @@ paths:
 
         Deal threads: `{"type":"subscribe","topic":"thread:<threadID>"}` is accepted only for
         the thread's buyer and seller and for moderators (decided by the session cookie sent
-        with the upgrade request; anyone else gets `error` "unknown topic"). Subscribed browsers
-        receive `WSThreadMessage` for every new message, theirs included.
+        with the upgrade request and checked again on every subscribe, so after a logout or a
+        suspension it is refused; anyone else gets `error` "unknown topic"). Subscribed browsers
+        receive `WSThreadMessage` for every new message, theirs included. A socket opened with
+        a session is closed (1008 "session ended") within 30 s of that session ending.
 
         Close codes: 1001 server shutting down, 1003 binary frame, 1008 the client read too slowly
-        (its queue filled up), 1009 a message over 512 bytes. The client reconnects with backoff
+        (its queue filled up) or the session ended, 1009 a message over 512 bytes. The client reconnects with backoff
         (also after a 429 on the handshake) and subscribes again.
       operationId: liveUpdates
       responses:
@@ -1632,7 +1642,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     InvalidDealState:
-      description: Not possible in the auction's current state, e.g. an offer after the deal was accepted (code invalid_state)
+      description: |
+        Not possible in the auction's current state, e.g. an offer after the deal was accepted
+        (code invalid_state), or the deal is past its deadline (code deal_expired)
       content:
         application/json:
           schema:
@@ -1752,7 +1764,7 @@ components:
              second_chance_offer, sold, unsold, relisted, cancelled]
     Deal:
       type: object
-      required: [auctionId, listingId, state, role, currency, price, reserveMet, offer]
+      required: [auctionId, listingId, state, role, currency, price, reserveMet, offer, sellerMustAccept]
       properties:
         auctionId: { type: string, format: uuid }
         listingId: { type: string, format: uuid }
@@ -1765,7 +1777,9 @@ components:
         price: { type: integer, format: int64, description: "Minor units: the high bid in a negotiation, else the offered or agreed price" }
         reserveMet: { type: boolean }
         offer:
-          description: The standing offer of a negotiation; null if none
+          description: |
+            The standing offer of a negotiation; in a second-chance offer below the reserve, the
+            first acceptance (amount = the offered price, by = who accepted). Null if none
           nullable: true
           type: object
           required: [amount, by]
@@ -1773,6 +1787,7 @@ components:
             amount: { type: integer, format: int64 }
             by: { type: string, enum: [seller, buyer] }
         deadlineAt: { type: string, format: date-time, description: "When a negotiation (72 h) or second-chance offer (48 h) lapses to unsold; absent otherwise" }
+        sellerMustAccept: { type: boolean, description: "A second-chance offer below the hidden reserve: the seller must accept it too. False in every other state" }
       example:
         auctionId: 3b0d2f0e-6c1a-4c55-9a8e-2f1f6f0d7a11
         listingId: 9a7c1d52-1f2e-4b7a-8d3c-5e6f7a8b9c0d
@@ -1783,6 +1798,7 @@ components:
         reserveMet: false
         offer: { amount: 1180000, by: buyer }
         deadlineAt: "2026-12-20T18:00:00Z"
+        sellerMustAccept: false
     Thread:
       type: object
       required: [id, auctionId, listingId, sellerId, buyerId, openedAt]

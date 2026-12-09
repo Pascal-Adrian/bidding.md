@@ -669,6 +669,70 @@ func (q *Queries) SetSellerStep(ctx context.Context, arg SetSellerStepParams) (O
 	return i, err
 }
 
+const settleLateOrderFee = `-- name: SettleLateOrderFee :one
+UPDATE orders
+SET fee_status = 'paid', fee_minor = $1, fee_currency = $2,
+    fee_provider = $3, fee_ref = $4, fee_redirect_url = NULL,
+    fee_charged_at = COALESCE(fee_charged_at, $5), fee_paid_at = $5,
+    status      = CASE WHEN status = 'awaiting_fee' THEN 'in_progress'::order_status ELSE status END,
+    updated_at  = $5
+WHERE id = $6 AND fee_status <> 'paid'
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at
+`
+
+type SettleLateOrderFeeParams struct {
+	FeeMinor    pgtype.Int8
+	FeeCurrency NullCurrencyCode
+	Provider    pgtype.Text
+	Ref         pgtype.Text
+	Now         pgtype.Timestamptz
+	ID          pgtype.UUID
+}
+
+// A charge that was replaced (StartOrderFee after ChargeExpiry) was paid after all: it becomes
+// the order's fee, as SettleOrderFee would have done, unless the fee is paid already.
+// No row = paid already (the facade refunds the late charge).
+func (q *Queries) SettleLateOrderFee(ctx context.Context, arg SettleLateOrderFeeParams) (Order, error) {
+	row := q.db.QueryRow(ctx, settleLateOrderFee,
+		arg.FeeMinor,
+		arg.FeeCurrency,
+		arg.Provider,
+		arg.Ref,
+		arg.Now,
+		arg.ID,
+	)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.AuctionID,
+		&i.ListingID,
+		&i.BuyerID,
+		&i.SellerID,
+		&i.PriceMinor,
+		&i.Currency,
+		&i.Status,
+		&i.FeeStatus,
+		&i.FeeMinor,
+		&i.FeeCurrency,
+		&i.FeeProvider,
+		&i.FeeRef,
+		&i.FeeRedirectUrl,
+		&i.FeeChargedAt,
+		&i.FeePaidAt,
+		&i.BuyerSteps,
+		&i.SellerSteps,
+		&i.BuyerConfirmedAt,
+		&i.SellerConfirmedAt,
+		&i.DeadlineAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+		&i.CancelledAt,
+		&i.OverdueAt,
+	)
+	return i, err
+}
+
 const settleOrderFee = `-- name: SettleOrderFee :one
 UPDATE orders
 SET fee_status  = $1::fee_status,

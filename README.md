@@ -101,8 +101,10 @@ Deals after bidding (documented in `api/openapi.yaml`, ADR 0009):
 - **Buyer backing out:** the buyer withdraws with `POST /api/orders/{id}/back-out`; a moderator
   marks it from the deal thread (below).
 - **Second chance:** a moderator offers the car to the next bidder (48 h; that bidder accepts or
-  declines through `…/deal/…`), or closes the deal.
-- **Lapses:** deals past their deadline are made unsold by the scheduler; an order still open
+  declines through `…/deal/…`; below the hidden reserve the seller must accept too), or closes
+  the deal.
+- **Lapses:** from a deal's deadline on, offers, accepts and declines are refused
+  (`deal_expired`); the scheduler then makes it unsold; an order still open
   7 days after the win is flagged overdue (`DealOverdue`) for moderators.
 
 Deal messaging (ADR 0010): when an auction ends with a buyer or in a negotiation, the seller and

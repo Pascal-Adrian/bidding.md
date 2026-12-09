@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"uuid"
 )
 
 // State of a payment at the fake provider.
@@ -39,12 +41,12 @@ var (
 type Ledger struct {
 	mu       sync.Mutex
 	prefix   string
-	seq      int
-	refunds  int
 	payments map[string]*Payment
 }
 
-// NewLedger returns an empty ledger whose references start with prefix ("maib-1", …).
+// NewLedger returns an empty ledger whose references start with prefix ("maib-<uuid>", …).
+// The ledger lives in memory, but references are random, not counted: orders keep them in
+// the database, so a restarted ledger must never hand out one it gave before.
 func NewLedger(prefix string) *Ledger {
 	return &Ledger{prefix: prefix, payments: map[string]*Payment{}}
 }
@@ -53,8 +55,7 @@ func NewLedger(prefix string) *Ledger {
 func (l *Ledger) Create(orderID string, amount int64, currency string) Payment {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.seq++
-	p := &Payment{Ref: fmt.Sprintf("%s-%d", l.prefix, l.seq), OrderID: orderID, Amount: amount, Currency: currency}
+	p := &Payment{Ref: l.newRef(""), OrderID: orderID, Amount: amount, Currency: currency}
 	l.payments[p.Ref] = p
 	return *p
 }
@@ -91,6 +92,11 @@ func (l *Ledger) Refund(ref string, amount int64) (refundRef string, err error) 
 		return "", ErrTooMuch
 	}
 	p.Refunded += amount
-	l.refunds++
-	return fmt.Sprintf("%s-r%d", l.prefix, l.refunds), nil
+	return l.newRef("r"), nil
+}
+
+// newRef returns a reference no ledger has made before: the prefix, kind ("" for a payment,
+// "r" for a refund) and a random UUID.
+func (l *Ledger) newRef(kind string) string {
+	return fmt.Sprintf("%s-%s%s", l.prefix, kind, uuid.New())
 }

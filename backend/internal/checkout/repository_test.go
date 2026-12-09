@@ -177,6 +177,42 @@ func TestPostgresRepository(t *testing.T) {
 	}
 }
 
+// TestPostgresSettleLateFee: a replaced charge paid after all becomes the paid fee and opens
+// the order; once the fee is paid, another late charge is refused (the facade refunds it).
+func TestPostgresSettleLateFee(t *testing.T) {
+	tx := newTestTx(t)
+	repo := NewPostgresRepository(tx)
+	f := insertFixture(t, tx)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+
+	o, err := repo.CreateOrder(ctx, Order{AuctionID: f.auctionID, ListingID: f.listingID, BuyerID: f.buyer,
+		SellerID: f.seller, Price: money.Money{Amount: 1_460_000, Currency: money.EUR},
+		DeadlineAt: at.Add(DealDeadline), CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.StartFee(ctx, o.ID, Fee{Amount: money.Money{Amount: 43_800, Currency: money.EUR},
+		Provider: payment.MAIB, Ref: "maib-current", RedirectURL: "https://maib.example/pay"}, at); err != nil {
+		t.Fatal(err)
+	}
+	late := Fee{Amount: money.Money{Amount: 860_000, Currency: money.MDL}, Provider: payment.MIA, Ref: "mia-old"}
+	paidAt := at.Add(time.Hour)
+	o, err = repo.SettleLateFee(ctx, o.ID, late, paidAt)
+	if err != nil || o.Fee.Status != FeePaid || o.Fee.Ref != "mia-old" || o.Fee.Provider != payment.MIA ||
+		o.Fee.Amount != late.Amount || o.Fee.RedirectURL != "" || !o.Fee.PaidAt.Equal(paidAt) ||
+		!o.Fee.ChargedAt.Equal(at) || o.Status != StatusInProgress {
+		t.Fatalf("SettleLateFee = %+v, %v", o, err)
+	}
+	if got, err := repo.OrderByFeeRef(ctx, payment.MIA, "mia-old"); err != nil || got.ID != o.ID {
+		t.Errorf("OrderByFeeRef(late charge) = %s, %v", got.ID, err)
+	}
+	late.Ref = "mia-older"
+	if _, err := repo.SettleLateFee(ctx, o.ID, late, paidAt); !errors.Is(err, ErrConflict) {
+		t.Errorf("SettleLateFee on a paid fee: %v, want ErrConflict", err)
+	}
+}
+
 // TestOrdersConstraints: the CHECKs refuse rows the facade would never write.
 func TestOrdersConstraints(t *testing.T) {
 	tx := newTestTx(t)

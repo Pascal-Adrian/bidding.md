@@ -36,6 +36,7 @@ package auction {
     +Offer money.Money
     +OfferBy string
     +DeadlineAt time.Time
+    +SellerMustAccept() bool
   }
   class Outcome {
     +HighBidderID string
@@ -50,7 +51,7 @@ package auction {
   class Ref {
     +AuctionID, ListingID, SellerID string
   }
-  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nNegotiationOfferMade, BuyerBackedOut,\nSecondChanceOffered, AuctionSold,\nAuctionUnsold (Reason), AuctionRelisted,\nAuctionCancelled" as Events {
+  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nNegotiationOfferMade, BuyerBackedOut,\nSecondChanceOffered, SecondChanceAccepted,\nAuctionSold,\nAuctionUnsold (Reason), AuctionRelisted,\nAuctionCancelled" as Events {
     +EventName() string
   }
 

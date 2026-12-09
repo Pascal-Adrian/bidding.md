@@ -83,7 +83,8 @@ type Repository interface {
 	DeleteSession(ctx context.Context, tokenHash []byte) error
 	// DeleteUserSessions logs a user out everywhere (password change, ban).
 	DeleteUserSessions(ctx context.Context, userID string) error
-	// SuspendUser sets the user's suspension end; ErrNotFound for an unknown user.
+	// SuspendUser suspends the user until until, keeping a running suspension that ends later;
+	// ErrNotFound for an unknown user.
 	SuspendUser(ctx context.Context, userID string, until time.Time) error
 	// DeleteExpiredSessions removes sessions that expired at or before now; returns how many.
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error)

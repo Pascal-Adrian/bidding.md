@@ -156,9 +156,10 @@ func Push(sub eventbus.Subscriber, b Broadcaster) error {
 const allowTopicTimeout = 3 * time.Second
 
 // AllowTopic reports whether the caller of the WebSocket connection (its auth.Identity, put
-// in ctx by user.Handler.OptionalAuth on GET /ws) may subscribe to topic "thread:<id>": only
-// the thread's parties and moderators, the same rule as GET /api/threads/{id}. Other topics
-// are not this module's: false.
+// in ctx by user.Handler.OptionalAuth on GET /ws and checked again now with auth.Recheck, so
+// a suspended or logged-out user is refused) may subscribe to topic "thread:<id>": only the
+// thread's parties and moderators, the same rule as GET /api/threads/{id}. Other topics are
+// not this module's: false.
 func (s *Service) AllowTopic(ctx context.Context, topic string) bool {
 	id, ok := strings.CutPrefix(topic, threadTopicPrefix)
 	if !ok {
@@ -167,7 +168,7 @@ func (s *Service) AllowTopic(ctx context.Context, topic string) bool {
 	if parsed, err := uuid.Parse(id); err != nil || parsed.String() != id {
 		return false // only the canonical form, the one broadcasts use
 	}
-	who, ok := auth.FromContext(ctx)
+	who, ok := auth.Recheck(ctx)
 	if !ok {
 		return false
 	}

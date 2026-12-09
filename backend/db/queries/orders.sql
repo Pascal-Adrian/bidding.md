@@ -66,6 +66,19 @@ SET fee_status  = @fee_status::fee_status,
 WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status = 'pending'
 RETURNING *;
 
+-- name: SettleLateOrderFee :one
+-- A charge that was replaced (StartOrderFee after ChargeExpiry) was paid after all: it becomes
+-- the order's fee, as SettleOrderFee would have done, unless the fee is paid already.
+-- No row = paid already (the facade refunds the late charge).
+UPDATE orders
+SET fee_status = 'paid', fee_minor = @fee_minor, fee_currency = @fee_currency,
+    fee_provider = @provider, fee_ref = @ref, fee_redirect_url = NULL,
+    fee_charged_at = COALESCE(fee_charged_at, @now), fee_paid_at = @now,
+    status      = CASE WHEN status = 'awaiting_fee' THEN 'in_progress'::order_status ELSE status END,
+    updated_at  = @now
+WHERE id = @id AND fee_status <> 'paid'
+RETURNING *;
+
 -- name: SetBuyerStep :one
 -- Sets (or clears) one step bit atomically, so two tabs ticking different steps don't undo
 -- each other. Only before the buyer confirmed; no row = the order changed.

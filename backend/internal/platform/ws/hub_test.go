@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -380,5 +381,33 @@ func TestHub_AllowTopicSeesRequestValues(t *testing.T) {
 	}
 	if got := send(t, c, "subscribe", "private:ion"); got.Type != "error" {
 		t.Errorf("someone else's topic: %+v", got)
+	}
+}
+
+// KeepOpen is asked on every ping; once it refuses, the connection is closed with 1008.
+func TestHub_KeepOpenClosesEndedSessions(t *testing.T) {
+	var ended atomic.Bool
+	h := newTestHub(t, Options{
+		PingInterval: 20 * time.Millisecond,
+		KeepOpen:     func(context.Context) bool { return !ended.Load() },
+	})
+	c := dial(t, serve(t, h))
+	if r := send(t, c, "subscribe", testTopic); r.Type != "subscribed" {
+		t.Fatalf("subscribe: %+v", r)
+	}
+	time.Sleep(60 * time.Millisecond) // a few pings while the session is valid
+	if err := h.Broadcast(testTopic, map[string]string{"type": "still here"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON[map[string]string](t, c); got["type"] != "still here" {
+		t.Fatalf("got %v", got)
+	}
+
+	ended.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if got := websocket.CloseStatus(err); got != websocket.StatusPolicyViolation {
+		t.Errorf("close status = %v (err %v), want %v", got, err, websocket.StatusPolicyViolation)
 	}
 }

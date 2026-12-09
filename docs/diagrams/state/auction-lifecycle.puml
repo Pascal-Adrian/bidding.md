@@ -30,10 +30,11 @@ AwaitingCompletion --> Unsold : MarkUnsold [moderator closes the deal]\n/ Auctio
 BuyerBackedOut --> SecondChanceOffer : OfferSecondChance [moderator;\nbest bid of someone who hasn't backed out]\n/ SecondChanceOffered (48 h)
 BuyerBackedOut --> Unsold : MarkUnsold [moderator]\n/ AuctionUnsold (closed)
 
-SecondChanceOffer --> AwaitingCompletion : Accept [that bidder]\n/ AuctionWon (offered price)
-SecondChanceOffer --> Unsold : Decline [that bidder] | Expire [48 h]\n| MarkUnsold / AuctionUnsold
+SecondChanceOffer --> SecondChanceOffer : Accept [below the reserve: the first\nof bidder and seller] / SecondChanceAccepted
+SecondChanceOffer --> AwaitingCompletion : Accept [that bidder; below the reserve\nalso the seller] / AuctionWon (offered price)
+SecondChanceOffer --> Unsold : Decline [that bidder; the seller below\nthe reserve] | Expire [48 h]\n| MarkUnsold / AuctionUnsold
 
-Negotiation --> Negotiation : MakeOffer [seller or high bidder,\n≥ high bid] / NegotiationOfferMade\nExtendNegotiation [moderator, ≤ 7 days]\n/ NegotiationExtended
+Negotiation --> Negotiation : MakeOffer [seller or high bidder,\n≥ high bid] / NegotiationOfferMade\nExtendNegotiation [moderator, ≤ 7 days\nfrom max(deadline, now)] / NegotiationExtended
 Negotiation --> AwaitingCompletion : Accept [the other party's offer;\nseller: the high bid] / AuctionWon
 Negotiation --> Unsold : Decline [either party] | Expire [72 h]\n| MarkUnsold / AuctionUnsold
 

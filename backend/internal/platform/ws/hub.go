@@ -49,6 +49,11 @@ type Options struct {
 	// timeout. It is called without the hub's lock held. Topics it refuses can still be
 	// broadcast to by the server.
 	AllowTopic func(ctx context.Context, topic string) bool
+	// KeepOpen, if set, reports whether a connection may stay open (e.g. its user's session
+	// hasn't ended). The hub asks every PingInterval, with the same ctx as AllowTopic, and
+	// closes a connection it refuses with 1008 "session ended": the browser reconnects with
+	// what it may see now. It runs on the connection's writer, so it should be quick.
+	KeepOpen func(ctx context.Context) bool
 	// OriginPatterns are the extra origins allowed to connect (scheme://host, e.g. the
 	// CORS_ALLOWED_ORIGINS list). The page's own origin is always allowed; any other is
 	// refused with 403, so a foreign site can't open a socket with the user's cookie.
@@ -265,6 +270,10 @@ func (h *Hub) write(ctx context.Context, c *client) {
 				return
 			}
 		case <-ping.C:
+			if h.opts.KeepOpen != nil && !h.opts.KeepOpen(c.values) {
+				c.conn.Close(websocket.StatusPolicyViolation, "session ended")
+				return
+			}
 			// A browser that vanished (laptop closed, network gone) never answers.
 			pingCtx, cancel := context.WithTimeout(ctx, h.opts.WriteTimeout)
 			err := c.conn.Ping(pingCtx)

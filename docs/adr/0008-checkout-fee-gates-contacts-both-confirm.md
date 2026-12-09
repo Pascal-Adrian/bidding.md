@@ -35,6 +35,11 @@ The `checkout` module coordinates the sale behind one Facade (`checkout.Checkout
     and the checklist stays closed.**
   - A pending charge is reused for 30 minutes, then replaced: the mock ledger lives in memory,
     and a real payment page expires too.
+  - A replaced charge can still be paid (the buyer kept the old page open). Its verified
+    webhook carries our order ID, so it is never dropped (amended 2026-12-09): it becomes the
+    fee if the fee is still unpaid, and is refunded through the same provider's `Refunder` if
+    the fee was paid already. The mock ledgers use random references, so a restart never
+    repeats one stored in `orders`.
 - **Closing:**
   - Each side ticks steps 1–4 of its checklist, then confirms (step 5).
   - The second confirmation calls `auction.Service.Sell`, which moves the auction to Sold and

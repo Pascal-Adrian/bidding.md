@@ -44,17 +44,25 @@ func NewCheckoutFacade(orders Repository, fees FeeCalculator, rates Converter, p
 
 // Start opens the checkout for a won auction: one order with both checklists empty and the
 // buyer fee unpaid, due in DealDeadline. Called for every AuctionWon (events.go); a repeated
-// event returns the existing order.
+// event returns the existing order. An open order of another buyer (the previous buyer's,
+// not cancelled yet) is ErrConflict: the second-chance buyer must not inherit it.
 func (f *CheckoutFacade) Start(ctx context.Context, e auction.AuctionWon) (Order, error) {
 	if e.BuyerID == "" || e.AuctionID == "" || e.ListingID == "" || e.SellerID == "" || e.Amount.Amount <= 0 {
 		return Order{}, fmt.Errorf("checkout: incomplete AuctionWon for auction %q", e.AuctionID)
 	}
 	now := f.now().UTC()
-	return f.orders.CreateOrder(ctx, Order{
+	o, err := f.orders.CreateOrder(ctx, Order{
 		AuctionID: e.AuctionID, ListingID: e.ListingID, BuyerID: e.BuyerID, SellerID: e.SellerID,
 		Price: e.Amount, Status: StatusAwaitingFee, Fee: Fee{Status: FeeUnpaid},
 		DeadlineAt: e.At.UTC().Add(DealDeadline), CreatedAt: now,
 	})
+	if err != nil {
+		return Order{}, err
+	}
+	if o.BuyerID != e.BuyerID {
+		return Order{}, fmt.Errorf("%w: auction %s still has buyer %s's order %s open", ErrConflict, e.AuctionID, o.BuyerID, o.ID)
+	}
+	return o, nil
 }
 
 // Order returns the checkout of an auction as the caller sees it. Someone who isn't the buyer
@@ -129,7 +137,8 @@ func (f *CheckoutFacade) PayFee(ctx context.Context, orderID, userID string, pro
 // HandleWebhook verifies a provider's callback with that provider's verifier and settles the
 // charge it is about. Callbacks for unknown, already settled or mismatching charges are logged
 // and ignored (nil), so the provider stops resending them. A callback that fails verification
-// is ErrInvalidWebhook.
+// is ErrInvalidWebhook. A paid charge that is no longer the order's (PayFee replaced it) is
+// handled by settleReplaced, so a buyer who paid on an old page never loses the money.
 func (f *CheckoutFacade) HandleWebhook(ctx context.Context, provider payment.Provider, header http.Header, body []byte) error {
 	factory, err := f.payments.Get(provider)
 	if err != nil {
@@ -143,8 +152,7 @@ func (f *CheckoutFacade) HandleWebhook(ctx context.Context, provider payment.Pro
 
 	o, err := f.orders.OrderByFeeRef(ctx, provider, ev.ProviderRef)
 	if errors.Is(err, ErrNotFound) {
-		log.WarnContext(ctx, "payment webhook for an unknown charge, ignored")
-		return nil
+		return f.settleReplaced(ctx, factory, ev, log)
 	}
 	if err != nil {
 		return err
@@ -161,10 +169,54 @@ func (f *CheckoutFacade) HandleWebhook(ctx context.Context, provider payment.Pro
 	if ev.Status == payment.StatusSucceeded {
 		status = FeePaid
 	}
-	if _, err := f.orders.SettleFee(ctx, provider, ev.ProviderRef, status, f.now().UTC()); err != nil && !errors.Is(err, ErrNotFound) {
-		return err // ErrNotFound: a concurrent callback settled it first
+	if _, err := f.orders.SettleFee(ctx, provider, ev.ProviderRef, status, f.now().UTC()); errors.Is(err, ErrNotFound) {
+		// A concurrent callback settled it first, or a new charge replaced it meanwhile.
+		return f.settleReplaced(ctx, factory, ev, log)
+	} else if err != nil {
+		return err
 	}
 	log.InfoContext(ctx, "buyer fee settled", "order", o.ID, "status", status)
+	return nil
+}
+
+// settleReplaced handles a callback for a charge that isn't the order's current one: the
+// buyer paid on a payment page whose charge PayFee has since replaced. The provider signed the
+// callback, so its OrderID and Amount are what the buyer really paid for. A failed charge
+// needs nothing. A paid one becomes the order's fee if the fee isn't paid yet; otherwise the
+// buyer paid twice and the late charge is refunded. A failed refund is an error, so the
+// provider sends the callback again.
+func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent, log *slog.Logger) error {
+	if ev.Status != payment.StatusSucceeded {
+		log.InfoContext(ctx, "payment webhook: a replaced charge failed, ignored", "order", ev.OrderID)
+		return nil
+	}
+	d, err := f.orders.Details(ctx, ev.OrderID)
+	if errors.Is(err, ErrNotFound) {
+		log.ErrorContext(ctx, "payment webhook: paid charge for an unknown order, refund it by hand", "order", ev.OrderID, "amount", ev.Amount)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d.Fee.Provider == ev.Provider && d.Fee.Ref == ev.ProviderRef && d.Fee.Status != FeePending {
+		return nil // a repeated callback for the current charge, settled already
+	}
+	fee := Fee{Status: FeePaid, Amount: ev.Amount, Provider: ev.Provider, Ref: ev.ProviderRef}
+	_, err = f.orders.SettleLateFee(ctx, d.ID, fee, f.now().UTC())
+	if err == nil {
+		log.WarnContext(ctx, "buyer fee settled by a replaced charge", "order", d.ID, "amount", ev.Amount)
+		return nil
+	}
+	if !errors.Is(err, ErrConflict) {
+		return err
+	}
+	// The fee was paid by another charge: give this one back.
+	r, err := factory.NewRefunder().Refund(ctx, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
+	if err != nil && !errors.Is(err, payment.ErrRefundTooLarge) { // too large: refunded already
+		log.ErrorContext(ctx, "payment webhook: refund of a second buyer fee failed", "order", d.ID, "amount", ev.Amount, "err", err)
+		return fmt.Errorf("checkout: refund a second buyer fee: %w", err)
+	}
+	log.WarnContext(ctx, "buyer fee paid twice, the replaced charge was refunded", "order", d.ID, "amount", ev.Amount, "refund", r.RefundRef)
 	return nil
 }
 

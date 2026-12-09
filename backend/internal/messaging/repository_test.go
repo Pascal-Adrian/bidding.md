@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -116,6 +117,18 @@ func TestPostgresRepository(t *testing.T) {
 	msgs, err := repo.Messages(ctx, th.ID)
 	if err != nil || len(msgs) != 2 || msgs[0].ID != m.ID || msgs[0].Reports != 1 || msgs[1].AuthorRole != RoleModerator {
 		t.Errorf("Messages = %+v, %v", msgs, err)
+	}
+	// Past the cap of 500 the oldest are dropped, never the latest; still oldest first.
+	for i := range 510 {
+		if _, err := repo.AddMessage(ctx, Message{ThreadID: next.ID, AuthorID: f.nextBuyer, AuthorRole: RoleBuyer,
+			Body: fmt.Sprintf("message %d", i), CreatedAt: at.Add(time.Duration(i) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long, err := repo.Messages(ctx, next.ID)
+	if err != nil || len(long) != 500 || long[0].Body != "message 10" || long[499].Body != "message 509" {
+		t.Errorf("Messages of a long thread: %d, first %q, last %q, %v; want 500 from message 10 to 509",
+			len(long), long[0].Body, long[len(long)-1].Body, err)
 	}
 	if got, err := repo.Message(ctx, m.ID); err != nil || got.ThreadID != th.ID || got.AuthorID != f.buyer {
 		t.Errorf("Message = %+v, %v", got, err)

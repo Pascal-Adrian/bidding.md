@@ -863,7 +863,8 @@ and to repeat the order of the calls in each place.
 
 **Where:** `backend/internal/checkout/facade.go` (`CheckoutFacade`); its clients are
 `backend/internal/checkout/handler.go` (`Handler`) and `backend/internal/checkout/events.go`
-(the `AuctionWon` subscriber). The subsystem ports are in `backend/internal/checkout/domain.go`:
+(the subscriber for `AuctionWon`, `BuyerBackedOut` and `AuctionUnsold`, one `eventbus.OnAny`
+queue so they are handled in publish order). The subsystem ports are in `backend/internal/checkout/domain.go`:
 `Repository`, `FeeCalculator`, `Converter` and `Sales`. Storage is
 `backend/internal/checkout/repository.go`, `backend/db/migrations/00016_orders.sql` and
 `backend/db/queries/orders.sql`. `cmd/api/main.go` wires the facade, and `cmd/api/devpay.go`
@@ -922,10 +923,15 @@ The rules the facade applies across the subsystems:
 - **Confirming:** needs steps 1–4 done, and only the second confirmation calls
   `auction.Service.Sell`. `Sell` does nothing on an auction that is already sold, so if closing
   fails after the confirmations are stored, confirming again finishes it.
-- **Webhooks:** checked by the provider's own verifier. A callback for an unknown charge, a
-  charge settled already, or a different amount is logged and ignored.
+- **Webhooks:** checked by the provider's own verifier. A callback for a charge settled
+  already, or a different amount, is logged and ignored. A paid charge that a newer one
+  replaced (the buyer paid on an old page) becomes the fee if the fee is still unpaid
+  (`SettleLateFee`); if it was paid already, the late charge is refunded through the same
+  family's `Refunder`, so the buyer never pays twice.
 - **Pending charges:** returned as they are (a double click starts no second payment), and
   replaced after `ChargeExpiry` (30 min).
+- **Second-chance buyer:** `Start` refuses (`ErrConflict`) when the auction's open order
+  belongs to another buyer, so the new buyer never inherits the previous one's order.
 - **Races:** every write is a conditional `UPDATE`. One that matches no row means the order
   changed between the read and the write, and comes back as `ErrConflict`.
 - **Who confirms last:** when both parties confirm at the same moment, the row lock serialises
@@ -944,7 +950,11 @@ fee Strategy:
 - `TestPayFeeProviders`: €438 through MAIB in EUR, and 8,811.20 lei through Paynet and MIA.
 - `TestPayFeeRules`: the seller and strangers are refused, an unknown provider is a validation
   error, a double click returns the same charge, a new charge replaces it after
-  `ChargeExpiry`, a late webhook for the old charge is ignored, paying twice is refused.
+  `ChargeExpiry`, paying twice is refused.
+- `TestReplacedChargePaid`: a replaced charge that failed changes nothing, one that was paid
+  becomes the fee, and a charge paid after that is refunded in full (a resent callback
+  doesn't refund twice). `TestStartOtherBuyersOpenOrder`: an `AuctionWon` for another buyer
+  while an order is open is `ErrConflict`.
 - `TestPayFeeRatesUnavailable`.
 - `TestWebhookHandling`: a failed payment is retried; callbacks sent to the wrong provider,
   with a mismatching amount, or repeated, change nothing.
@@ -957,8 +967,8 @@ fee Strategy:
 
 `handler_test.go`, `TestHandler`: JSON shape (the seller sees only the fee status), 401, 403,
 404, 409 and 422, and a tampered webhook (400) against a genuine one (204).
-`repository_test.go`: `TestPostgresRepository` (the conditional updates in Postgres) and
-`TestOrdersConstraints`. `backend/internal/auction/service_test.go`, `TestServiceBuyNow`:
+`repository_test.go`: `TestPostgresRepository` (the conditional updates in Postgres),
+`TestPostgresSettleLateFee` and `TestOrdersConstraints`. `backend/internal/auction/service_test.go`, `TestServiceBuyNow`:
 `Sell` → Sold + `AuctionSold`, and selling again does nothing. `backend/cmd/api/routes_test.go`:
 the checkout routes need a session, the webhook is public, and `TestDevPayments`.
 
@@ -1217,8 +1227,8 @@ negotiation when the reserve wasn't met, buyer backed out, second-chance offer t
 bidder, sold, unsold, relisted), or cancelled before it starts. Each operation (start, bid, end,
 sell, back out, accept…) is allowed in only a few of them and does something different in each:
 a bid in an active auction may extend it, a bid after the end must be refused, `Accept` takes
-the other party's offer in a negotiation but only the offered bidder's word on a second-chance
-offer. Written as `switch auction.Status`
+the other party's offer in a negotiation, but on a second-chance offer the offered bidder's word
+(and also the seller's when the offer is below the reserve). Written as `switch auction.Status`
 in every operation, the rules end up spread over ten functions, and a new state means editing
 all of them.
 
@@ -1226,7 +1236,8 @@ all of them.
 states), `backend/internal/auction/domain.go` (`Auction`, the Context; `Details`, `Outcome`,
 `StateName`), `backend/internal/auction/events.go` (one event per transition),
 `backend/db/migrations/00011_auctions.sql` (`auctions.state`) and
-`00017_auction_deals.sql` (the deal's offer, deadline and back-outs). Clients of the context:
+`00017_auction_deals.sql` (the deal's offer, deadline and back-outs), `00022_second_chance_seller.sql`
+(a second-chance offer may hold the first acceptance). Clients of the context:
 `backend/internal/auction/service.go` (`Advance`, `AcceptBid`, `BuyNow`, `Sell`, and the deal
 operations `MakeOffer`, `Accept`, `Decline`, `BackOut`, `BuyerBackOut`, `OfferSecondChance`,
 `ExtendNegotiation`, `MarkUnsold`), driven by `backend/internal/auction/scheduler.go`,
@@ -1288,7 +1299,7 @@ moves `EndsAt` by 2 minutes and the auction to `extended`) and `endBidding`.
 
 Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, `AuctionEnded`,
 `AuctionWon`, `ReserveNotMet`, `NegotiationOfferMade`, `BuyerBackedOut`, `SecondChanceOffered`,
-`AuctionSold`, `AuctionUnsold` with its `Reason`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
+`SecondChanceAccepted`, `AuctionSold`, `AuctionUnsold` with its `Reason`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
 `TakeEvents()`, so the service publishes them only after the new state is committed.
 The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid)
 from the caller, and decides itself whether the hidden reserve was met
@@ -1310,7 +1321,9 @@ Negotiation → Negotiation (offer / counter-offer ≥ high bid)
             → AwaitingCompletion (the other party accepts; the seller may accept the high bid)
             → Unsold (declined, 72 h passed, or closed by a moderator)
 BuyerBackedOut → SecondChanceOffer (moderator; next bidder who hasn't backed out) | Unsold
-SecondChanceOffer → AwaitingCompletion (that bidder accepts) | Unsold (declined, 48 h, closed)
+SecondChanceOffer → AwaitingCompletion (that bidder accepts; below the reserve, the bidder and
+                    the seller both accept, the first one → SecondChanceOffer)
+                  → Unsold (declined, 48 h, closed)
 Unsold → Relisted
 Scheduled → Cancelled
 ```
@@ -1348,19 +1361,43 @@ func (negotiation) accept(a *Auction, userID string, now time.Time) error {
     return nil
 }
 
-// secondChanceOffer: only the bidder it went to, at the offered price.
+// secondChanceOffer: the bidder it went to, at the offered price. Below the hidden reserve the
+// seller must accept too: the first acceptance is kept as the standing offer.
 func (secondChanceOffer) accept(a *Auction, userID string, now time.Time) error {
-    if userID != a.details.BuyerID {
-        return fmt.Errorf("%w: the offer went to another bidder", ErrNotParty)
+    d := a.details
+    // … checkSecondChanceParty, checkDeadline …
+    if !d.SellerMustAccept() {
+        if userID != d.BuyerID {
+            return fmt.Errorf("%w: only the bidder accepts this offer", ErrInvalid)
+        }
+        win(a, d.Price, now)
+        return nil
     }
-    win(a, a.details.Price, now)
+    switch d.OfferBy {
+    case "":
+        a.details.Offer, a.details.OfferBy = d.Price, userID
+        a.moveTo(secondChanceOffer{}, SecondChanceAccepted{ /* … */ })
+        return nil
+    case userID:
+        return fmt.Errorf("%w: you have accepted already; waiting for the other party", ErrInvalid)
+    }
+    win(a, d.Price, now)
     return nil
 }
 ```
 
 Both deal states have a deadline (`Details.DeadlineAt`: 72 h for a negotiation from the end,
 48 h for a second-chance offer from when it was sent). `expire` is refused before it and moves
-to `unsold` from it. The scheduler drives it like the start and the end: `ListAuctionsDue`
+to `unsold` from it. From the deadline on the parties' moves (`makeOffer`, `accept`,
+`decline`) are refused with `ErrDealExpired` (`checkDeadline`), even if the scheduler hasn't
+expired the deal yet (after a restart, or between two sweeps). A moderator's `extend` counts
+from the later of the deadline and now, so extending a lapsed negotiation gives real time.
+
+A second-chance offer goes at the next bidder's own bid, which can be below the hidden reserve
+(the high bid met it, or a negotiation agreed on more). The seller didn't agree to sell that
+low, so then (`Details.SellerMustAccept`) both the bidder and the seller must accept, in either
+order, and either can decline. At or above the reserve, or without one, the seller is bound
+and the bidder alone decides, as in the business rule "no reserve: the seller must sell". The scheduler drives it like the start and the end: `ListAuctionsDue`
 also returns deals past their deadline, and `advance` calls `Expire`.
 
 A stored auction comes back through `Restore(details, stateName)`, which maps the name to its
@@ -1382,8 +1419,9 @@ as usual. No other state changed.
 
 The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
 end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), every
-state after a deal was agreed has a buyer and a price, an offer exists only in negotiation,
-and a deadline exactly in negotiation and second_chance_offer.
+state after a deal was agreed has a buyer and a price, an offer exists only in negotiation
+and second_chance_offer (the first acceptance, migration 00022), and a deadline exactly in
+negotiation and second_chance_offer.
 
 **Diagram:** `docs/diagrams/patterns/state.puml` (roles);
 `docs/diagrams/state/auction-lifecycle.puml` (state machine);
@@ -1394,9 +1432,12 @@ all 12 states (204 cases). The 25 allowed calls must reach the expected state an
 exactly the expected event (`bidsWithdrawn` on active: same state, no event); every other pair must fail with `ErrInvalidTransition` and leave
 the state, the details and the events unchanged. `TestNegotiation` (offers both ways, counter-offers,
 own offer, below the high bid, another currency, strangers, declines), `TestDealDeadlines`
-(72 h / 48 h, refused a second early), `TestSecondChanceOffer` (only that bidder; accepting
-leads to checkout and that buyer can back out in turn), `TestExtendNegotiation` (a moderator's
-extensions add up from the current deadline; 0, negative and over 7 days refused). Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
+(72 h / 48 h, refused a second early), `TestDealDeadline` (offer, accept and decline refused
+with `ErrDealExpired` from the deadline on), `TestSecondChanceOffer` (at the reserve only that
+bidder; accepting leads to checkout and that buyer can back out in turn),
+`TestSecondChanceBelowReserve` (bidder and seller both accept, in either order; the seller can
+decline), `TestExtendNegotiation` (a moderator's extensions add up from the current deadline;
+0, negative and over 7 days refused), `TestExtendAfterDeadline` (from now once lapsed). Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
 `TestBidsWithdrawnReopensBuyNow`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
 again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),

@@ -46,11 +46,19 @@ The forces are:
   - A moderator sends it.
   - The auction picks the best standing bid from a bidder who hasn't backed out of this
     auction (`Outcomes.NextBid`, under the row lock), at that bid.
-  - The offer is open 48 h. Only that bidder may accept or decline. Declining, or the deadline
-    passing, makes the auction Unsold.
+  - The offer is open 48 h. At or above the hidden reserve (or without one) only that bidder
+    may accept or decline: the seller is bound, as in a no-reserve auction. Below the reserve
+    (the next bid is lower than what the seller agreed to) the seller must accept too, in
+    either order, and either may decline (amended 2026-12-09, migration 00022: the first
+    acceptance is stored like a negotiation's standing offer, `SecondChanceAccepted`).
+    Declining, or the deadline passing, makes the auction Unsold.
   - With nobody left, the moderator marks the auction Unsold.
 - **Deadlines:** one `auctions.deadline_at` column, set exactly in the two deal states. The
-  existing scheduler sweeps it with the start and end deadlines and calls `Expire`.
+  existing scheduler sweeps it with the start and end deadlines and calls `Expire`. The
+  deadline is also enforced by the states themselves (amended 2026-12-09): from it on, the
+  parties' offer, accept and decline are refused (`ErrDealExpired`), so a deal can't be
+  accepted in the gap before the scheduler's next run. A moderator's extension counts from the
+  later of the deadline and now.
 
 ## Alternatives
 
@@ -61,6 +69,8 @@ The forces are:
 | Seller decides only (accept the high bid or not) | Simplest negotiation | No counter-offers; the usual Cars & Bids-style back-and-forth isn't possible |
 | No deadline on deals | No scheduler work | Abandoned negotiations stay open forever |
 | Declined second chance → the next bidder automatically | Fewer moderator steps; more chances to sell | A new loop in the lifecycle (SecondChanceOffer → SecondChanceOffer) and offers no moderator looked at; the MVP keeps the documented decline → Unsold, and the seller can relist |
+| Second-chance offer below the reserve: refuse it | Simple | Loses a sale the seller may well want; asking the seller keeps the choice with them |
+| Second-chance offer below the reserve: a separate seller-approval state before the bidder sees it | The bidder only sees offers the seller approved | A thirteenth state and twice the waiting time (the 48 h would run twice); accepting in either order inside one window is enough |
 | Exclusion list in `Details` (a slice) | No new table | `Details` stops being comparable (`==` is used to detect changes); history of back-outs belongs in rows anyway |
 
 ## Consequences

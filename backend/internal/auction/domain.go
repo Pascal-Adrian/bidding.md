@@ -64,6 +64,9 @@ var (
 	ErrNotParty = errors.New("auction: not a party to this deal")
 	// ErrNoNextBidder: a second-chance offer needs a bidder who hasn't backed out yet.
 	ErrNoNextBidder = errors.New("auction: no other bidder to offer the car to")
+	// ErrDealExpired: a negotiation or second-chance offer is past its deadline; only the
+	// scheduler's Expire may still move it (to Unsold).
+	ErrDealExpired = errors.New("auction: the deal has lapsed")
 )
 
 // Details is the plain data of an auction, everything but its state. Seller and currency are
@@ -89,9 +92,18 @@ type Details struct {
 	ReserveMet bool        // false without bids
 
 	// The deal after bidding.
-	Offer      money.Money // negotiation: the standing offer; zero Amount = none
-	OfferBy    string      // who made it: the seller or the high bidder (BuyerID)
-	DeadlineAt time.Time   // negotiation or second-chance offer: when it lapses to Unsold
+	// Offer is a negotiation's standing offer, or in a second-chance offer below the reserve
+	// the offered price once one of the two parties accepted it; zero Amount = none.
+	Offer      money.Money
+	OfferBy    string    // who made (or accepted) it: the seller or the buyer (BuyerID)
+	DeadlineAt time.Time // negotiation or second-chance offer: when it lapses to Unsold
+}
+
+// SellerMustAccept reports whether a second-chance offer needs the seller's acceptance as well
+// as the bidder's: its price (the next bidder's bid) is below the hidden reserve. A seller
+// who set no reserve, or whose reserve the bid meets, is bound to sell.
+func (d Details) SellerMustAccept() bool {
+	return d.Reserve.Amount > 0 && d.Price.Amount < d.Reserve.Amount
 }
 
 // Outcome is what bidding reports when an auction ends. The auction module doesn't read bids
