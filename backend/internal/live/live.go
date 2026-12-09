@@ -30,8 +30,9 @@ func AuctionTopic(auctionID string) string { return auctionTopicPrefix + auction
 // AllowTopic reports whether a browser may subscribe to topic: "auction:<uuid>", with the ID in
 // its canonical lower-case form, the one broadcasts use (an upper-case ID would be accepted
 // and then never match). Anyone may watch any auction (bids are public). It doesn't check that
-// the auction exists; an unknown ID just never gets a message.
-func AllowTopic(topic string) bool {
+// the auction exists; an unknown ID just never gets a message. The context is unused: auction
+// topics are public.
+func AllowTopic(_ context.Context, topic string) bool {
 	id, ok := strings.CutPrefix(topic, auctionTopicPrefix)
 	if !ok {
 		return false

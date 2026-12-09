@@ -43,9 +43,12 @@ const maxMessageBytes = 512
 
 // Options configures a Hub. Only AllowTopic is required.
 type Options struct {
-	// AllowTopic reports whether a browser may subscribe to topic. Topics it refuses (private
-	// ones, later "user:<id>") can still be broadcast to by the server.
-	AllowTopic func(topic string) bool
+	// AllowTopic reports whether a browser may subscribe to topic. ctx carries the values of
+	// the connection's upgrade request (e.g. the caller's identity, set by an auth middleware
+	// on GET /ws) but is never cancelled; an implementation that does I/O sets its own
+	// timeout. It is called without the hub's lock held. Topics it refuses can still be
+	// broadcast to by the server.
+	AllowTopic func(ctx context.Context, topic string) bool
 	// OriginPatterns are the extra origins allowed to connect (scheme://host, e.g. the
 	// CORS_ALLOWED_ORIGINS list). The page's own origin is always allowed; any other is
 	// refused with 403, so a foreign site can't open a socket with the user's cookie.
@@ -72,6 +75,7 @@ type Hub struct {
 
 // client is one connection. Its topics are guarded by Hub.mu.
 type client struct {
+	values context.Context // the upgrade request's values, for AllowTopic
 	conn   *websocket.Conn
 	send   chan []byte
 	topics map[string]struct{}
@@ -183,6 +187,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(maxMessageBytes)
 
 	c := &client{
+		values: context.WithoutCancel(r.Context()),
 		conn:   conn,
 		send:   make(chan []byte, h.opts.SendBuffer),
 		topics: make(map[string]struct{}),
@@ -313,13 +318,15 @@ func (h *Hub) read(ctx context.Context, c *client) {
 
 // handle applies one client message and returns the reply.
 func (h *Hub) handle(c *client, m clientMessage) reply {
+	// Asked before taking the lock: AllowTopic may query the database (private topics), and
+	// broadcasts to everyone else must not wait for it.
+	if m.Type == "subscribe" && !h.opts.AllowTopic(c.values, m.Topic) {
+		return reply{Type: "error", Topic: m.Topic, Message: "unknown topic"}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch m.Type {
 	case "subscribe":
-		if !h.opts.AllowTopic(m.Topic) {
-			return reply{Type: "error", Topic: m.Topic, Message: "unknown topic"}
-		}
 		if _, ok := c.topics[m.Topic]; !ok {
 			if len(c.topics) >= h.opts.MaxTopics {
 				return reply{Type: "error", Topic: m.Topic, Message: "too many subscriptions"}

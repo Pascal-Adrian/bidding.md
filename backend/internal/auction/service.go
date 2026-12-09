@@ -275,41 +275,46 @@ func (s *Service) Decline(ctx context.Context, auctionID, userID string) (Deal, 
 	})
 }
 
-// BackOut is a moderator marking the buyer as backed out: AwaitingCompletion → BuyerBackedOut.
-func (s *Service) BackOut(ctx context.Context, auctionID string) (Deal, error) {
-	return s.backOut(ctx, auctionID, "")
+// The moderator's operations below are called by the messaging module (moderator actions in a
+// deal thread). They return only an error: messaging reloads what it shows.
+
+// BackOut is a moderator marking buyerID as backed out: AwaitingCompletion → BuyerBackedOut.
+// ErrNotParty if buyerID is no longer the auction's buyer (the moderator acted from an old
+// thread).
+func (s *Service) BackOut(ctx context.Context, auctionID, buyerID string) error {
+	return s.backOut(ctx, auctionID, buyerID, true)
 }
 
 // BuyerBackOut is the buyer withdrawing from a won deal (the checkout module calls it).
 // ErrNotParty if buyerID isn't the auction's buyer.
 func (s *Service) BuyerBackOut(ctx context.Context, auctionID, buyerID string) error {
-	_, err := s.backOut(ctx, auctionID, buyerID)
-	return err
+	return s.backOut(ctx, auctionID, buyerID, false)
 }
 
 // backOut records the back-out with the transition, so the buyer never gets a second-chance
-// offer for this auction. buyerID "" = by a moderator.
-func (s *Service) backOut(ctx context.Context, auctionID, buyerID string) (Deal, error) {
-	return s.changeDeal(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
-		if buyerID != "" && (a.State() != StateAwaitingCompletion || buyerID != a.details.BuyerID) {
-			if a.State() == StateAwaitingCompletion {
-				return ErrNotParty
-			}
+// offer for this auction.
+func (s *Service) backOut(ctx context.Context, auctionID, buyerID string, byModerator bool) error {
+	_, err := s.change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		if a.State() != StateAwaitingCompletion {
 			return a.refuse("back out of")
 		}
+		if buyerID != a.details.BuyerID {
+			return ErrNotParty
+		}
 		now := s.now()
-		if err := a.BackOut(buyerID == "", now); err != nil {
+		if err := a.BackOut(byModerator, now); err != nil {
 			return err
 		}
-		return s.repo.RecordBackOut(ctx, q, a.details.ID, a.details.BuyerID, buyerID == "", now)
+		return s.repo.RecordBackOut(ctx, q, a.details.ID, a.details.BuyerID, byModerator, now)
 	})
+	return err
 }
 
 // OfferSecondChance is a moderator offering the car to the next bidder after a back-out: the
 // best standing bid from someone who hasn't backed out of this auction, at that bid.
 // ErrNoNextBidder if there is nobody left; the moderator then marks it unsold.
-func (s *Service) OfferSecondChance(ctx context.Context, auctionID string) (Deal, error) {
-	return s.changeDeal(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+func (s *Service) OfferSecondChance(ctx context.Context, auctionID string) error {
+	return s.moderate(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
 		if a.State() != StateBuyerBackedOut {
 			return a.refuse("offer a second chance on")
 		}
@@ -328,10 +333,17 @@ func (s *Service) OfferSecondChance(ctx context.Context, auctionID string) (Deal
 	})
 }
 
-// MarkUnsold is a moderator closing a deal without a sale (Negotiation, BuyerBackedOut,
-// SecondChanceOffer → Unsold).
-func (s *Service) MarkUnsold(ctx context.Context, auctionID string) (Deal, error) {
-	return s.changeDeal(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+// ExtendNegotiation is a moderator giving a negotiation more time.
+func (s *Service) ExtendNegotiation(ctx context.Context, auctionID string, by time.Duration) error {
+	return s.moderate(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+		return a.ExtendNegotiation(by, s.now())
+	})
+}
+
+// MarkUnsold is a moderator closing a deal without a sale (AwaitingCompletion, Negotiation,
+// BuyerBackedOut, SecondChanceOffer → Unsold).
+func (s *Service) MarkUnsold(ctx context.Context, auctionID string) error {
+	return s.moderate(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
 		return a.MarkUnsold(s.now())
 	})
 }
@@ -368,13 +380,10 @@ func (s *Service) change(ctx context.Context, auctionID string, fn ChangeFunc) (
 	return a, nil
 }
 
-// changeDeal is change for a moderator's action: the result as a Deal without a Role.
-func (s *Service) changeDeal(ctx context.Context, auctionID string, fn ChangeFunc) (Deal, error) {
-	a, err := s.change(ctx, auctionID, fn)
-	if err != nil {
-		return Deal{}, err
-	}
-	return Deal{Details: a.Details(), State: a.State()}, nil
+// moderate is change for a moderator's action, which needs no result.
+func (s *Service) moderate(ctx context.Context, auctionID string, fn ChangeFunc) error {
+	_, err := s.change(ctx, auctionID, fn)
+	return err
 }
 
 // AcceptRetraction is how a bid is retracted (the bidding module calls it). With the auction

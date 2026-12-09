@@ -14,6 +14,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/messaging"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
@@ -31,7 +32,8 @@ type routerDeps struct {
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
 	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids
-	Auctions      *auction.Handler      // /api/auctions/{auctionID}/deal/*, /api/admin/auctions/*
+	Auctions      *auction.Handler      // /api/auctions/{auctionID}/deal/*
+	Messaging     *messaging.Handler    // /api/threads/*, /api/admin/threads/*
 	Notifications *notification.Handler // /api/notifications
 	Media         http.Handler          // /media/* (uploaded photos from local disk storage)
 	WS            http.Handler          // GET /ws (live auction updates); the *ws.Hub in production
@@ -77,6 +79,13 @@ const (
 	bidUserLimit     = 20
 	retractUserLimit = 5
 	bidUserWindow    = time.Minute
+)
+
+// Messages per user in deal threads (httprate, per user ID): a real conversation stays well
+// below; a script flooding the other party doesn't.
+const (
+	messageLimit  = 30
+	messageWindow = time.Minute
 )
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -170,13 +179,15 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			notificationRoutes(r, deps)
 			checkoutRoutes(r, deps)
 			dealRoutes(r, deps)
+			threadRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
 	})
 
 	// Live auction updates. Outside /api and its Timeout groups (see above). Public: anyone
 	// may watch an auction; the hub only accepts this site's origin (and CORS_ALLOWED_ORIGINS).
-	r.With(httpx.LimitByClientIP(wsConnectLimit, wsConnectWindow)).Get("/ws", deps.WS.ServeHTTP)
+	// OptionalAuth: anyone may watch auctions; private thread topics need the caller.
+	r.With(httpx.LimitByClientIP(wsConnectLimit, wsConnectWindow), deps.Users.OptionalAuth).Get("/ws", deps.WS.ServeHTTP)
 
 	// Uploaded photos. Outside /api: static files, cached by browsers, no API timeout.
 	r.Handle(mediaURLPrefix+"/*", http.StripPrefix(mediaURLPrefix, deps.Media))
@@ -284,6 +295,24 @@ func checkoutRoutes(r chi.Router, deps routerDeps) {
 	}
 }
 
+// threadRoutes registers deal messaging. Every route needs a session; the service lets only
+// the thread's parties and moderators in (403 for anyone else). Posting is limited per user.
+func threadRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.Route("/threads", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Get("/", deps.Messaging.Threads)
+		r.Get("/{threadID}", deps.Messaging.Thread)
+		r.With(jsonOnly, auth.LimitByUser(messageLimit, messageWindow)).Post("/{threadID}/messages", deps.Messaging.Post)
+		r.With(jsonOnly).Post("/{threadID}/messages/{messageID}/report", deps.Messaging.Report)
+	})
+	r.Route("/admin/threads", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
+		r.Get("/", deps.Messaging.AllThreads)
+		r.With(jsonOnly).Post("/{threadID}/actions", deps.Messaging.Act)
+	})
+}
+
 // dealRoutes registers the deal after bidding: the negotiation and the second-chance offer
 // (their parties only; the service checks who may do what).
 func dealRoutes(r chi.Router, deps routerDeps) {
@@ -313,12 +342,6 @@ func adminRoutes(r chi.Router, deps routerDeps) {
 		r.Get("/", deps.Catalog.ReviewQueue)
 		r.Post("/{listingID}/approve", deps.Catalog.Approve)
 		r.With(middleware.AllowContentType("application/json")).Post("/{listingID}/reject", deps.Catalog.Reject)
-	})
-	r.Route("/admin/auctions/{auctionID}", func(r chi.Router) {
-		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
-		r.Post("/back-out", deps.Auctions.AdminBackOut)
-		r.Post("/second-chance", deps.Auctions.AdminSecondChance)
-		r.Post("/unsold", deps.Auctions.AdminUnsold)
 	})
 }
 

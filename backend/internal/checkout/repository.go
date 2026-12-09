@@ -85,6 +85,29 @@ func (r *PostgresRepository) Cancel(ctx context.Context, auctionID, buyerID stri
 	return toOrder(row), nil
 }
 
+func (r *PostgresRepository) CancelOpen(ctx context.Context, auctionID string, now time.Time) error {
+	id, err := parseUUID(auctionID)
+	if err != nil {
+		return nil // no such auction, so no open order
+	}
+	if _, err := r.q.CancelOpenOrder(ctx, dbgen.CancelOpenOrderParams{AuctionID: id, Now: timestamptz(now)}); err != nil {
+		return fmt.Errorf("checkout: cancel open order: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) MarkOverdue(ctx context.Context, now time.Time) ([]Order, error) {
+	rows, err := r.q.MarkOrdersOverdue(ctx, timestamptz(now))
+	if err != nil {
+		return nil, fmt.Errorf("checkout: mark overdue: %w", err)
+	}
+	orders := make([]Order, len(rows))
+	for i, row := range rows {
+		orders[i] = toOrder(row)
+	}
+	return orders, nil
+}
+
 func (r *PostgresRepository) OrderByFeeRef(ctx context.Context, provider payment.Provider, ref string) (Order, error) {
 	row, err := r.q.GetOrderByFeeRef(ctx, dbgen.GetOrderByFeeRefParams{Provider: text(string(provider)), Ref: text(ref)})
 	if err != nil {
@@ -190,6 +213,7 @@ func toOrder(row dbgen.Order) Order {
 		BuyerConfirmedAt: timeOf(row.BuyerConfirmedAt), SellerConfirmedAt: timeOf(row.SellerConfirmedAt),
 		DeadlineAt: timeOf(row.DeadlineAt), CreatedAt: timeOf(row.CreatedAt), CompletedAt: timeOf(row.CompletedAt),
 		CancelledAt: timeOf(row.CancelledAt),
+		OverdueAt:   timeOf(row.OverdueAt),
 	}
 	if row.FeeMinor.Valid {
 		o.Fee.Amount = money.Money{Amount: row.FeeMinor.Int64, Currency: money.Currency(row.FeeCurrency.CurrencyCode)}

@@ -35,7 +35,7 @@ package checkout {
     +Fee Fee
     +BuyerSteps, SellerSteps Steps
     +BuyerConfirmedAt, SellerConfirmedAt time.Time
-    +DeadlineAt, CreatedAt, CompletedAt, CancelledAt time.Time
+    +DeadlineAt, CreatedAt, CompletedAt, CancelledAt, OverdueAt time.Time
     +RoleOf(userID) (Role, bool)
   }
   class Fee {
@@ -96,6 +96,21 @@ package checkout {
     +Confirm(ctx, id, role, now) (Order, error)
     +Complete(ctx, id, now) (Order, error)
     +Cancel(ctx, auctionID, buyerID, now) (Order, error)
+    +CancelOpen(ctx, auctionID, now) error
+    +MarkOverdue(ctx, now) ([]Order, error)
+  }
+  class OverdueJob {
+    -orders Repository
+    -bus eventbus.Publisher
+    -interval time.Duration
+    -now() time.Time
+    +Run(ctx)
+    +Sweep(ctx)
+  }
+  class DealOverdue <<event>> {
+    +OrderID, AuctionID, ListingID string
+    +BuyerID, SellerID string
+    +DeadlineAt, At time.Time
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -123,6 +138,8 @@ package payment {
 }
 
 CheckoutFacade --> Repository
+OverdueJob --> Repository
+OverdueJob ..> DealOverdue : publishes
 CheckoutFacade --> FeeCalculator
 CheckoutFacade --> Converter
 CheckoutFacade --> Sales

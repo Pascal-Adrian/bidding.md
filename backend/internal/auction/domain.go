@@ -42,6 +42,8 @@ const (
 const (
 	NegotiationWindow  = 72 * time.Hour
 	SecondChanceWindow = 48 * time.Hour
+	// MaxNegotiationExtension caps one moderator extension of a negotiation.
+	MaxNegotiationExtension = 7 * 24 * time.Hour
 )
 
 var (
@@ -218,8 +220,8 @@ func (a *Auction) OfferSecondChance(bidderID string, amount money.Money, now tim
 	return a.state.offerSecondChance(a, bidderID, amount, now.UTC())
 }
 
-// MarkUnsold is a moderator closing a deal without a sale: Negotiation, BuyerBackedOut or
-// SecondChanceOffer → Unsold.
+// MarkUnsold is a moderator closing a deal without a sale: AwaitingCompletion, Negotiation,
+// BuyerBackedOut or SecondChanceOffer → Unsold.
 func (a *Auction) MarkUnsold(now time.Time) error { return a.state.markUnsold(a, now.UTC()) }
 
 // MakeOffer proposes a price in a negotiation, by the seller or the high bidder; it replaces
@@ -243,6 +245,12 @@ func (a *Auction) Decline(userID string, now time.Time) error {
 
 // Expire closes a negotiation or second-chance offer past its DeadlineAt: → Unsold.
 func (a *Auction) Expire(now time.Time) error { return a.state.expire(a, now.UTC()) }
+
+// ExtendNegotiation moves a negotiation's deadline later by by (a moderator, at most
+// MaxNegotiationExtension at a time): Negotiation → Negotiation.
+func (a *Auction) ExtendNegotiation(by time.Duration, now time.Time) error {
+	return a.state.extend(a, by, now.UTC())
+}
 
 // OnBidsWithdrawn records that no bid stands any more (all were retracted): buy-now is open again.
 func (a *Auction) OnBidsWithdrawn() error { return a.state.bidsWithdrawn(a) }

@@ -37,7 +37,7 @@ The forces are:
   - The lifecycle becomes: Negotiation → AwaitingCompletion | Unsold, and SecondChanceOffer →
     AwaitingCompletion | Unsold.
 - **Back-out:**
-  - A moderator marks it (`POST /api/admin/auctions/{id}/back-out`), or the buyer withdraws
+  - A moderator marks it (from the deal thread since ADR 0010), or the buyer withdraws
     from their order (`POST /api/orders/{id}/back-out`).
   - It is recorded in `auction_backouts` in the same transaction.
   - `BuyerBackedOut` makes checkout cancel the order: contacts hidden again, fee kept.

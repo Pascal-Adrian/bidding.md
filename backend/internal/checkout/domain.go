@@ -120,7 +120,8 @@ type Order struct {
 	DeadlineAt  time.Time
 	CreatedAt   time.Time
 	CompletedAt time.Time // zero until completed
-	CancelledAt time.Time // zero unless the buyer backed out
+	CancelledAt time.Time // zero unless the buyer backed out or the deal was closed
+	OverdueAt   time.Time // zero until the overdue job flagged it (open past DeadlineAt)
 }
 
 // RoleOf returns the user's role in the order, or false if they are not a party to it.
@@ -222,6 +223,10 @@ type Repository interface {
 	// Cancel cancels buyerID's open order for the auction (awaiting_fee or in_progress);
 	// ErrConflict if there is none.
 	Cancel(ctx context.Context, auctionID, buyerID string, now time.Time) (Order, error)
+	// CancelOpen cancels the auction's open order, whoever the buyer; no open order is fine.
+	CancelOpen(ctx context.Context, auctionID string, now time.Time) error
+	// MarkOverdue flags every open order past its deadline at now (once each) and returns them.
+	MarkOverdue(ctx context.Context, now time.Time) ([]Order, error)
 }
 
 // FeeCalculator is the platform's fee schedule (catalog.Service.SaleFee, the Strategy per

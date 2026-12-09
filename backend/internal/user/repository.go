@@ -72,6 +72,21 @@ func (r *PostgresRepository) UserBySession(ctx context.Context, tokenHash []byte
 	return toUser(row.User), nil
 }
 
+func (r *PostgresRepository) SuspendUser(ctx context.Context, userID string, until time.Time) error {
+	var id pgtype.UUID
+	if err := id.Scan(userID); err != nil {
+		return ErrNotFound
+	}
+	n, err := r.q.SuspendUser(ctx, dbgen.SuspendUserParams{ID: id, Until: pgtype.Timestamptz{Time: until, Valid: true}})
+	if err != nil {
+		return fmt.Errorf("user: suspend: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *PostgresRepository) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	if err := r.q.DeleteSession(ctx, tokenHash); err != nil {
 		return fmt.Errorf("user: delete session: %w", err)
@@ -215,6 +230,7 @@ func toUser(row dbgen.User) User {
 		Phone:           row.Phone.String, // "" when NULL
 		EmailVerifiedAt: timePtr(row.EmailVerifiedAt),
 		PhoneVerifiedAt: timePtr(row.PhoneVerifiedAt),
+		SuspendedUntil:  timePtr(row.SuspendedUntil),
 		CreatedAt:       row.CreatedAt.Time,
 	}
 }

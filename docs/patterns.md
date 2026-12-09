@@ -20,7 +20,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + buyer fee payment + contacts + checklist; shipping later) | implemented (order on `AuctionWon`, buyer fee through the payment families gates the contacts, both confirmations sell the auction; [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)) |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
-| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
+| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications, `checkout` orders, `messaging` deal threads and their WebSocket push); search, audit planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md); negotiation offers, back-outs and second-chance offers with deadlines and endpoints, [ADR 0009](adr/0009-deals-after-bidding.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
@@ -1090,8 +1090,11 @@ code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
 `auction.AuctionExtended` and `auction.AuctionEnded` to browsers through the WebSocket hub in
 `backend/internal/platform/ws/hub.go`); `backend/internal/notification/events.go`
 (`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
-events). `audit` is planned; each module
-declares its events in its own `events.go`.
+events); `backend/internal/messaging/events.go` (`Service.Subscribe` opens, closes and flags deal
+threads on four auction events and checkout's `DealOverdue`; `Push` forwards `MessageSent` to
+the thread's WebSocket topic). Subscribers whose work must not be lost wrap it in
+`eventbus.Retry` (`retry.go`), since the bus delivers each event once. `audit` is planned; each
+module declares its events in its own `events.go`.
 
 **How:**
 
@@ -1100,7 +1103,7 @@ declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications); planned: `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`); planned: `audit` |
 | attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
@@ -1185,7 +1188,11 @@ expected JSON, with no bidder ID; `TestHub_SubscribedClientGetsBroadcasts`, `Tes
 `TestHub_SlowClientIsKicked`, `TestHub_Shutdown` (`backend/internal/platform/ws/hub_test.go`) —
 attach, detach, a slow observer is dropped instead of blocking, and every browser is told
 "going away" on shutdown; `TestWebSocketRoute` (`backend/cmd/api/routes_test.go`) — the same
-through the real router.
+through the real router. Deal threads: `TestSubscribe` (`backend/internal/messaging/events_test.go`)
+— one auction's events, published in order on a real bus, open, keep, close and flag the right
+threads; `TestPush` and `TestAllowTopic` — new messages reach `thread:<id>`, which only the
+thread's parties and moderators may join (`TestHub_AllowTopicSeesRequestValues` in the hub);
+`TestRetry` (`eventbus/retry_test.go`).
 
 **Why this pattern:**
 - *Direct calls between modules* — simplest, but couples `bidding` to every listener and breaks
@@ -1222,15 +1229,17 @@ states), `backend/internal/auction/domain.go` (`Auction`, the Context; `Details`
 `00017_auction_deals.sql` (the deal's offer, deadline and back-outs). Clients of the context:
 `backend/internal/auction/service.go` (`Advance`, `AcceptBid`, `BuyNow`, `Sell`, and the deal
 operations `MakeOffer`, `Accept`, `Decline`, `BackOut`, `BuyerBackOut`, `OfferSecondChance`,
-`MarkUnsold`), driven by `backend/internal/auction/scheduler.go`, `handler.go` (the deal
-endpoints) and checkout; `repository.go` stores the state name and rebuilds the state with
+`ExtendNegotiation`, `MarkUnsold`), driven by `backend/internal/auction/scheduler.go`,
+`handler.go` (the parties' deal endpoints), checkout (the buyer's back-out, the sale) and
+messaging (moderators' actions, [ADR 0010](adr/0010-deal-messaging.md), through the
+`messaging.Deals` port: the moderator can only ask, the current state decides); `repository.go` stores the state name and rebuilds the state with
 `Restore`. The deal decisions are in [ADR 0009](adr/0009-deals-after-bidding.md).
 
 **How:**
 
 | State role | Go type | Notes |
 |---|---|---|
-| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MakeOffer`, `Accept`, `Decline`, `Expire`, `MarkUnsold`, `Relist`, `Cancel`, `BuyNow`, `OnBidsWithdrawn`) hand the call to the current state |
+| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MakeOffer`, `Accept`, `Decline`, `Expire`, `ExtendNegotiation`, `MarkUnsold`, `Relist`, `Cancel`, `BuyNow`, `OnBidsWithdrawn`) hand the call to the current state |
 | State | `State` interface | `Name()` plus one unexported method per operation, taking the context: `start(a *Auction, now time.Time) error` |
 | ConcreteState | `scheduled`, `active`, `extended`, `ended`, `awaitingCompletion`, `negotiation`, `buyerBackedOut`, `secondChanceOffer`, `unsold`, `sold`, `relisted`, `cancelled` | empty structs; each defines only the operations it allows |
 | default behaviour | `refuseAll`, embedded in every state | refuses every operation with `ErrInvalidTransition` |
@@ -1380,13 +1389,14 @@ and a deadline exactly in negotiation and second_chance_offer.
 `docs/diagrams/state/auction-lifecycle.puml` (state machine);
 `docs/diagrams/class/auction.puml` (package).
 
-**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 16 operations in
-all 12 states (192 cases). The 23 allowed calls must reach the expected state and record
+**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 17 operations in
+all 12 states (204 cases). The 25 allowed calls must reach the expected state and record
 exactly the expected event (`bidsWithdrawn` on active: same state, no event); every other pair must fail with `ErrInvalidTransition` and leave
 the state, the details and the events unchanged. `TestNegotiation` (offers both ways, counter-offers,
 own offer, below the high bid, another currency, strangers, declines), `TestDealDeadlines`
 (72 h / 48 h, refused a second early), `TestSecondChanceOffer` (only that bidder; accepting
-leads to checkout and that buyer can back out in turn). Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
+leads to checkout and that buyer can back out in turn), `TestExtendNegotiation` (a moderator's
+extensions add up from the current deadline; 0, negative and over 7 days refused). Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
 `TestBidsWithdrawnReopensBuyNow`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
 again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),
@@ -1396,19 +1406,22 @@ the seller). Driven end to end: `scheduler_test.go` (`TestSchedulerEndsAuctions`
 clock via `testing/synctest`: starts at `StartsAt`, ends at the possibly extended end, settles
 by the reserve) and `service_test.go` (`TestServiceLifecycle`, `TestServiceDeals`: negotiation
 → accepted → buyer backs out → second chance to the next bidder → lapses through `Advance`;
-a moderator's back-out with nobody left → unsold; `TestBidAndEndAreSerialized`; on Postgres);
-`handler_test.go` (`TestHandler`: the deal endpoints and moderator actions over HTTP).
+a moderator's back-out of someone who isn't the buyer refused, then with nobody left → unsold;
+`TestBidAndEndAreSerialized`; on Postgres); `handler_test.go` (`TestHandler`: the deal
+endpoints over HTTP, then the moderator's operations). The moderator's side through messaging:
+`backend/internal/messaging/service_test.go` (`TestAct`, `TestActRefused`: a transition the
+state refuses records nothing).
 
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review
-  states): fine for four states and three operations, but with 12 states × 16 operations the
-  rules of one state would be spread over fifteen functions.
+  states): fine for four states and three operations, but with 12 states × 17 operations the
+  rules of one state would be spread over sixteen functions.
 - *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
   arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
   state from data (`Settle`), so the table would need a function per cell, which is the State
   pattern without the types.
 - *One interface method per state, with no default*: each of the 12 types would have to
-  implement all 16 operations, about 170 refusal methods. Embedding `refuseAll` keeps each
+  implement all 17 operations, about 180 refusal methods. Embedding `refuseAll` keeps each
   state down to the operations it allows.
 
 ## Strategy — Behavioral

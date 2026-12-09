@@ -69,5 +69,7 @@ Live updates go over **one WebSocket per browser tab** at `GET /ws`, built on
 - Private topics (notifications `user:<id>`, deal threads) will need the session at connect
   time and an `AllowTopic` that checks the caller. They come with notifications and messaging,
   which is why `AllowTopic` is a function supplied by the module rather than a fixed rule.
+  Done for deal threads ([ADR 0010](0010-deal-messaging.md)): `AllowTopic` gets the upgrade
+  request's context (the caller from `OptionalAuth`) and is checked per subscribe.
 - Revisit if most clients turn out to be read-only and behind proxies that break upgrades.
   SSE would then be the fallback, with the same `live` subscriber behind it.

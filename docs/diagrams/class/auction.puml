@@ -18,7 +18,7 @@ package auction {
     +Restore(d Details, name StateName) (*Auction, error)
     +Start / OnBid / End / Settle / Sell / BackOut(byModerator, now)
     +MakeOffer / Accept / Decline / Expire
-    +OfferSecondChance / MarkUnsold / Relist / Cancel / BuyNow / OnBidsWithdrawn
+    +OfferSecondChance / ExtendNegotiation / MarkUnsold / Relist / Cancel / BuyNow / OnBidsWithdrawn
     +State() StateName
     +Details() Details
     +TakeEvents() []eventbus.Event
@@ -69,8 +69,10 @@ package auction {
     +Deal(ctx, auctionID, userID) (Deal, error)
     +MakeOffer(ctx, auctionID, userID, amount) (Deal, error)
     +Accept / Decline(ctx, auctionID, userID) (Deal, error)
-    +BackOut / OfferSecondChance / MarkUnsold(ctx, auctionID) (Deal, error)
+    +BackOut(ctx, auctionID, buyerID) error
     +BuyerBackOut(ctx, auctionID, buyerID) error
+    +OfferSecondChance / MarkUnsold(ctx, auctionID) error
+    +ExtendNegotiation(ctx, auctionID, by) error
   }
   class Deal {
     +Details
@@ -84,7 +86,6 @@ package auction {
   class Handler {
     -svc *Service
     +Deal / Offer / Accept / Decline
-    +AdminBackOut / AdminSecondChance / AdminUnsold
   }
   interface Outcomes <<interface>> {
     +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)

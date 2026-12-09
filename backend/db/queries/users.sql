@@ -9,3 +9,7 @@ RETURNING *;
 -- name: GetUserByEmail :one
 SELECT * FROM users
 WHERE email = $1;
+
+-- name: SuspendUser :execrows
+-- Suspends the user until @until (a later suspension replaces an earlier one).
+UPDATE users SET suspended_until = @until WHERE id = @id;

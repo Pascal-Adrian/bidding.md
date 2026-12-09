@@ -61,6 +61,7 @@ package eventbus {
     +New(logger *slog.Logger, bufferSize int) *InProcessBus
     +On[E Event](s Subscriber, subscriber string, h func(context.Context, E) error) error
     +OnAny(s Subscriber, subscriber string, h Handler, events ...Event) error
+    +Retry(ctx, logger, pauses []time.Duration, what string, op func() error) error
     -wait(ctx context.Context, wg *sync.WaitGroup) error
   }
 

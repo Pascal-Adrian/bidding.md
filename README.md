@@ -99,10 +99,25 @@ Deals after bidding (documented in `api/openapi.yaml`, ADR 0009):
   then `…/deal/accept` or `…/deal/decline`.
 - **Accepting** (a negotiation or a second-chance offer) starts checkout as for any win.
 - **Buyer backing out:** the buyer withdraws with `POST /api/orders/{id}/back-out`; a moderator
-  marks it with `POST /api/admin/auctions/{id}/back-out`.
-- **Second chance:** a moderator offers the car to the next bidder with `…/second-chance` (48 h;
-  that bidder accepts or declines through `…/deal/…`), or closes the deal with `…/unsold`.
-- **Lapses:** deals past their deadline are made unsold by the scheduler.
+  marks it from the deal thread (below).
+- **Second chance:** a moderator offers the car to the next bidder (48 h; that bidder accepts or
+  declines through `…/deal/…`), or closes the deal.
+- **Lapses:** deals past their deadline are made unsold by the scheduler; an order still open
+  7 days after the win is flagged overdue (`DealOverdue`) for moderators.
+
+Deal messaging (ADR 0010): when an auction ends with a buyer or in a negotiation, the seller and
+that buyer get a private thread.
+- `GET /api/threads` lists yours; `GET /api/threads/{id}` shows one with its messages (anyone
+  but its buyer, its seller and admins gets 403); `POST /api/threads/{id}/messages`
+  (`{"body":"…"}`) posts; `POST /api/threads/{id}/messages/{messageId}/report`
+  (`{"reason":"…"}`) reports the other side's message.
+- New messages are pushed over `GET /ws` to the topic `thread:<threadId>` (only for the thread's
+  parties and admins; the session cookie goes with the upgrade).
+- Admins: `GET /api/admin/threads?overdue=true&reported=true` and
+  `POST /api/admin/threads/{id}/actions` with `{"action":"warn","userId":"…","note":"…"}`,
+  `suspend` (`days` 1–30: no login until then), `back_out`, `second_chance`,
+  `extend_negotiation` (`hours` 1–168) or `close`. Every action is recorded and posted in the
+  thread (making yourself an admin in dev: see below).
 
 Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
 `{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`

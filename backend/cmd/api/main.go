@@ -19,6 +19,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/messaging"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
@@ -108,13 +109,30 @@ func run(ctx context.Context) error {
 	increments := bidding.DefaultIncrementSchedule()
 	bids := bidding.NewService(auctions, bidStore,
 		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
-	// Live auction updates: the hub serves GET /ws, live pushes bus events into it. Subscribed
-	// before notification, so live updates are queued first for the events both receive.
-	hub, err := ws.NewHub(logger, ws.Options{AllowTopic: live.AllowTopic, OriginPatterns: cfg.CORSAllowedOrigins})
+	// Deal messaging: a thread per finished auction and buyer (opened from auction events);
+	// moderators' actions go through the auction State machine and the user module.
+	messages := messaging.NewService(messaging.NewPostgresRepository(pool), auctions, users, bus, logger)
+	if err := messages.Subscribe(bus); err != nil {
+		return err
+	}
+
+	// Live updates: the hub serves GET /ws; live pushes auction events into it (public
+	// topics), messaging pushes new messages (private thread topics, checked against the
+	// caller set by OptionalAuth on /ws). Subscribed before notification, so live updates are
+	// queued first for the events both receive.
+	hub, err := ws.NewHub(logger, ws.Options{
+		AllowTopic: func(ctx context.Context, topic string) bool {
+			return live.AllowTopic(ctx, topic) || messages.AllowTopic(ctx, topic)
+		},
+		OriginPatterns: cfg.CORSAllowedOrigins,
+	})
 	if err != nil {
 		return err
 	}
 	if err := live.Subscribe(bus, hub); err != nil {
+		return err
+	}
+	if err := messaging.Push(bus, hub); err != nil {
 		return err
 	}
 
@@ -149,7 +167,8 @@ func run(ctx context.Context) error {
 
 	// Checkout: an order for every won auction (AuctionWon), the buyer fee, contacts and the
 	// sale checklist, all behind the facade; both confirmations sell the auction.
-	checkoutFacade := checkout.NewCheckoutFacade(checkout.NewPostgresRepository(pool), catalogSvc,
+	orders := checkout.NewPostgresRepository(pool)
+	checkoutFacade := checkout.NewCheckoutFacade(orders, catalogSvc,
 		money.NewConverter(rates), payments, auctions, logger)
 	if err := checkoutFacade.Subscribe(bus); err != nil {
 		return err
@@ -161,20 +180,22 @@ func run(ctx context.Context) error {
 		}, checkoutFacade, logger)
 	}
 
-	// Start the scheduler only once every subscriber is registered: its first sweep fires the
-	// timers that came due while the server was down, and the bus drops events nobody has
-	// subscribed to yet (an auction that ended during a restart would notify no one).
+	// Start the timed jobs only once every subscriber is registered: their first sweep fires
+	// what came due while the server was down, and the bus drops events nobody has subscribed
+	// to yet (an auction that ended during a restart would notify no one). The auction
+	// scheduler starts and ends auctions and expires deals; the overdue job reports deals not
+	// completed within 7 days (DealOverdue).
 	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
-	schedulerDone := make(chan struct{})
-	go func() {
-		defer close(schedulerDone)
-		auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx)
-	}()
-	// Stops the scheduler and waits for a transition in flight. Called before the bus drains;
-	// deferred too, so an early return still stops it before the pool closes.
+	var jobs sync.WaitGroup
+	jobs.Go(func() { auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx) })
+	jobs.Go(func() {
+		checkout.NewOverdueJob(orders, bus, checkout.DefaultOverdueInterval, logger).Run(schedulerCtx)
+	})
+	// Stops the jobs and waits for a transition in flight. Called before the bus drains;
+	// deferred too, so an early return still stops them before the pool closes.
 	stopScheduler := sync.OnceFunc(func() {
 		cancelScheduler()
-		<-schedulerDone
+		jobs.Wait()
 	})
 	defer stopScheduler()
 
@@ -191,6 +212,7 @@ func run(ctx context.Context) error {
 		Rates:         money.RatesHandler(rates, logger),
 		Checkout:      checkout.NewHandler(checkoutFacade, logger),
 		Auctions:      auction.NewHandler(auctions, logger),
+		Messaging:     messaging.NewHandler(messages, logger),
 		DevPayments:   devPaymentsHandler,
 	}
 	srv := &http.Server{

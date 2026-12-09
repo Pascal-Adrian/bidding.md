@@ -19,7 +19,9 @@ package user {
     +Phone string
     +EmailVerifiedAt *time.Time
     +PhoneVerifiedAt *time.Time
+    +SuspendedUntil *time.Time
     +CreatedAt time.Time
+    +Suspended(now) bool
   }
 
   enum Channel <<string>> {
@@ -50,6 +52,7 @@ package user {
     +UserBySession(ctx, tokenHash []byte, now time.Time) (User, error)
     +DeleteSession(ctx, tokenHash []byte) error
     +DeleteUserSessions(ctx, userID string) error
+    +SuspendUser(ctx, userID string, until time.Time) error
     +DeleteExpiredSessions(ctx, now time.Time) (int64, error)
     +SaveVerificationCode(ctx, c VerificationCode) error
     +UseVerificationAttempt(ctx, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error)
@@ -78,6 +81,7 @@ package user {
     +Login(ctx, req LoginRequest) (Login, error)
     +Logout(ctx, token string) error
     +Authenticate(ctx, token string) (User, error)
+    +Suspend(ctx, userID string, until time.Time) error
     +SubscribeVerification(sub eventbus.Subscriber) error
     +SendEmailCode(ctx, u User) error
     +VerifyEmail(ctx, u User, req VerifyCodeRequest) (User, error)
@@ -107,6 +111,7 @@ package user {
     +RequestPasswordReset(perEmail KeyLimiter) http.HandlerFunc
     +ResetPassword(perEmail KeyLimiter) http.HandlerFunc
     +RequireAuth(next http.Handler) http.Handler
+    +OptionalAuth(next http.Handler) http.Handler
     -writeError(w, r, err error)
   }
 

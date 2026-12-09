@@ -76,6 +76,7 @@ var ops = map[string]func(a *Auction) error{
 	},
 	"decline": func(a *Auction) error { return a.Decline(a.Details().BuyerID, a.Details().EndsAt) },
 	"expire":  func(a *Auction) error { return a.Expire(a.Details().DeadlineAt) },
+	"extend":  func(a *Auction) error { return a.ExtendNegotiation(24*time.Hour, a.Details().EndsAt) },
 	"offerSecondChance": func(a *Auction) error {
 		return a.OfferSecondChance(nextBidder, money.Money{Amount: 1_100_000, Currency: money.EUR}, a.Details().EndsAt)
 	},
@@ -94,7 +95,7 @@ var ops = map[string]func(a *Auction) error{
 // lifecycleOps are the operations of the State interface, tried in every state.
 var lifecycleOps = []string{"start", "onBid", "end", "settle", "sell", "backOut",
 	"offerSecondChance", "markUnsold", "relist", "cancel", "buyNow", "bidsWithdrawn",
-	"makeOffer", "accept", "decline", "expire"}
+	"makeOffer", "accept", "decline", "expire", "extend"}
 
 // pathTo is one way to reach each state from Scheduled.
 var pathTo = map[StateName][]string{
@@ -175,6 +176,8 @@ func TestTransitions(t *testing.T) {
 		{StateEnded, "settle"}:                     {StateAwaitingCompletion, "auction.won"},
 		{StateAwaitingCompletion, "sell"}:          {StateSold, "auction.sold"},
 		{StateAwaitingCompletion, "backOut"}:       {StateBuyerBackedOut, "auction.buyer_backed_out"},
+		{StateAwaitingCompletion, "markUnsold"}:    {StateUnsold, "auction.unsold"},
+		{StateNegotiation, "extend"}:               {StateNegotiation, "auction.negotiation_extended"},
 		{StateNegotiation, "makeOffer"}:            {StateNegotiation, "auction.negotiation_offer_made"},
 		{StateNegotiation, "accept"}:               {StateAwaitingCompletion, "auction.won"},
 		{StateNegotiation, "decline"}:              {StateUnsold, "auction.unsold"},
@@ -673,6 +676,32 @@ func TestDealDeadlines(t *testing.T) {
 				t.Errorf("event %+v, deadline %s; want AuctionUnsold expired, no deadline", u, a.Details().DeadlineAt)
 			}
 		})
+	}
+}
+
+// TestExtendNegotiation: a moderator moves the deadline later (from the current deadline, so
+// two extensions add up); the old deadline no longer expires it; bad durations are refused.
+func TestExtendNegotiation(t *testing.T) {
+	a := auctionIn(t, StateNegotiation)
+	first := a.Details().DeadlineAt
+	at := endsAt.Add(time.Hour)
+	for _, by := range []time.Duration{0, -time.Hour, MaxNegotiationExtension + time.Second} {
+		if err := a.ExtendNegotiation(by, at); !errors.Is(err, ErrInvalid) || !a.Details().DeadlineAt.Equal(first) {
+			t.Errorf("extend by %s: %v, deadline %s", by, err, a.Details().DeadlineAt)
+		}
+	}
+	for range 2 {
+		if err := a.ExtendNegotiation(24*time.Hour, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := first.Add(48 * time.Hour)
+	e, ok := a.TakeEvents()[1].(NegotiationExtended)
+	if !ok || !e.DeadlineAt.Equal(want) || !a.Details().DeadlineAt.Equal(want) || a.State() != StateNegotiation {
+		t.Fatalf("after two extensions: %+v, deadline %s", e, a.Details().DeadlineAt)
+	}
+	if err := a.Expire(first); !errors.Is(err, ErrTooEarly) {
+		t.Errorf("expire at the old deadline: %v, want ErrTooEarly", err)
 	}
 }
 

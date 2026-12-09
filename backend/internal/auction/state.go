@@ -25,7 +25,8 @@ import (
 //	extended            onBid → extended             end → ended
 //	ended               settle → awaitingCompletion | negotiation | unsold
 //	awaitingCompletion  sell → sold                  backOut → buyerBackedOut
-//	negotiation         makeOffer → negotiation      accept → awaitingCompletion
+//	                    markUnsold → unsold (a moderator closes the deal)
+//	negotiation         makeOffer, extend → negotiation      accept → awaitingCompletion
 //	                    decline, expire, markUnsold → unsold
 //	buyerBackedOut      offerSecondChance → secondChanceOffer    markUnsold → unsold
 //	secondChanceOffer   accept → awaitingCompletion
@@ -51,6 +52,7 @@ type State interface {
 	accept(a *Auction, userID string, now time.Time) error
 	decline(a *Auction, userID string, now time.Time) error
 	expire(a *Auction, now time.Time) error
+	extend(a *Auction, by time.Duration, now time.Time) error
 	markUnsold(a *Auction, now time.Time) error
 	relist(a *Auction, now time.Time) error
 	cancel(a *Auction, now time.Time) error
@@ -89,6 +91,9 @@ func (refuseAll) decline(a *Auction, _ string, _ time.Time) error {
 	return a.refuse("decline a deal on")
 }
 func (refuseAll) expire(a *Auction, _ time.Time) error { return a.refuse("expire") }
+func (refuseAll) extend(a *Auction, _ time.Duration, _ time.Time) error {
+	return a.refuse("extend the negotiation of")
+}
 func (refuseAll) offerSecondChance(a *Auction, _ string, _ money.Money, _ time.Time) error {
 	return a.refuse("offer a second chance on")
 }
@@ -223,6 +228,13 @@ func (awaitingCompletion) sell(a *Auction, price money.Money, now time.Time) err
 	return sellAtAgreedPrice(a, price, now)
 }
 
+// markUnsold: a moderator closes a deal that fell through without anyone backing out (checkout
+// cancels the order on AuctionUnsold).
+func (awaitingCompletion) markUnsold(a *Auction, now time.Time) error {
+	markUnsold(a, now, UnsoldClosed, "")
+	return nil
+}
+
 func (awaitingCompletion) backOut(a *Auction, byModerator bool, now time.Time) error {
 	a.moveTo(buyerBackedOut{}, BuyerBackedOut{Ref: a.ref(), BuyerID: a.details.BuyerID, ByModerator: byModerator, At: now})
 	return nil
@@ -280,6 +292,16 @@ func (negotiation) decline(a *Auction, userID string, now time.Time) error {
 }
 
 func (negotiation) expire(a *Auction, now time.Time) error { return expire(a, now) }
+
+// extend: a moderator gives the negotiation more time, from its current deadline.
+func (negotiation) extend(a *Auction, by time.Duration, now time.Time) error {
+	if by <= 0 || by > MaxNegotiationExtension {
+		return fmt.Errorf("%w: extend by up to %s", ErrInvalid, MaxNegotiationExtension)
+	}
+	a.details.DeadlineAt = a.details.DeadlineAt.Add(by)
+	a.moveTo(negotiation{}, NegotiationExtended{Ref: a.ref(), DeadlineAt: a.details.DeadlineAt, At: now})
+	return nil
+}
 
 // markUnsold: a moderator closes the negotiation.
 func (negotiation) markUnsold(a *Auction, now time.Time) error {

@@ -419,7 +419,7 @@ func TestServiceDeals(t *testing.T) {
 
 	// Second chance: the next bidder, never the one who backed out or the seller.
 	now = ends.Add(2 * time.Hour)
-	if _, err := svc.OfferSecondChance(ctx, id); err != nil {
+	if err := svc.OfferSecondChance(ctx, id); err != nil {
 		t.Fatalf("OfferSecondChance: %v", err)
 	}
 	if !slices.Contains(excluded, s.bidderID) || !slices.Contains(excluded, s.sellerID) {
@@ -462,14 +462,20 @@ func TestServiceDeals(t *testing.T) {
 	if _, err := svc2.Advance(ctx, id2); err != nil { // starts and ends: reserve met
 		t.Fatal(err)
 	}
-	if deal, err := svc2.BackOut(ctx, id2); err != nil || deal.State != StateBuyerBackedOut {
-		t.Fatalf("moderator BackOut: %+v, %v", deal, err)
+	if err := svc2.BackOut(ctx, id2, s2.sellerID); !errors.Is(err, ErrNotParty) {
+		t.Errorf("moderator BackOut of someone who isn't the buyer: %v, want ErrNotParty", err)
 	}
-	if _, err := svc2.OfferSecondChance(ctx, id2); !errors.Is(err, ErrNoNextBidder) {
+	if err := svc2.BackOut(ctx, id2, s2.bidderID); err != nil {
+		t.Fatalf("moderator BackOut: %v", err)
+	}
+	if err := svc2.OfferSecondChance(ctx, id2); !errors.Is(err, ErrNoNextBidder) {
 		t.Errorf("OfferSecondChance with nobody left: %v, want ErrNoNextBidder", err)
 	}
-	if deal, err := svc2.MarkUnsold(ctx, id2); err != nil || deal.State != StateUnsold {
-		t.Errorf("MarkUnsold: %+v, %v", deal, err)
+	if err := svc2.MarkUnsold(ctx, id2); err != nil {
+		t.Errorf("MarkUnsold: %v", err)
+	}
+	if a, err := repo.ByID(ctx, id2); err != nil || a.State() != StateUnsold {
+		t.Errorf("after MarkUnsold: %v, %v", a.State(), err)
 	}
 	bus.take()
 }

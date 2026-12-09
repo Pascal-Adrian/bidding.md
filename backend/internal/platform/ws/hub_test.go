@@ -16,7 +16,7 @@ import (
 
 const testTopic = "auction:1"
 
-func allowAuctions(topic string) bool { return strings.HasPrefix(topic, "auction:") }
+func allowAuctions(_ context.Context, topic string) bool { return strings.HasPrefix(topic, "auction:") }
 
 func newTestHub(t *testing.T, opts Options) *Hub {
 	t.Helper()
@@ -346,5 +346,39 @@ func TestHub_BroadcastAfterShutdownQueuesNothing(t *testing.T) {
 	}
 	if len(c.send) != 0 {
 		t.Errorf("queued %d messages after Shutdown, want 0", len(c.send))
+	}
+}
+
+type userKey struct{}
+
+// TestHub_AllowTopicSeesRequestValues: AllowTopic gets the values a middleware put in the
+// upgrade request's context (who is connected), so private topics can be checked per user.
+func TestHub_AllowTopicSeesRequestValues(t *testing.T) {
+	h := newTestHub(t, Options{AllowTopic: func(ctx context.Context, topic string) bool {
+		user, _ := ctx.Value(userKey{}).(string)
+		return topic == "private:"+user
+	}})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, r.URL.Query().Get("user"))))
+	}))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+		srv.Close()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"?user=ana", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+
+	if got := send(t, c, "subscribe", "private:ana"); got.Type != "subscribed" {
+		t.Errorf("own topic: %+v", got)
+	}
+	if got := send(t, c, "subscribe", "private:ion"); got.Type != "error" {
+		t.Errorf("someone else's topic: %+v", got)
 	}
 }

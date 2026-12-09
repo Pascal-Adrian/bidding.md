@@ -90,6 +90,32 @@ func (r *fakeRepo) Cancel(_ context.Context, auctionID, buyerID string, now time
 	return Order{}, ErrConflict
 }
 
+func (r *fakeRepo) CancelOpen(_ context.Context, auctionID string, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.orders {
+		if o.AuctionID == auctionID && (o.Status == StatusAwaitingFee || o.Status == StatusInProgress) {
+			o.Status, o.CancelledAt = StatusCancelled, now
+		}
+	}
+	return nil
+}
+
+// MarkOverdue mirrors MarkOrdersOverdue, oldest order first.
+func (r *fakeRepo) MarkOverdue(_ context.Context, now time.Time) ([]Order, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Order
+	for _, id := range r.seq {
+		o := r.orders[id]
+		if (o.Status == StatusAwaitingFee || o.Status == StatusInProgress) && o.OverdueAt.IsZero() && !o.DeadlineAt.After(now) {
+			o.OverdueAt = now
+			out = append(out, *o)
+		}
+	}
+	return out, nil
+}
+
 func (r *fakeRepo) OrderByFeeRef(_ context.Context, p payment.Provider, ref string) (Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -600,5 +626,71 @@ func TestBuyerBackedOutEvent(t *testing.T) {
 	}
 	if got := h.repo.orders[o.ID]; got.Status != StatusCancelled || !got.CancelledAt.Equal(h.now) {
 		t.Errorf("order %s cancelled at %s, want cancelled now", got.Status, got.CancelledAt)
+	}
+}
+
+// TestAuctionUnsoldEvent: a moderator closing a deal (AuctionUnsold) cancels the open order.
+func TestAuctionUnsoldEvent(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	bus := eventbus.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	if err := h.f.Subscribe(bus); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bus.Publish(ctx, auction.AuctionUnsold{Ref: won().Ref, Reason: auction.UnsoldClosed, At: h.now})
+	if err := bus.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.repo.orders[o.ID]; got.Status != StatusCancelled {
+		t.Errorf("order %s after AuctionUnsold, want cancelled", got.Status)
+	}
+}
+
+// overduePublisher records the published events.
+type overduePublisher struct {
+	mu     sync.Mutex
+	events []eventbus.Event
+}
+
+func (p *overduePublisher) Publish(_ context.Context, e eventbus.Event) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, e)
+	return nil
+}
+
+// TestOverdueJob: an open order is reported once, only after its deadline; a finished or
+// cancelled one never.
+func TestOverdueJob(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	pub := &overduePublisher{}
+	job := NewOverdueJob(h.repo, pub, time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := o.DeadlineAt.Add(-time.Second)
+	job.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	job.Sweep(ctx)
+	if len(pub.events) != 0 {
+		t.Fatalf("before the deadline: %v", pub.events)
+	}
+	now = o.DeadlineAt
+	job.Sweep(ctx)
+	job.Sweep(ctx) // already flagged: not again
+	want := DealOverdue{OrderID: o.ID, AuctionID: auctionID, ListingID: "listing-1", BuyerID: buyerID,
+		SellerID: sellerID, DeadlineAt: o.DeadlineAt, At: now}
+	if len(pub.events) != 1 || pub.events[0] != want {
+		t.Fatalf("events = %+v, want one %+v", pub.events, want)
+	}
+	if got := h.repo.orders[o.ID]; !got.OverdueAt.Equal(now) {
+		t.Errorf("OverdueAt = %s", got.OverdueAt)
+	}
+
+	h.repo.orders[o.ID].Status = StatusCompleted // a finished order with the deadline long gone
+	h.repo.orders[o.ID].OverdueAt = time.Time{}
+	job.Sweep(ctx)
+	if len(pub.events) != 1 {
+		t.Errorf("completed order reported: %+v", pub.events)
 	}
 }

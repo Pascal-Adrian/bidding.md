@@ -504,6 +504,95 @@ func (ns NullListingType) Value() (driver.Value, error) {
 	return string(ns.ListingType), nil
 }
 
+type MessageAuthorRole string
+
+const (
+	MessageAuthorRoleBuyer     MessageAuthorRole = "buyer"
+	MessageAuthorRoleSeller    MessageAuthorRole = "seller"
+	MessageAuthorRoleModerator MessageAuthorRole = "moderator"
+)
+
+func (e *MessageAuthorRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = MessageAuthorRole(s)
+	case string:
+		*e = MessageAuthorRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for MessageAuthorRole: %T", src)
+	}
+	return nil
+}
+
+type NullMessageAuthorRole struct {
+	MessageAuthorRole MessageAuthorRole
+	Valid             bool // Valid is true if MessageAuthorRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullMessageAuthorRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.MessageAuthorRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.MessageAuthorRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullMessageAuthorRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.MessageAuthorRole), nil
+}
+
+type ModeratorActionKind string
+
+const (
+	ModeratorActionKindWarn              ModeratorActionKind = "warn"
+	ModeratorActionKindSuspend           ModeratorActionKind = "suspend"
+	ModeratorActionKindBackOut           ModeratorActionKind = "back_out"
+	ModeratorActionKindSecondChance      ModeratorActionKind = "second_chance"
+	ModeratorActionKindExtendNegotiation ModeratorActionKind = "extend_negotiation"
+	ModeratorActionKindClose             ModeratorActionKind = "close"
+)
+
+func (e *ModeratorActionKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ModeratorActionKind(s)
+	case string:
+		*e = ModeratorActionKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ModeratorActionKind: %T", src)
+	}
+	return nil
+}
+
+type NullModeratorActionKind struct {
+	ModeratorActionKind ModeratorActionKind
+	Valid               bool // Valid is true if ModeratorActionKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullModeratorActionKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.ModeratorActionKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ModeratorActionKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullModeratorActionKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ModeratorActionKind), nil
+}
+
 type NotificationKind string
 
 const (
@@ -791,6 +880,17 @@ type Category struct {
 	Position int32
 }
 
+type DealThread struct {
+	ID        pgtype.UUID
+	AuctionID pgtype.UUID
+	ListingID pgtype.UUID
+	SellerID  pgtype.UUID
+	BuyerID   pgtype.UUID
+	OpenedAt  pgtype.Timestamptz
+	ClosedAt  pgtype.Timestamptz
+	OverdueAt pgtype.Timestamptz
+}
+
 type Listing struct {
 	ID              pgtype.UUID
 	SellerID        pgtype.UUID
@@ -824,6 +924,33 @@ type ListingPhoto struct {
 	Height      int32
 	SizeBytes   int32
 	CreatedAt   pgtype.Timestamptz
+}
+
+type Message struct {
+	ID         pgtype.UUID
+	ThreadID   pgtype.UUID
+	AuthorID   pgtype.UUID
+	AuthorRole MessageAuthorRole
+	Body       string
+	CreatedAt  pgtype.Timestamptz
+}
+
+type MessageReport struct {
+	MessageID  pgtype.UUID
+	ReporterID pgtype.UUID
+	Reason     string
+	ReportedAt pgtype.Timestamptz
+}
+
+type ModeratorAction struct {
+	ID           pgtype.UUID
+	ThreadID     pgtype.UUID
+	ModeratorID  pgtype.UUID
+	Action       ModeratorActionKind
+	TargetUserID pgtype.UUID
+	Note         string
+	UntilAt      pgtype.Timestamptz
+	TakenAt      pgtype.Timestamptz
 }
 
 type Notification struct {
@@ -866,6 +993,7 @@ type Order struct {
 	UpdatedAt         pgtype.Timestamptz
 	CompletedAt       pgtype.Timestamptz
 	CancelledAt       pgtype.Timestamptz
+	OverdueAt         pgtype.Timestamptz
 }
 
 type Session struct {
@@ -884,6 +1012,7 @@ type User struct {
 	EmailVerifiedAt pgtype.Timestamptz
 	PhoneVerifiedAt pgtype.Timestamptz
 	CreatedAt       pgtype.Timestamptz
+	SuspendedUntil  pgtype.Timestamptz
 }
 
 type VerificationCode struct {

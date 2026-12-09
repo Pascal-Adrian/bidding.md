@@ -66,7 +66,7 @@ func (r *fakeRepo) UserBySession(_ context.Context, tokenHash []byte, now time.T
 		return User{}, ErrNotFound
 	}
 	for _, u := range r.users {
-		if u.ID == s.UserID {
+		if u.ID == s.UserID && !u.Suspended(now) { // like GetUserBySession
 			return u, nil
 		}
 	}
@@ -92,6 +92,19 @@ func (r *fakeRepo) DeleteUserSessions(_ context.Context, userID string) error {
 }
 
 func (r *fakeRepo) DeleteExpiredSessions(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (r *fakeRepo) SuspendUser(_ context.Context, userID string, until time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for email, u := range r.users {
+		if u.ID == userID {
+			u.SuspendedUntil = &until
+			r.users[email] = u
+			return nil
+		}
+	}
+	return ErrNotFound
+}
 
 func (r *fakeRepo) SaveVerificationCode(_ context.Context, c VerificationCode) error {
 	r.mu.Lock()
@@ -345,6 +358,40 @@ func TestServiceLogin(t *testing.T) {
 				t.Error("no session token")
 			}
 		})
+	}
+}
+
+// TestServiceSuspend: a suspension logs the user out everywhere and refuses logins (after
+// the password check) until it ends; then logging in works again.
+func TestServiceSuspend(t *testing.T) {
+	s, _, now := newTestService(&recordingPublisher{})
+	ctx := context.Background()
+	creds := LoginRequest{Email: "ana@example.md", Password: "correct horse battery"}
+	reg, err := s.Register(ctx, RegisterRequest{Email: creds.Email, Password: creds.Password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(3 * 24 * time.Hour)
+	if err := s.Suspend(ctx, reg.User.ID, until); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if _, err := s.Authenticate(ctx, reg.Token); !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("old session: %v, want ErrUnauthenticated", err)
+	}
+	_, err = s.Login(ctx, creds)
+	var serr *SuspendedError
+	if !errors.As(err, &serr) || !errors.Is(err, ErrSuspended) || !serr.Until.Equal(until) {
+		t.Errorf("Login while suspended: %v, want SuspendedError until %s", err, until)
+	}
+	if _, err := s.Login(ctx, LoginRequest{Email: creds.Email, Password: "wrong horse battery"}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("wrong password while suspended: %v, want ErrInvalidCredentials (no hint)", err)
+	}
+	if err := s.Suspend(ctx, "nobody", until); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Suspend(unknown): %v, want ErrNotFound", err)
+	}
+	*now = until
+	if _, err := s.Login(ctx, creds); err != nil {
+		t.Errorf("Login when the suspension ended: %v", err)
 	}
 }
 

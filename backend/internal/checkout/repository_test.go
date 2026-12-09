@@ -261,3 +261,51 @@ func TestPostgresCancel(t *testing.T) {
 		t.Errorf("old buyer finds %s (%s), %v; want their cancelled order", d.ID, d.Status, err)
 	}
 }
+
+// TestPostgresOverdueAndCancelOpen: MarkOverdue flags an open order past its deadline once;
+// CancelOpen cancels it whoever the buyer, and is a no-op without an open order.
+func TestPostgresOverdueAndCancelOpen(t *testing.T) {
+	tx := newTestTx(t)
+	repo := NewPostgresRepository(tx)
+	f := insertFixture(t, tx)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+	o, err := repo.CreateOrder(ctx, Order{AuctionID: f.auctionID, ListingID: f.listingID, BuyerID: f.buyer,
+		SellerID: f.seller, Price: money.Money{Amount: 1_000_000, Currency: money.EUR}, DeadlineAt: at.Add(DealDeadline), CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The dev database may hold other open orders; only ours is checked.
+	flagged := func(now time.Time) bool {
+		t.Helper()
+		orders, err := repo.MarkOverdue(ctx, now)
+		if err != nil {
+			t.Fatalf("MarkOverdue: %v", err)
+		}
+		for _, x := range orders {
+			if x.ID == o.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if flagged(o.DeadlineAt.Add(-time.Second)) {
+		t.Error("flagged before the deadline")
+	}
+	if !flagged(o.DeadlineAt) {
+		t.Error("not flagged at the deadline")
+	}
+	if flagged(o.DeadlineAt.Add(time.Hour)) {
+		t.Error("flagged twice")
+	}
+	if err := repo.CancelOpen(ctx, f.auctionID, at.Add(DealDeadline+time.Hour)); err != nil {
+		t.Fatalf("CancelOpen: %v", err)
+	}
+	d, err := repo.DetailsByAuction(ctx, f.auctionID, f.buyer)
+	if err != nil || d.Status != StatusCancelled || d.OverdueAt.IsZero() {
+		t.Errorf("after CancelOpen: %s overdue=%s, %v", d.Status, d.OverdueAt, err)
+	}
+	if err := repo.CancelOpen(ctx, f.auctionID, at); err != nil {
+		t.Errorf("CancelOpen without an open order: %v", err)
+	}
+}

@@ -112,3 +112,17 @@ UPDATE orders
 SET status = 'cancelled', cancelled_at = @now, updated_at = @now
 WHERE auction_id = @auction_id AND buyer_id = @buyer_id AND status IN ('awaiting_fee', 'in_progress')
 RETURNING *;
+
+-- name: CancelOpenOrder :execrows
+-- The auction ended unsold while an order was open (a moderator closed the deal): cancel it.
+UPDATE orders
+SET status = 'cancelled', cancelled_at = @now, updated_at = @now
+WHERE auction_id = @auction_id AND status IN ('awaiting_fee', 'in_progress');
+
+-- name: MarkOrdersOverdue :many
+-- Flags every open order past its deadline, once (overdue_at), and returns them so the job
+-- can publish DealOverdue. Matches orders_due_overdue_idx.
+UPDATE orders
+SET overdue_at = @now, updated_at = @now
+WHERE status IN ('awaiting_fee', 'in_progress') AND overdue_at IS NULL AND deadline_at <= @now
+RETURNING *;

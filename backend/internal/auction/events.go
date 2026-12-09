@@ -90,6 +90,16 @@ type NegotiationOfferMade struct {
 
 func (NegotiationOfferMade) EventName() string { return "auction.negotiation_offer_made" }
 
+// NegotiationExtended: a moderator moved a negotiation's deadline to DeadlineAt. Planned
+// subscribers: notification (both parties).
+type NegotiationExtended struct {
+	Ref
+	DeadlineAt time.Time
+	At         time.Time
+}
+
+func (NegotiationExtended) EventName() string { return "auction.negotiation_extended" }
+
 // BuyerBackedOut: AwaitingCompletion → BuyerBackedOut, marked by a moderator or by the buyer
 // (ByModerator). Subscribers: checkout (cancels the order); planned: user (ban), notification.
 type BuyerBackedOut struct {
@@ -134,9 +144,10 @@ const (
 	UnsoldClosed   UnsoldReason = "closed"   // a moderator closed the deal
 )
 
-// AuctionUnsold: Ended (no bids), Negotiation, BuyerBackedOut or SecondChanceOffer → Unsold.
-// ByID is set when Reason is declined. Planned subscribers: notification (offer to relist),
-// search.
+// AuctionUnsold: Ended (no bids), AwaitingCompletion (closed by a moderator), Negotiation,
+// BuyerBackedOut or SecondChanceOffer → Unsold. ByID is set when Reason is declined.
+// Subscribers: checkout (cancels an open order), messaging (closes the threads); planned:
+// notification (offer to relist), search.
 type AuctionUnsold struct {
 	Ref
 	Reason UnsoldReason

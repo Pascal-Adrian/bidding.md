@@ -23,6 +23,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/messaging"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
@@ -78,7 +79,8 @@ func testDeps() routerDeps {
 		// No repository: the route tests never reach one (auth or webhook verification answers first).
 		Checkout: checkout.NewHandler(checkout.NewCheckoutFacade(nil, nil, nil, payment.NewProviders(), nil, discard), discard),
 		// No repository either: RequireAuth / RequireRole answer first.
-		Auctions: auction.NewHandler(auction.NewService(nil, auction.NoBids{}, nil, discard), discard),
+		Auctions:  auction.NewHandler(auction.NewService(nil, auction.NoBids{}, nil, discard), discard),
+		Messaging: messaging.NewHandler(messaging.NewService(nil, nil, nil, nil, discard), discard),
 	}
 }
 
@@ -131,9 +133,13 @@ func TestRoutes(t *testing.T) {
 		{name: "GET /api/admin/listings without session", method: http.MethodGet, path: "/api/admin/listings", wantStatus: http.StatusUnauthorized},
 		{name: "POST approve without session", method: http.MethodPost, path: "/api/admin/listings/abc/approve", wantStatus: http.StatusUnauthorized},
 		{name: "POST reject without session", method: http.MethodPost, path: "/api/admin/listings/abc/reject", wantStatus: http.StatusUnauthorized},
-		{name: "POST admin back-out without session", method: http.MethodPost, path: "/api/admin/auctions/abc/back-out", wantStatus: http.StatusUnauthorized},
-		{name: "POST admin second chance without session", method: http.MethodPost, path: "/api/admin/auctions/abc/second-chance", wantStatus: http.StatusUnauthorized},
-		{name: "POST admin unsold without session", method: http.MethodPost, path: "/api/admin/auctions/abc/unsold", wantStatus: http.StatusUnauthorized},
+		{name: "old admin auction routes are gone", method: http.MethodPost, path: "/api/admin/auctions/abc/back-out", wantStatus: http.StatusNotFound},
+		{name: "GET threads without session", method: http.MethodGet, path: "/api/threads", wantStatus: http.StatusUnauthorized},
+		{name: "GET thread without session", method: http.MethodGet, path: "/api/threads/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST message without session", method: http.MethodPost, path: "/api/threads/abc/messages", wantStatus: http.StatusUnauthorized},
+		{name: "POST report without session", method: http.MethodPost, path: "/api/threads/abc/messages/def/report", wantStatus: http.StatusUnauthorized},
+		{name: "GET admin threads without session", method: http.MethodGet, path: "/api/admin/threads", wantStatus: http.StatusUnauthorized},
+		{name: "POST admin action without session", method: http.MethodPost, path: "/api/admin/threads/abc/actions", wantStatus: http.StatusUnauthorized},
 		{name: "GET deal without session", method: http.MethodGet, path: "/api/auctions/abc/deal", wantStatus: http.StatusUnauthorized},
 		{name: "POST deal offer without session", method: http.MethodPost, path: "/api/auctions/abc/deal/offer", wantStatus: http.StatusUnauthorized},
 		{name: "POST deal accept without session", method: http.MethodPost, path: "/api/auctions/abc/deal/accept", wantStatus: http.StatusUnauthorized},

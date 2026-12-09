@@ -1,7 +1,6 @@
 package auction
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,12 +20,10 @@ import (
 //	POST /api/auctions/{auctionID}/deal/offer              negotiation: offer or counter-offer
 //	POST /api/auctions/{auctionID}/deal/accept             negotiation or second-chance offer
 //	POST /api/auctions/{auctionID}/deal/decline            negotiation or second-chance offer
-//	POST /api/admin/auctions/{auctionID}/back-out          moderator: the buyer backed out
-//	POST /api/admin/auctions/{auctionID}/second-chance     moderator: offer to the next bidder
-//	POST /api/admin/auctions/{auctionID}/unsold            moderator: close without a sale
 //
 // The buyer's own back-out goes through checkout (POST /api/orders/{orderID}/back-out), which
-// also cancels the order.
+// also cancels the order. Moderators act through messaging (POST
+// /api/admin/threads/{threadID}/actions), which records every action and calls the service.
 type Handler struct {
 	svc    *Service
 	logger *slog.Logger
@@ -99,17 +96,6 @@ func toDealResponse(d Deal) dealResponse {
 	return r
 }
 
-// adminDealResponse is what a moderator sees after acting on a deal.
-type adminDealResponse struct {
-	AuctionID  string         `json:"auctionId"`
-	State      StateName      `json:"state"`
-	SellerID   string         `json:"sellerId"`
-	BuyerID    string         `json:"buyerId,omitempty"` // the second-chance bidder after an offer
-	Currency   money.Currency `json:"currency"`
-	Price      int64          `json:"price,omitempty"`
-	DeadlineAt time.Time      `json:"deadlineAt,omitzero"`
-}
-
 // Deal handles GET /api/auctions/{auctionID}/deal.
 func (h *Handler) Deal(w http.ResponseWriter, r *http.Request) {
 	id, ok := identity(w, r)
@@ -158,40 +144,6 @@ func (h *Handler) Decline(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := h.svc.Decline(r.Context(), chi.URLParam(r, "auctionID"), id.UserID)
 	h.respond(w, r, d, err)
-}
-
-// AdminBackOut handles POST /api/admin/auctions/{auctionID}/back-out.
-func (h *Handler) AdminBackOut(w http.ResponseWriter, r *http.Request) {
-	h.admin(w, r, h.svc.BackOut)
-}
-
-// AdminSecondChance handles POST /api/admin/auctions/{auctionID}/second-chance.
-func (h *Handler) AdminSecondChance(w http.ResponseWriter, r *http.Request) {
-	h.admin(w, r, h.svc.OfferSecondChance)
-}
-
-// AdminUnsold handles POST /api/admin/auctions/{auctionID}/unsold.
-func (h *Handler) AdminUnsold(w http.ResponseWriter, r *http.Request) {
-	h.admin(w, r, h.svc.MarkUnsold)
-}
-
-// admin runs a moderator action (the route already requires the admin role) and logs who did it.
-func (h *Handler) admin(w http.ResponseWriter, r *http.Request, action func(ctx context.Context, auctionID string) (Deal, error)) {
-	id, ok := identity(w, r)
-	if !ok {
-		return
-	}
-	auctionID := chi.URLParam(r, "auctionID")
-	d, err := action(r.Context(), auctionID)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	h.logger.InfoContext(r.Context(), "auction: moderator action", "path", r.URL.Path, "auction", auctionID, "admin", id.UserID)
-	httpx.WriteJSON(w, http.StatusOK, adminDealResponse{
-		AuctionID: d.ID, State: d.State, SellerID: d.SellerID, BuyerID: d.BuyerID, Currency: d.Currency,
-		Price: d.Price.Amount, DeadlineAt: d.DeadlineAt,
-	})
 }
 
 func (h *Handler) respond(w http.ResponseWriter, r *http.Request, d Deal, err error) {

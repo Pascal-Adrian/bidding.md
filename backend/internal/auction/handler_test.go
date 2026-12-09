@@ -3,6 +3,7 @@ package auction
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,7 +71,7 @@ func (r *memRepo) BackedOut(context.Context, dbgen.DBTX, string) ([]string, erro
 }
 
 // handlerRouter mounts the handler like cmd/api; the X-Test-User header stands in for
-// RequireAuth (X-Test-Admin for the admin role).
+// RequireAuth.
 func handlerRouter(h *Handler) http.Handler {
 	asUser := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,14 +87,12 @@ func handlerRouter(h *Handler) http.Handler {
 	r.Post("/api/auctions/{auctionID}/deal/offer", h.Offer)
 	r.Post("/api/auctions/{auctionID}/deal/accept", h.Accept)
 	r.Post("/api/auctions/{auctionID}/deal/decline", h.Decline)
-	r.Post("/api/admin/auctions/{auctionID}/back-out", h.AdminBackOut)
-	r.Post("/api/admin/auctions/{auctionID}/second-chance", h.AdminSecondChance)
-	r.Post("/api/admin/auctions/{auctionID}/unsold", h.AdminUnsold)
 	return r
 }
 
 // TestHandler walks a negotiation over HTTP: the views of both parties, a refused stranger, an
-// offer below the high bid, a counter-offer, acceptance; then the moderator's actions.
+// offer below the high bid, a counter-offer, acceptance; then (through the service, as
+// messaging's moderator actions do) a back-out and a second chance the next bidder declines.
 func TestHandler(t *testing.T) {
 	a := auctionIn(t, StateNegotiation) // high bid €11 500 by highBidder, reserve €12 000 (hidden)
 	a.details.ID = "auction-1"
@@ -161,28 +160,22 @@ func TestHandler(t *testing.T) {
 		t.Errorf("after accepting: %v, want awaiting_completion at the offer", got)
 	}
 
-	// Moderator: back-out, second chance to the next bidder (who then sees the offer).
-	admin := "/api/admin/auctions/auction-1"
-	if status, got := call(http.MethodPost, admin+"/second-chance", "admin-1", ""); status != http.StatusConflict || code(got) != "invalid_state" {
-		t.Errorf("second chance before a back-out: %d %v", status, got)
+	// Moderator (messaging calls the service): back-out, second chance to the next bidder, who
+	// then sees the offer and declines it.
+	ctx := context.Background()
+	if err := svc.OfferSecondChance(ctx, "auction-1"); !errors.Is(err, ErrInvalidTransition) {
+		t.Errorf("second chance before a back-out: %v", err)
 	}
-	if status, got := call(http.MethodPost, admin+"/back-out", "admin-1", ""); status != http.StatusOK || got["state"] != "buyer_backed_out" {
-		t.Fatalf("back-out: %d %v", status, got)
+	if err := svc.BackOut(ctx, "auction-1", highBidder); err != nil {
+		t.Fatalf("back-out: %v", err)
 	}
-	status, got = call(http.MethodPost, admin+"/second-chance", "admin-1", "")
-	if status != http.StatusOK || got["state"] != "second_chance_offer" || got["buyerId"] != nextBidder || got["price"] != float64(1_100_000) {
-		t.Fatalf("second chance: %d %v", status, got)
+	if err := svc.OfferSecondChance(ctx, "auction-1"); err != nil || repo.a.State() != StateSecondChanceOffer || repo.a.Details().BuyerID != nextBidder {
+		t.Fatalf("second chance: %v, state %s", err, repo.a.State())
 	}
-	if _, got := call(http.MethodGet, deal, nextBidder, ""); got["role"] != "buyer" || got["state"] != "second_chance_offer" {
+	if _, got := call(http.MethodGet, deal, nextBidder, ""); got["role"] != "buyer" || got["state"] != "second_chance_offer" || got["price"] != float64(1_100_000) {
 		t.Errorf("next bidder's view: %v", got)
 	}
 	if status, got := call(http.MethodPost, deal+"/decline", nextBidder, ""); status != http.StatusOK || got["state"] != "unsold" {
 		t.Errorf("next bidder declines: %d %v", status, got)
-	}
-	if status, _ := call(http.MethodPost, admin+"/unsold", "admin-1", ""); status != http.StatusConflict {
-		t.Errorf("unsold twice: %d, want 409", status)
-	}
-	if status, _ := call(http.MethodPost, "/api/admin/auctions/nope/unsold", "admin-1", ""); status != http.StatusNotFound {
-		t.Errorf("unknown auction: %d, want 404", status)
 	}
 }

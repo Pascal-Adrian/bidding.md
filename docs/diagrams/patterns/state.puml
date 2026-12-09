@@ -25,6 +25,7 @@ class Auction <<Context>> {
   +Accept(userID, now) error
   +Decline(userID, now) error
   +Expire(now) error
+  +ExtendNegotiation(by, now) error
   +MarkUnsold(now) error
   +Relist(now) error
   +Cancel(now) error
@@ -54,6 +55,7 @@ interface State <<interface>> <<State>> {
   -accept(a, userID, now) error
   -decline(a, userID, now) error
   -expire(a, now) error
+  -extend(a, by, now) error
   -markUnsold(a, now) error
   -relist(a, now) error
   -cancel(a, now) error

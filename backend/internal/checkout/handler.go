@@ -41,6 +41,7 @@ type orderResponse struct {
 	DeadlineAt   time.Time         `json:"deadlineAt"`
 	CompletedAt  time.Time         `json:"completedAt,omitzero"`
 	CancelledAt  time.Time         `json:"cancelledAt,omitzero"`
+	OverdueAt    time.Time         `json:"overdueAt,omitzero"`
 	Fee          feeResponse       `json:"fee"`
 	Checklist    checklistResponse `json:"checklist"`
 	Contact      *contactResponse  `json:"contact"` // null until the buyer fee is paid
@@ -75,7 +76,7 @@ func toOrderResponse(v View) orderResponse {
 	resp := orderResponse{
 		ID: o.ID, AuctionID: o.AuctionID, ListingID: o.ListingID, ListingTitle: v.ListingTitle,
 		Role: v.Role, Status: o.Status, Price: o.Price.Amount, Currency: string(o.Price.Currency),
-		DeadlineAt: o.DeadlineAt, CompletedAt: o.CompletedAt, CancelledAt: o.CancelledAt,
+		DeadlineAt: o.DeadlineAt, CompletedAt: o.CompletedAt, CancelledAt: o.CancelledAt, OverdueAt: o.OverdueAt,
 		Fee: feeResponse{Status: o.Fee.Status},
 		Checklist: checklistResponse{Steps: v.Steps.List(), ConfirmedAt: v.ConfirmedAt,
 			OtherStepsDone: v.OtherSteps, OtherConfirmed: v.OtherConfirmed},
