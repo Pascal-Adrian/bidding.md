@@ -23,6 +23,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money/bnm"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
@@ -134,6 +135,16 @@ func run(ctx context.Context) error {
 	})
 	defer stopScheduler()
 
+	// Official exchange rates: the BNM adapter behind the caching proxy, for GET /api/rates.
+	// Warmed in the background so the first visitor doesn't wait for BNM; a failure here is
+	// only logged (the proxy tries again on the next request).
+	rates := money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, &http.Client{Timeout: bnmTimeout}), cfg.RatesTTL)
+	go func() {
+		if _, err := rates.Latest(ctx); err != nil {
+			logger.Warn("exchange rates not loaded at startup", "err", err)
+		}
+	}()
+
 	deps := routerDeps{
 		DB:            pool,
 		Users:         user.NewHandler(users, logger, cfg.IsProduction()),
@@ -144,6 +155,7 @@ func run(ctx context.Context) error {
 		Notifications: notification.NewHandler(notifications, logger),
 		Media:         media.Handler(),
 		WS:            hub,
+		Rates:         money.RatesHandler(rates, logger),
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

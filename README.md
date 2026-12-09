@@ -171,3 +171,5 @@ every report and slide target).
 | `SMTP_ADDR` | `localhost:1025` | `host:port` of the SMTP server (Mailpit in dev; `mailpit:1025` in docker-compose) |
 | `MAIL_FROM` | `bidding.md <no-reply@bidding.md>` | From header of outgoing email |
 | `MEDIA_DIR` | `./data/media` | directory for uploaded listing photos (created if missing; `/data/media` volume in docker-compose), served at `/media/*` |
+| `BNM_URL` | `https://www.bnm.md/en/official_exchange_rates` | BNM's official exchange-rate XML endpoint (the backend adds `?get_xml=1&date=DD.MM.YYYY`); point it at a local server to work offline |
+| `RATES_TTL` | `1h` | Go duration; how long fetched exchange rates are reused before BNM is asked again |

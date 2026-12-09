@@ -8,13 +8,15 @@ import (
 )
 
 // Rates converts an amount to EUR, the currency everything is displayed and compared in.
-// The BNM exchange-rate adapter (planned) will implement it; FixedRates stands in until then.
+// Converter implements it with live BNM rates (exchange.go); FixedRates is the offline stand-in
+// that catalog and bidding still use.
 type Rates interface {
 	ToEUR(ctx context.Context, m Money) (Money, error)
 }
 
-// Rate is the value of one unit of a currency in EUR, as the fraction Num/Den, so conversion
-// stays in integers.
+// Rate is the value of one unit of a currency in another, as the fraction Num/Den, so
+// conversion stays in integers. In FixedRates the other currency is EUR; in ExchangeRates it is
+// MDL (BNM quotes everything in lei).
 type Rate struct {
 	Num, Den int64
 }
@@ -25,7 +27,7 @@ type FixedRates map[Currency]Rate
 // ErrTooLarge is returned when an amount is too large to convert.
 var ErrTooLarge = errors.New("money: amount too large to convert")
 
-// PlaceholderRates are rough rates for development, until the BNM adapter exists:
+// PlaceholderRates are rough fixed rates for development and tests:
 // 1 USD = 0.92 EUR, 1 EUR = 19.50 MDL.
 func PlaceholderRates() FixedRates {
 	return FixedRates{

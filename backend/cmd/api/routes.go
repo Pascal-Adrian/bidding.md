@@ -32,10 +32,15 @@ type routerDeps struct {
 	Notifications *notification.Handler // /api/notifications
 	Media         http.Handler          // /media/* (uploaded photos from local disk storage)
 	WS            http.Handler          // GET /ws (live auction updates); the *ws.Hub in production
+	Rates         http.Handler          // GET /api/rates (official exchange rates)
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
 const mediaURLPrefix = "/media"
+
+// bnmTimeout bounds one request to BNM's exchange-rate service, below apiTimeout so a slow BNM
+// still leaves time to answer from the cache or with a 503.
+const bnmTimeout = 5 * time.Second
 
 // apiTimeout bounds every /api request except photo uploads (catalog.UploadTimeout). Below
 // the server's WriteTimeout (15 s), so the client gets a 504 instead of a cut connection.
@@ -151,6 +156,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
 			r.Get("/categories", deps.Catalog.Categories) // public, read-only
 			r.Get("/search", deps.Search.Search)          // public, read-only
+			r.Get("/rates", deps.Rates.ServeHTTP)         // public: official exchange rates
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)

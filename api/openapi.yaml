@@ -60,6 +60,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /rates:
+    get:
+      summary: Official exchange rates (public)
+      description: |
+        Public. BNM's official rates of the day: how many lei one unit of each currency is
+        worth, as decimal strings with 4 decimals (not JSON numbers, so nothing is lost). The
+        web app shows every price in EUR with the approximate lei amount next to it, computed
+        from these: EUR = amount × mdlPer[currency] ÷ mdlPer.EUR; lei = amount ×
+        mdlPer[currency], rounded to `mdlRoundTo` lei (half up). Served from a cache (1 h by
+        default); while BNM is unreachable the last rates are served for up to 72 h, so `date`
+        can be a few days old. Cacheable for 5 minutes (`Cache-Control: public, max-age=300`).
+      operationId: getRates
+      responses:
+        "200":
+          description: Today's (or the latest published) official rates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RatesResponse"
+              example:
+                date: "2026-12-09"
+                source: BNM
+                mdlPer: { EUR: "20.1454", USD: "18.5843", MDL: "1.0000" }
+                mdlRoundTo: 100
+        "503":
+          description: No rates available (BNM unreachable and nothing usable cached); code `rates_unavailable`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /search:
     get:
       summary: Search approved car listings (public)
@@ -1076,6 +1106,29 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    RatesResponse:
+      type: object
+      required: [date, source, mdlPer, mdlRoundTo]
+      properties:
+        date:
+          type: string
+          format: date
+          description: The day the official rates are for
+        source:
+          type: string
+          enum: [BNM]
+        mdlPer:
+          type: object
+          description: Lei per one unit of each currency (decimal string, 4 decimals)
+          required: [EUR, USD, MDL]
+          properties:
+            EUR: { type: string, pattern: '^[0-9]+\.[0-9]{4}$', example: "20.1454" }
+            USD: { type: string, pattern: '^[0-9]+\.[0-9]{4}$', example: "18.5843" }
+            MDL: { type: string, enum: ["1.0000"] }
+        mdlRoundTo:
+          type: integer
+          description: The approximate lei amount is rounded to this many lei
+          example: 100
     Notification:
       type: object
       required: [id, kind, role, auctionId, listingId, listingTitle, amount, currency, createdAt]

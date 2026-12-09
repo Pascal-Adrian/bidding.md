@@ -15,11 +15,11 @@ it. A pattern is only described once it exists in the code.
 | Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | implemented (three families over mock gateway clients; not wired in `cmd/api` until something is charged) |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
-| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; payment: each family's products adapt its mock gateway client, see Abstract Factory); BNM, shipping planned |
+| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; BNM exchange-rate XML; payment: each family's products adapt its mock gateway client, see Abstract Factory); shipping planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
-| Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
+| Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
@@ -485,9 +485,86 @@ reaches the decoder; not-found and provider errors leave the builder unchanged).
 - *Facade*: simplifies a whole subsystem behind a new interface. Here there is one call to make
   fit an interface that already exists (the Target), which is what Adapter is for.
 
-The payment products use the same idea: each one translates its provider's API into the
-`payment` interfaces (see the Abstract Factory section, where they are described). The BNM
-exchange-rate XML and shipping are planned and will get their own part in this section.
+## Adapter (BNM exchange rates) — Structural
+**Problem:** prices are shown in EUR with the approximate lei amount next to them, and they
+are set in EUR, USD or MDL, so the platform needs the official exchange rates. The National
+Bank of Moldova (BNM) publishes them once a day as XML, in its own shape. The document is a
+`ValCurs` with a `Date="08.12.2026"` attribute and one `Valute` per currency. In each `Valute`,
+`Value` is how many lei `Nominal` units are worth, as a decimal string (`"20.1169"`;
+`Nominal` is 10 or 100 for small currencies). The rest of the platform wants something else:
+`money.ExchangeRates`, which holds exact fractions per currency (no floats, the money rule) and
+a `time.Time`. It should never see XML. BNM has no rates before the day's publication, so
+"today" may have to fall back to the previous day.
+
+**Where:** `backend/internal/platform/money/exchange.go` (`RateProvider`, `ExchangeRates`);
+`backend/internal/platform/money/bnm/adapter.go` (`Adapter`, the XML types, `translate`,
+`parseRate`).
+
+**How:**
+
+| Adapter role | Go type | Notes |
+|---|---|---|
+| Target | `money.RateProvider` interface | `Latest(ctx) (ExchangeRates, error)`: lei per unit of EUR, USD (and MDL = 1) |
+| Adapter | `bnm.Adapter` | holds an `*http.Client` and the endpoint URL; requests the XML, decodes it with `encoding/xml`, translates it |
+| Adaptee | BNM's official exchange-rate service | `GET …/official_exchange_rates?get_xml=1&date=DD.MM.YYYY`, external; tests replace it with an `httptest` server that answers the real document shape |
+| Client | `money.CachedRates` (the Proxy), and through it `money.Converter` and `GET /api/rates` | only know `RateProvider` |
+
+Unlike the VIN adapter there is no Go client to wrap: the Adaptee is the HTTP service itself,
+so the adapter's fields are the HTTP client and the URL. Its XML types mirror BNM's document,
+and `translate` maps them to the Target's types:
+
+```go
+type valCurs struct {
+    XMLName xml.Name `xml:"ValCurs"`
+    Date    string   `xml:"Date,attr"`
+    Valutes []valute `xml:"Valute"`
+}
+
+// parseRate reads "20.1169" lei per nominal "1" as the exact fraction 201169/10000 lei per unit.
+func parseRate(value, nominal string) (money.Rate, error)
+```
+
+Translation rules worth noting:
+
+- The **day** is today in Europe/Chisinau, not UTC (at 00:30 local time it is still yesterday
+  in UTC).
+- A day without EUR/USD entries is `money.ErrNoRate`, and the adapter tries up to 3 earlier
+  days. A malformed answer (not XML, a bad date, a comma decimal, a zero `Nominal`) is
+  `bnm.ErrBadResponse` and is not retried. Network failures and non-200 answers are
+  `bnm.ErrUnavailable`.
+- `Value` is checked against a strict decimal pattern and becomes `Num/Den` with `Den` =
+  10^decimals × `Nominal`, so `"12.0456"` per 100 yen is exactly 120456/1000000 lei per yen.
+
+**Diagram:** `docs/diagrams/patterns/adapter-bnm.puml`
+
+**Test:** `backend/internal/platform/money/bnm/adapter_test.go`:
+- `TestLatest`: the real document shape; the day is Chisinau's.
+- `TestLatestFallsBack`: an unpublished day falls back to the previous days, at most 3.
+- `TestLatestFailures`: malformed answers are `ErrBadResponse` and are not retried.
+- `TestLatestUnavailable`: a 502 or a cancelled request is `ErrUnavailable`.
+- `TestParseRate`, including `Nominal` 100 and the rejected formats.
+- `TestBehindCache`: the adapter behind the Proxy, as `cmd/api` wires them; five conversions,
+  one BNM request.
+
+**Why this pattern:**
+- *Parse the XML where rates are used*: BNM's element names and number format would spread
+  over the code, and a second source (a commercial API, a fixed table for offline work) would
+  mean editing every user. Behind `RateProvider` the source is replaceable, and the Proxy
+  relies on exactly that.
+- *Store the rates as `float64`*: simpler parsing, but money would stop being exact. The
+  adapter produces fractions, and conversion runs in integers.
+
+## Adapter (payment gateways) — Structural
+**Problem and how:** each payment provider (MAIB, Paynet, MIA) has its own API: amounts as
+decimal strings, minor units or bani; numeric or text error codes; different webhook
+signatures. Each family's products (`maib.Processor`, `maib.Refunder`, `maib.WebhookVerifier`
+and the same in `paynet` and `mia`) are object adapters. Their Targets are `payment.Processor`,
+`payment.Refunder` and `payment.WebhookVerifier`, and their Adaptee is the family's gateway
+`Client` (a mock for now). They translate requests, answers and error codes both ways, the way
+`vinmock.Adapter` does. Because the products come in families that must not be mixed, they are
+created by an Abstract Factory. The Abstract Factory section describes them in full, with the
+vocabulary table, diagram (`docs/diagrams/patterns/abstract-factory.puml`) and tests
+(`backend/internal/payment/family_test.go`). Shipping is planned and will get its own part here.
 
 ## Composite — Structural
 **Problem:** listings are filed under categories that nest: Vehicles → Cars → Sedan, Hatchback,
@@ -767,6 +844,98 @@ through every layer), `TestDecoratorsWrapAnyCard` (decorators composed by hand i
   combine, which is what wrapping gives.
 - Same pattern as the HTTP middleware above, in its object form: there the decorator is a
   function closing over `next`; here it is a struct embedding the wrapped card.
+
+## Proxy — Structural
+**Problem:** every price on the site is converted with the official exchange rates (BNM, see
+the Adapter section). BNM sets them once a day, but a search page shows 24 cards, every visitor
+loads `GET /api/rates`, and later catalog and bidding will convert on every write. Asking BNM
+each time would make every page as slow as BNM and every BNM outage a site outage. Callers
+should not have to know any of this: they ask a `RateProvider` for the rates and get them.
+
+**Where:** `backend/internal/platform/money/cache.go` (`CachedRates`); the Subject is in
+`backend/internal/platform/money/exchange.go` (`RateProvider`). Wired in
+`backend/cmd/api/main.go`:
+`money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, …), cfg.RatesTTL)`, warmed in the background
+at startup.
+
+**How:**
+
+| Proxy role | Go type | Notes |
+|---|---|---|
+| Subject | `money.RateProvider` interface | `Latest(ctx) (ExchangeRates, error)` |
+| RealSubject | `bnm.Adapter` | the slow, failure-prone HTTP call to BNM |
+| Proxy | `money.CachedRates` | implements `RateProvider` and holds the RealSubject behind the same interface |
+| Client | `money.Converter` (`ToEUR`, `Display`), `money.RatesHandler` (`GET /api/rates`) | given the proxy in `cmd/api`; they can't tell it from the adapter |
+
+It is a **caching proxy** (a kind of smart reference): it controls access to the real subject
+and adds behaviour around it without changing its interface:
+
+```go
+func (c *CachedRates) Latest(ctx context.Context) (ExchangeRates, error) {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+    now := c.now()
+    age := now.Sub(c.fetchedAt)
+    if c.have && age < c.ttl {
+        return c.copy(), nil                       // fresh: from memory
+    }
+    if now.Before(c.retryAt) { … }                 // failed a moment ago: don't hammer BNM
+    fresh, err := c.upstream.Latest(ctx)           // the real subject
+    if err == nil { /* cache it */ return c.copy(), nil }
+    if ctx.Err() == nil { c.retryAt, c.lastErr = now.Add(c.retryAfter), err }
+    if c.have && age < c.maxStale {
+        return c.copy(), nil                       // stale but usable
+    }
+    return ExchangeRates{}, fmt.Errorf("money: exchange rates unavailable: %w", err)
+}
+```
+
+What it adds, in order:
+
+- **TTL:** fresh rates are answered from memory (`RATES_TTL`, 1 h by default).
+- **One fetch for concurrent misses:** the fetch runs under the mutex, so callers that miss at
+  the same time wait for that one request instead of each calling BNM. The adapter's HTTP
+  timeout (5 s) bounds the wait.
+- **Stale on failure:** while BNM fails, the last good rates are served for up to
+  `DefaultMaxStale` (72 h).
+- **Back-off:** after a failure, BNM is asked again at most every `DefaultRetryAfter` (1 min),
+  even when nothing is cached. A caller cancelling its own request doesn't count as a BNM
+  failure.
+- **Copies:** each answer gets its own copy of the rate map, so a caller can't change the
+  cache.
+
+The clock is a field (`now func() time.Time`), so tests move time instead of sleeping.
+[ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md) records why rates are
+cached in memory and converted in the browser.
+
+**Diagram:** `docs/diagrams/patterns/proxy.puml`
+
+**Test:** `backend/internal/platform/money/cache_test.go`:
+- `TestCachedRatesTTL`: one call within the TTL, a new one at 60 min.
+- `TestCachedRatesStaleOnError`: stale rates while BNM fails, no retry within a minute, an
+  error past `MaxStale`, recovery.
+- `TestCachedRatesColdFailure`: with nothing cached, the error is returned and BNM is not
+  called again within a minute.
+- `TestCachedRatesCallerCancelled`.
+- `TestCachedRatesCopies`.
+- `TestCachedRatesOneFetchForConcurrentMisses`: 20 goroutines, 1 provider call.
+
+`backend/internal/platform/money/bnm/adapter_test.go`: `TestBehindCache` (proxy + real adapter
+against a fake BNM server).
+
+**Why this pattern:**
+- *Cache inside the adapter*: mixes two jobs (translating BNM, deciding when to call it). Each
+  would be harder to test, and a second rate source would have to re-implement the caching.
+  As a proxy, the caching works in front of any `RateProvider`.
+- *Cache in each caller* (the handler, the converter): duplicated logic, and several caches
+  that can disagree about today's rate.
+- *Decorator*: has the same structure (wraps an object behind its own interface). The intent
+  differs: a decorator adds responsibilities the caller asks for (promotions add badges and
+  fees), while this proxy controls access to an expensive real subject (when to call it, what
+  to answer when it fails). The caller sees the same rates either way.
+- *A background refresher that polls BNM on a timer*: also works, but calls BNM even when
+  nobody is visiting, and still needs the stale and back-off rules for failures. The lazy proxy
+  is simpler, and the startup warm-up covers the first visitor.
 
 ## Behavioral
 
