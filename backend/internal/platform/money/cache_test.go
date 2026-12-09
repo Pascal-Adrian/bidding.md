@@ -93,8 +93,8 @@ func TestCachedRatesColdFailure(t *testing.T) {
 	up := &stubProvider{err: errors.New("bnm down")}
 	c, clk := newTestCache(up)
 	for range 3 {
-		if _, err := c.Latest(context.Background()); !errors.Is(err, up.err) {
-			t.Fatalf("error = %v, want the provider's", err)
+		if _, err := c.Latest(context.Background()); !errors.Is(err, up.err) || !errors.Is(err, ErrRatesUnavailable) {
+			t.Fatalf("error = %v, want ErrRatesUnavailable wrapping the provider's", err)
 		}
 	}
 	if up.calls != 1 {

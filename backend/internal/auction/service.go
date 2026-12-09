@@ -183,6 +183,23 @@ func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record 
 	return a.Details(), nil
 }
 
+// Sell completes the deal at the agreed price (the checkout module calls it once buyer and
+// seller have both confirmed the handover): AwaitingCompletion → Sold, publishing AuctionSold.
+// Selling an auction that is already sold does nothing, so a caller can retry after a failure.
+func (s *Service) Sell(ctx context.Context, auctionID string) error {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		if a.State() == StateSold {
+			return nil
+		}
+		return a.Sell(a.details.Price, s.now())
+	})
+	if err != nil {
+		return err
+	}
+	s.publish(ctx, a.TakeEvents())
+	return nil
+}
+
 // AcceptRetraction is how a bid is retracted (the bidding module calls it). With the auction
 // row locked it calls retract, which withdraws the bid in the same transaction; then it reads
 // the standing high bid (Outcomes) in that transaction too. When no bid stands any more, the

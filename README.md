@@ -76,6 +76,22 @@ first, `?before=<nextBefore>&limit=20`, with `unreadCount`), `POST /api/notifica
 `POST /api/notifications/read-all`. They are created from auction events: outbid, won, sold,
 reserve not met, second-chance offer.
 
+Checkout after a won auction (buyer or seller, documented in `api/openapi.yaml`, ADR 0008):
+`GET /api/auctions/{id}/order` shows the order; the buyer pays the fee with
+`POST /api/orders/{id}/fee` (`{"provider":"maib"}`, or `paynet` / `mia`); once it is paid both
+sides see each other's contact, tick steps with `PUT /api/orders/{id}/steps/{1-4}`
+(`{"done":true}`) and confirm with `POST /api/orders/{id}/confirm`. The second confirmation
+sells the auction. The payment providers are mocks: in development, complete a charge yourself
+(`ref` is the fee's charge ID, in the `orders` table's `fee_ref`, e.g. via Adminer):
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"paid":true}' \
+  localhost:8080/api/dev/payments/maib/<ref>/complete
+```
+
+Pending mock charges live in memory: after a backend restart, pay the fee again (a charge older
+than 30 minutes is replaced).
+
 Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
 `{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`
 and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the

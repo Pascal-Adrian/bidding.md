@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,8 +17,13 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/mia"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/paynet"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -118,6 +124,43 @@ func run(ctx context.Context) error {
 		return err
 	}
 
+	// Official exchange rates: the BNM adapter behind the caching proxy, for GET /api/rates.
+	// Warmed in the background so the first visitor doesn't wait for BNM; a failure here is
+	// only logged (the proxy tries again on the next request).
+	rates := money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, &http.Client{Timeout: bnmTimeout}), cfg.RatesTTL)
+	go func() {
+		if _, err := rates.Latest(ctx); err != nil {
+			logger.Warn("exchange rates not loaded at startup", "err", err)
+		}
+	}()
+
+	// Payment providers: all three families are mocks for now. They sign their webhooks with a
+	// secret made at startup, which the in-process mock clients share with their verifiers.
+	paymentSecret := make([]byte, 32)
+	if _, err := rand.Read(paymentSecret); err != nil {
+		return fmt.Errorf("payment secret: %w", err)
+	}
+	maibClient, paynetClient, miaClient := maib.NewClient(paymentSecret), paynet.NewClient(paymentSecret), mia.NewClient(paymentSecret)
+	payments := payment.NewProviders(maib.NewFactory(maibClient, paymentSecret),
+		paynet.NewFactory(paynetClient, paymentSecret), mia.NewFactory(miaClient, paymentSecret))
+	if cfg.IsProduction() {
+		logger.Warn("payment providers are mocks: buyer fees are not really charged")
+	}
+
+	// Checkout: an order for every won auction (AuctionWon), the buyer fee, contacts and the
+	// sale checklist, all behind the facade; both confirmations sell the auction.
+	checkoutFacade := checkout.NewCheckoutFacade(checkout.NewPostgresRepository(pool), catalogSvc,
+		money.NewConverter(rates), payments, auctions, logger)
+	if err := checkoutFacade.Subscribe(bus); err != nil {
+		return err
+	}
+	var devPaymentsHandler http.Handler
+	if !cfg.IsProduction() {
+		devPaymentsHandler = devPayments(map[payment.Provider]paymentCompleter{
+			payment.MAIB: maibClient.Complete, payment.Paynet: paynetClient.Complete, payment.MIA: miaClient.Complete,
+		}, checkoutFacade, logger)
+	}
+
 	// Start the scheduler only once every subscriber is registered: its first sweep fires the
 	// timers that came due while the server was down, and the bus drops events nobody has
 	// subscribed to yet (an auction that ended during a restart would notify no one).
@@ -135,16 +178,6 @@ func run(ctx context.Context) error {
 	})
 	defer stopScheduler()
 
-	// Official exchange rates: the BNM adapter behind the caching proxy, for GET /api/rates.
-	// Warmed in the background so the first visitor doesn't wait for BNM; a failure here is
-	// only logged (the proxy tries again on the next request).
-	rates := money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, &http.Client{Timeout: bnmTimeout}), cfg.RatesTTL)
-	go func() {
-		if _, err := rates.Latest(ctx); err != nil {
-			logger.Warn("exchange rates not loaded at startup", "err", err)
-		}
-	}()
-
 	deps := routerDeps{
 		DB:            pool,
 		Users:         user.NewHandler(users, logger, cfg.IsProduction()),
@@ -156,6 +189,8 @@ func run(ctx context.Context) error {
 		Media:         media.Handler(),
 		WS:            hub,
 		Rates:         money.RatesHandler(rates, logger),
+		Checkout:      checkout.NewHandler(checkoutFacade, logger),
+		DevPayments:   devPaymentsHandler,
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

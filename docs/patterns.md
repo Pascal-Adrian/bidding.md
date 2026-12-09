@@ -12,12 +12,12 @@ it. A pattern is only described once it exists in the code.
 | Category | Pattern | Where | Status |
 |---|---|---|---|
 | Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
-| Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | implemented (three families over mock gateway clients; not wired in `cmd/api` until something is charged) |
+| Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | implemented (three families over mock gateway clients; used by the checkout Facade for the buyer fee) |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; BNM exchange-rate XML; payment: each family's products adapt its mock gateway client, see Abstract Factory); shipping planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
-| Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
+| Structural | Facade | `checkout`: `CheckoutFacade` (order + buyer fee payment + contacts + checklist; shipping later) | implemented (order on `AuctionWon`, buyer fee through the payment families gates the contacts, both confirmations sell the auction; [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)) |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
@@ -195,8 +195,8 @@ and result types, errors, `Providers`); one package per family, each with a Conc
 three ConcreteProducts in `factory.go` and a mock gateway in `client.go`:
 `backend/internal/payment/maib/`, `backend/internal/payment/paynet/`,
 `backend/internal/payment/mia/`; `backend/internal/payment/internal/sandbox/ledger.go` (the
-bookkeeping the three mocks share). Not wired in `cmd/api` yet: nothing charges until
-promotions are bought (Decorator section) and the checkout Facade exists.
+bookkeeping the three mocks share). Wired in `cmd/api` with a secret made at startup; the
+checkout Facade charges the buyer fee through it, and verifies the webhooks with it.
 
 **How:**
 
@@ -206,7 +206,7 @@ promotions are bought (Decorator section) and the checkout Facade exists.
 | ConcreteFactory | `maib.Factory`, `paynet.Factory`, `mia.Factory` | each holds its family's gateway client and merchant secret and hands them to its products |
 | AbstractProduct | `payment.Processor`, `payment.Refunder`, `payment.WebhookVerifier` interfaces | `Charge`, `Refund`, `Verify(header, body)` in the platform's vocabulary (`money.Money`, `Status`) |
 | ConcreteProduct | `maib.Processor`, `maib.Refunder`, `maib.WebhookVerifier`; the same three in `paynet` and `mia` | unexported fields, so they can only be made by their factory, already bound to the family's client and secret |
-| Client | the caller of `ProviderFactory` (tests today; the checkout Facade later), `payment.Providers` | picks a family by name and never names a concrete type |
+| Client | `checkout.CheckoutFacade` (`PayFee`, `HandleWebhook`), `payment.Providers` | picks a family by name and never names a concrete type |
 
 ```go
 type ProviderFactory interface {
@@ -845,6 +845,135 @@ through every layer), `TestDecoratorsWrapAnyCard` (decorators composed by hand i
 - Same pattern as the HTTP middleware above, in its object form: there the decorator is a
   function closing over `next`; here it is a struct embedding the wrapped card.
 
+## Facade — Structural
+**Problem:** completing a sale after the auction touches five parts of the system, in a fixed
+order:
+- **The order** has to exist: one per won auction.
+- **The buyer fee** is calculated from the category's fee rule, on the price converted to EUR
+  at the official rate.
+- **A payment provider** charges the fee, in lei when the provider takes only lei.
+- **The provider's signed callback** settles the charge, and only then are the parties'
+  contacts revealed.
+- **The auction is sold**, once both parties have ticked their checklist and confirmed the
+  handover.
+
+Without a single entry point, the HTTP handler and the event subscriber would each need to know
+catalog's fees, money's rates, the payment families, the auction's states and the order table,
+and to repeat the order of the calls in each place.
+
+**Where:** `backend/internal/checkout/facade.go` (`CheckoutFacade`); its clients are
+`backend/internal/checkout/handler.go` (`Handler`) and `backend/internal/checkout/events.go`
+(the `AuctionWon` subscriber). The subsystem ports are in `backend/internal/checkout/domain.go`:
+`Repository`, `FeeCalculator`, `Converter` and `Sales`. Storage is
+`backend/internal/checkout/repository.go`, `backend/db/migrations/00016_orders.sql` and
+`backend/db/queries/orders.sql`. `cmd/api/main.go` wires the facade, and `cmd/api/devpay.go`
+holds the development payment simulator. The added auction method is
+`backend/internal/auction/service.go` (`Service.Sell`). The decisions are in
+[ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md).
+
+**How:**
+
+| Facade role | Go type | Notes |
+|---|---|---|
+| Facade | `checkout.CheckoutFacade` | one method per user action: `Start`, `Order`, `PayFee`, `HandleWebhook`, `SetStep`, `Confirm` |
+| Subsystem | `checkout.PostgresRepository` (through `Repository`) | orders, both checklists (bits), contacts read from `users` read-only |
+| Subsystem | `catalog.Service` (through `FeeCalculator`) | the fee Strategy per category (Strategy section) |
+| Subsystem | `money.Converter` (through `Converter`) | price → EUR, fee → MDL, with BNM rates behind the caching Proxy |
+| Subsystem | `payment.Providers` | the family's Processor charges, its WebhookVerifier checks the callback (Abstract Factory section) |
+| Subsystem | `auction.Service` (through `Sales`) | `Sell`: AwaitingCompletion → Sold under the row lock, publishes `AuctionSold` (State section) |
+| Client | `checkout.Handler`, the `AuctionWon` subscriber | call the facade only |
+
+The facade owns small interfaces for the subsystems it uses. `cmd/api` plugs the real
+services into them, so `checkout` imports neither `catalog`'s service nor `money`'s cache. A
+method like `PayFee` shows what the callers no longer need to know:
+
+```go
+func (f *CheckoutFacade) PayFee(ctx context.Context, orderID, userID string, provider payment.Provider) (Fee, error) {
+    d, role, err := f.load(ctx, orderID, userID)              // order + caller's role
+    … // buyer only; paid → ErrFeeAlreadyPaid; a fresh pending charge is returned as is
+    factory, err := f.payments.Get(provider)                   // payment family
+    fee, err := f.feeEUR(ctx, d)                               // rates → fee Strategy
+    charge, err := factory.NewProcessor().Charge(ctx, req)
+    if errors.Is(err, payment.ErrUnsupportedCurrency) {        // Paynet, MIA: lei only
+        req.Amount, err = f.rates.Convert(ctx, fee, money.MDL)
+        charge, err = processor.Charge(ctx, req)
+    }
+    o, err := f.orders.StartFee(ctx, d.ID, Fee{…charge…}, f.now().UTC())
+    return o.Fee, err
+}
+```
+
+The handler only decodes the request, calls the facade and maps its errors in `writeError`
+(the one place where checkout errors become HTTP answers):
+
+```go
+func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
+    id, ok := identity(w, r)
+    if !ok {
+        return
+    }
+    v, err := h.checkout.Confirm(r.Context(), chi.URLParam(r, "orderID"), id.UserID)
+    h.respond(w, r, v, err)
+}
+```
+
+The rules the facade applies across the subsystems:
+- **Fee first:** the fee gates the contacts and the checklist (`checkOpen`).
+- **Confirming:** needs steps 1–4 done, and only the second confirmation calls
+  `auction.Service.Sell`. `Sell` does nothing on an auction that is already sold, so if closing
+  fails after the confirmations are stored, confirming again finishes it.
+- **Webhooks:** checked by the provider's own verifier. A callback for an unknown charge, a
+  charge settled already, or a different amount is logged and ignored.
+- **Pending charges:** returned as they are (a double click starts no second payment), and
+  replaced after `ChargeExpiry` (30 min).
+- **Races:** every write is a conditional `UPDATE`. One that matches no row means the order
+  changed between the read and the write, and comes back as `ErrConflict`.
+- **Who confirms last:** when both parties confirm at the same moment, the row lock serialises
+  the two `UPDATE`s, so exactly one of them sees both confirmations and closes the sale.
+
+**Diagram:** `docs/diagrams/patterns/facade.puml`. Class diagram:
+`docs/diagrams/class/checkout.puml`. Sequence: `docs/diagrams/sequence/checkout.puml`.
+Activity: `docs/diagrams/activity/checkout.puml`.
+
+**Test:** `backend/internal/checkout/facade_test.go` runs the facade over a fake repository
+(it applies the same conditions as the SQL), the real mock payment families and the real cars
+fee Strategy:
+- `TestStart`: one order per auction.
+- `TestContactsAfterFee`: no contacts before the fee is paid; the buyer sees the quote; a
+  stranger gets 404.
+- `TestPayFeeProviders`: €438 through MAIB in EUR, and 8,811.20 lei through Paynet and MIA.
+- `TestPayFeeRules`: the seller and strangers are refused, an unknown provider is a validation
+  error, a double click returns the same charge, a new charge replaces it after
+  `ChargeExpiry`, a late webhook for the old charge is ignored, paying twice is refused.
+- `TestPayFeeRatesUnavailable`.
+- `TestWebhookHandling`: a failed payment is retried; callbacks sent to the wrong provider,
+  with a mismatching amount, or repeated, change nothing.
+- `TestChecklistAndConfirm`: step order, confirming too early, the first confirmation doesn't
+  sell, the second does, a failed closing is retried, and completing is idempotent.
+
+`handler_test.go`, `TestHandler`: JSON shape (the seller sees only the fee status), 401, 403,
+404, 409 and 422, and a tampered webhook (400) against a genuine one (204).
+`repository_test.go`: `TestPostgresRepository` (the conditional updates in Postgres) and
+`TestOrdersConstraints`. `backend/internal/auction/service_test.go`, `TestServiceBuyNow`:
+`Sell` → Sold + `AuctionSold`, and selling again does nothing. `backend/cmd/api/routes_test.go`:
+the checkout routes need a session, the webhook is public, and `TestDevPayments`.
+
+**Why this pattern:**
+- *Let the handler call the subsystems itself*: the call order (rates before the fee, the fee
+  before the charge, verification before the settlement, `Sell` before completing) would be
+  repeated in the handler and the event subscriber, and every caller would depend on five
+  packages. The facade is the one place that knows the order.
+- *Events between the subsystems* (e.g. a `BuyerFeePaid` event that opens the order): the
+  checkout steps are a synchronous conversation with the user (pay, then be sent to the
+  provider, then see the contacts), so the answer must come back in the same request.
+  Events stay the way other modules react: `AuctionWon` starts checkout, and `AuctionSold`
+  (published by the auction) tells notification.
+- *Mediator*: coordinates objects that know the mediator and talk through it in both
+  directions. Here the subsystems don't know checkout at all; only the facade calls them, in
+  one direction.
+- *Adapter*: makes one existing interface fit another. The facade defines a new, simpler
+  interface over several subsystems.
+
 ## Proxy — Structural
 **Problem:** every price on the site is converted with the official exchange rates (BNM, see
 the Adapter section). BNM sets them once a day, but a search page shows 24 cards, every visitor
@@ -1235,7 +1364,8 @@ not know which rule applies or how it is calculated, and changing the cars fee o
 category with a new rule should not mean editing a `switch` on categories.
 
 **Where:** `backend/internal/catalog/fee.go` (`FeeStrategy`, `PercentFee`, `FlatFee`,
-`FeeSchedule`, `DefaultFeeSchedule`, `Service.SaleFee`).
+`FeeSchedule`, `DefaultFeeSchedule`, `Service.SaleFee`). The checkout Facade charges it as the
+buyer fee (`checkout.FeeCalculator`).
 
 **How:**
 

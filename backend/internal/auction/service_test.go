@@ -289,6 +289,20 @@ func TestServiceBuyNow(t *testing.T) {
 	if next, err := svc.Advance(ctx, id); err != nil || !next.IsZero() || len(bus.take()) != 0 {
 		t.Errorf("end timer after the sale: %s, %v; want nothing to do", next, err)
 	}
+
+	// Checkout closes the deal: AwaitingCompletion → Sold at the buy-now price; again = no-op.
+	if err := svc.Sell(ctx, id); err != nil {
+		t.Fatalf("Sell: %v", err)
+	}
+	if got, _ := repo.ByListing(ctx, s.listingID); got.State() != StateSold {
+		t.Errorf("after Sell: %s, want sold", got.State())
+	}
+	if names := bus.take(); !slices.Equal(names, []string{"auction.sold"}) {
+		t.Errorf("Sell events %v, want sold", names)
+	}
+	if err := svc.Sell(ctx, id); err != nil || len(bus.take()) != 0 {
+		t.Errorf("Sell again: %v; want nil and no event", err)
+	}
 }
 
 func advanceFn(svc *Service, id string) func() (time.Time, error) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
@@ -33,6 +34,10 @@ type routerDeps struct {
 	Media         http.Handler          // /media/* (uploaded photos from local disk storage)
 	WS            http.Handler          // GET /ws (live auction updates); the *ws.Hub in production
 	Rates         http.Handler          // GET /api/rates (official exchange rates)
+	Checkout      *checkout.Handler     // /api/auctions/{auctionID}/order, /api/orders/*, /api/payments/{provider}/webhook
+	// DevPayments plays the customer at the mock payment providers
+	// (POST /api/dev/payments/{provider}/{ref}/complete). Nil in production: not registered.
+	DevPayments http.Handler
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
@@ -161,6 +166,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)
 			notificationRoutes(r, deps)
+			checkoutRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
 	})
@@ -254,6 +260,24 @@ func bidRoutes(r chi.Router, deps routerDeps) {
 		).Post("/", deps.Bidding.PlaceBid)
 		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
 	})
+}
+
+// checkoutRoutes registers the post-auction checkout (buyer and seller of the order only) and
+// the payment providers' webhook. The webhook is public: the provider calls it, and the
+// signature its verifier checks is the authentication.
+func checkoutRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.With(deps.Users.RequireAuth).Get("/auctions/{auctionID}/order", deps.Checkout.Order)
+	r.Route("/orders/{orderID}", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.With(jsonOnly).Post("/fee", deps.Checkout.PayFee)
+		r.With(jsonOnly).Put("/steps/{step}", deps.Checkout.SetStep)
+		r.Post("/confirm", deps.Checkout.Confirm)
+	})
+	r.Post("/payments/{provider}/webhook", deps.Checkout.Webhook)
+	if deps.DevPayments != nil {
+		r.With(jsonOnly).Post("/dev/payments/{provider}/{ref}/complete", deps.DevPayments.ServeHTTP)
+	}
 }
 
 // notificationRoutes registers /api/notifications (logged-in users, their own only).

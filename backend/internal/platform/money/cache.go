@@ -2,6 +2,7 @@ package money
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -18,6 +19,9 @@ const (
 	// costs one slow request a minute instead of one per page view.
 	DefaultRetryAfter = time.Minute
 )
+
+// ErrRatesUnavailable wraps the provider's error when CachedRates has nothing usable to answer.
+var ErrRatesUnavailable = errors.New("money: exchange rates unavailable")
 
 // CachedRates is a caching Proxy in front of a RateProvider (the Real Subject, in production
 // the BNM adapter). It implements RateProvider too, so callers can't tell it from the real one.
@@ -65,7 +69,7 @@ func (c *CachedRates) Latest(ctx context.Context) (ExchangeRates, error) {
 		if c.have && age < c.maxStale {
 			return c.copy(), nil
 		}
-		return ExchangeRates{}, fmt.Errorf("money: exchange rates unavailable: %w", c.lastErr)
+		return ExchangeRates{}, fmt.Errorf("%w: %w", ErrRatesUnavailable, c.lastErr)
 	}
 
 	fresh, err := c.upstream.Latest(ctx)
@@ -79,7 +83,7 @@ func (c *CachedRates) Latest(ctx context.Context) (ExchangeRates, error) {
 	if c.have && age < c.maxStale {
 		return c.copy(), nil // stale but usable: better than no prices at all
 	}
-	return ExchangeRates{}, fmt.Errorf("money: exchange rates unavailable: %w", err)
+	return ExchangeRates{}, fmt.Errorf("%w: %w", ErrRatesUnavailable, err)
 }
 
 // copy returns the cached rates with their own map, so a caller can't change the cache.

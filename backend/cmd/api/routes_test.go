@@ -20,8 +20,11 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
@@ -71,6 +74,8 @@ func testDeps() routerDeps {
 		Media:         http.NotFoundHandler(),
 		WS:            testHub(),
 		Rates:         money.RatesHandler(money.NewCachedRates(fixedRates{}, time.Hour), discard),
+		// No repository: the route tests never reach one (auth or webhook verification answers first).
+		Checkout: checkout.NewHandler(checkout.NewCheckoutFacade(nil, nil, nil, payment.NewProviders(), nil, discard), discard),
 	}
 }
 
@@ -129,6 +134,12 @@ func TestRoutes(t *testing.T) {
 		{name: "GET notifications without session", method: http.MethodGet, path: "/api/notifications", wantStatus: http.StatusUnauthorized},
 		{name: "POST read-all without session", method: http.MethodPost, path: "/api/notifications/read-all", wantStatus: http.StatusUnauthorized},
 		{name: "POST mark read without session", method: http.MethodPost, path: "/api/notifications/abc/read", wantStatus: http.StatusUnauthorized},
+		{name: "GET order without session", method: http.MethodGet, path: "/api/auctions/abc/order", wantStatus: http.StatusUnauthorized},
+		{name: "POST fee without session", method: http.MethodPost, path: "/api/orders/abc/fee", wantStatus: http.StatusUnauthorized},
+		{name: "PUT step without session", method: http.MethodPut, path: "/api/orders/abc/steps/1", wantStatus: http.StatusUnauthorized},
+		{name: "POST confirm without session", method: http.MethodPost, path: "/api/orders/abc/confirm", wantStatus: http.StatusUnauthorized},
+		{name: "payment webhook is public (verification answers)", method: http.MethodPost, path: "/api/payments/visa/webhook", wantStatus: http.StatusBadRequest},
+		{name: "dev payments not registered without a handler", method: http.MethodPost, path: "/api/dev/payments/maib/x/complete", wantStatus: http.StatusNotFound},
 		{name: "GET /ws without upgrade", method: http.MethodGet, path: "/ws", wantStatus: http.StatusUpgradeRequired},
 		{name: "ws only outside /api", method: http.MethodGet, path: "/api/ws", wantStatus: http.StatusNotFound},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
@@ -588,5 +599,36 @@ func TestWebSocketRoute(t *testing.T) {
 	}
 	if err := wsjson.Read(ctx, conn, &got); err != nil || got.Type != "hello" {
 		t.Errorf("broadcast = %+v, %v", got, err)
+	}
+}
+
+// TestDevPayments: the development payment simulator's own checks (it is only registered
+// outside production). A real completion goes through CheckoutFacade.HandleWebhook, tested in
+// the checkout package.
+func TestDevPayments(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := maib.NewClient([]byte("secret"))
+	deps := testDeps()
+	deps.DevPayments = devPayments(map[payment.Provider]paymentCompleter{payment.MAIB: client.Complete}, nil, discard)
+	router := newRouter(discard, testConfig(nil), deps)
+
+	tests := []struct {
+		name, path, body string
+		want             int
+	}{
+		{"unknown provider", "/api/dev/payments/visa/maib-1/complete", `{"paid": true}`, http.StatusNotFound},
+		{"paid missing", "/api/dev/payments/maib/maib-1/complete", `{}`, http.StatusBadRequest},
+		{"unknown charge", "/api/dev/payments/maib/maib-404/complete", `{"paid": true}`, http.StatusConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tt.want {
+				t.Errorf("status = %d, want %d (%s)", rec.Code, tt.want, rec.Body)
+			}
+		})
 	}
 }

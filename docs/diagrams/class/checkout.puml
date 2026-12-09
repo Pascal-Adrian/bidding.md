@@ -1,0 +1,155 @@
+@startuml checkout
+' Class diagram of backend/internal/checkout (Facade) and the subsystem ports it owns.
+' Go → UML: struct → class, interface → «interface», named string type → «enumeration»,
+' func field → operation, field of another struct type → association, embedding → composition.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package checkout {
+  class CheckoutFacade {
+    -orders Repository
+    -fees FeeCalculator
+    -rates Converter
+    -payments payment.Providers
+    -sales Sales
+    -logger *slog.Logger
+    -now() time.Time
+    +Start(ctx, e auction.AuctionWon) (Order, error)
+    +Order(ctx, auctionID, userID) (View, error)
+    +PayFee(ctx, orderID, userID, provider) (Fee, error)
+    +HandleWebhook(ctx, provider, header, body) error
+    +SetStep(ctx, orderID, userID, n int, done bool) (View, error)
+    +Confirm(ctx, orderID, userID) (View, error)
+    +Subscribe(sub eventbus.Subscriber) error
+    -complete(ctx, o Order) (Order, error)
+    -feeEUR(ctx, d Details) (money.Money, error)
+    -view(ctx, d Details, role Role) View
+  }
+  class Order {
+    +ID, AuctionID, ListingID string
+    +BuyerID, SellerID string
+    +Price money.Money
+    +Status Status
+    +Fee Fee
+    +BuyerSteps, SellerSteps Steps
+    +BuyerConfirmedAt, SellerConfirmedAt time.Time
+    +DeadlineAt, CreatedAt, CompletedAt time.Time
+    +RoleOf(userID) (Role, bool)
+  }
+  class Fee {
+    +Status FeeStatus
+    +Amount money.Money
+    +Provider payment.Provider
+    +Ref, RedirectURL string
+    +ChargedAt, PaidAt time.Time
+  }
+  class Steps <<uint8>> {
+    +Done(n int) bool
+    +Count() int
+    +List() []bool
+  }
+  class Details {
+    +ListingTitle string
+    +CategoryID int32
+    +Buyer, Seller Contact
+  }
+  class Contact {
+    +Email, Phone string
+  }
+  class View {
+    +Order Order
+    +Role Role
+    +ListingTitle string
+    +Steps Steps
+    +ConfirmedAt time.Time
+    +OtherSteps int
+    +OtherConfirmed bool
+    +Contact *Contact
+    +FeeQuote money.Money
+  }
+  enum Status <<string>> {
+    awaiting_fee
+    in_progress
+    completed
+  }
+  enum FeeStatus <<string>> {
+    unpaid
+    pending
+    paid
+    failed
+  }
+  enum Role <<string>> {
+    buyer
+    seller
+  }
+  interface Repository <<interface>> {
+    +CreateOrder(ctx, o) (Order, error)
+    +Details(ctx, id) (Details, error)
+    +DetailsByAuction(ctx, auctionID) (Details, error)
+    +OrderByFeeRef(ctx, provider, ref) (Order, error)
+    +StartFee(ctx, id, fee, now) (Order, error)
+    +SettleFee(ctx, provider, ref, status, now) (Order, error)
+    +SetStep(ctx, id, role, n, done, now) (Order, error)
+    +Confirm(ctx, id, role, now) (Order, error)
+    +Complete(ctx, id, now) (Order, error)
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+  }
+  interface FeeCalculator <<interface>> {
+    +SaleFee(ctx, categoryID, priceEUR) (money.Money, error)
+  }
+  interface Converter <<interface>> {
+    +Convert(ctx, m, to) (money.Money, error)
+  }
+  interface Sales <<interface>> {
+    +Sell(ctx, auctionID) error
+  }
+  class Handler {
+    -checkout *CheckoutFacade
+    +Order() / PayFee() / SetStep() / Confirm() / Webhook()
+  }
+  class ValidationError <<map[string]string>>
+}
+
+package payment {
+  class Providers <<map[Provider]ProviderFactory>>
+}
+
+CheckoutFacade --> Repository
+CheckoutFacade --> FeeCalculator
+CheckoutFacade --> Converter
+CheckoutFacade --> Sales
+CheckoutFacade --> Providers
+CheckoutFacade ..> View : builds
+Handler --> CheckoutFacade
+PostgresRepository ..|> Repository
+Details *-- Order
+Details *-- Contact
+Order *-- Fee
+Order --> Status
+Order --> Steps
+Fee --> FeeStatus
+View --> Order
+View --> Role
+View --> Contact
+Repository ..> Details
+CheckoutFacade ..> ValidationError
+
+note bottom of PostgresRepository
+  orders table (migration 00016); conditional
+  UPDATEs return ErrConflict when the order
+  changed; contacts and listing title read
+  from users / listings, read-only (ADR 0001)
+end note
+note right of Sales
+  auction.Service.Sell (cmd/api)
+end note
+note right of FeeCalculator
+  catalog.Service.SaleFee (cmd/api)
+end note
+note right of Converter
+  money.Converter (cmd/api)
+end note
+@enduml

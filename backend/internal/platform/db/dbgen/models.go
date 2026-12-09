@@ -373,6 +373,50 @@ func (ns NullCurrencyCode) Value() (driver.Value, error) {
 	return string(ns.CurrencyCode), nil
 }
 
+type FeeStatus string
+
+const (
+	FeeStatusUnpaid  FeeStatus = "unpaid"
+	FeeStatusPending FeeStatus = "pending"
+	FeeStatusPaid    FeeStatus = "paid"
+	FeeStatusFailed  FeeStatus = "failed"
+)
+
+func (e *FeeStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = FeeStatus(s)
+	case string:
+		*e = FeeStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for FeeStatus: %T", src)
+	}
+	return nil
+}
+
+type NullFeeStatus struct {
+	FeeStatus FeeStatus
+	Valid     bool // Valid is true if FeeStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullFeeStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.FeeStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.FeeStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullFeeStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.FeeStatus), nil
+}
+
 type ListingStatus string
 
 const (
@@ -546,6 +590,49 @@ func (ns NullNotificationRole) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.NotificationRole), nil
+}
+
+type OrderStatus string
+
+const (
+	OrderStatusAwaitingFee OrderStatus = "awaiting_fee"
+	OrderStatusInProgress  OrderStatus = "in_progress"
+	OrderStatusCompleted   OrderStatus = "completed"
+)
+
+func (e *OrderStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = OrderStatus(s)
+	case string:
+		*e = OrderStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for OrderStatus: %T", src)
+	}
+	return nil
+}
+
+type NullOrderStatus struct {
+	OrderStatus OrderStatus
+	Valid       bool // Valid is true if OrderStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullOrderStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.OrderStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.OrderStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullOrderStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.OrderStatus), nil
 }
 
 type UserRole string
@@ -740,6 +827,33 @@ type Notification struct {
 	Currency     CurrencyCode
 	CreatedAt    pgtype.Timestamptz
 	ReadAt       pgtype.Timestamptz
+}
+
+type Order struct {
+	ID                pgtype.UUID
+	AuctionID         pgtype.UUID
+	ListingID         pgtype.UUID
+	BuyerID           pgtype.UUID
+	SellerID          pgtype.UUID
+	PriceMinor        int64
+	Currency          CurrencyCode
+	Status            OrderStatus
+	FeeStatus         FeeStatus
+	FeeMinor          pgtype.Int8
+	FeeCurrency       NullCurrencyCode
+	FeeProvider       pgtype.Text
+	FeeRef            pgtype.Text
+	FeeRedirectUrl    pgtype.Text
+	FeeChargedAt      pgtype.Timestamptz
+	FeePaidAt         pgtype.Timestamptz
+	BuyerSteps        int16
+	SellerSteps       int16
+	BuyerConfirmedAt  pgtype.Timestamptz
+	SellerConfirmedAt pgtype.Timestamptz
+	DeadlineAt        pgtype.Timestamptz
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+	CompletedAt       pgtype.Timestamptz
 }
 
 type Session struct {

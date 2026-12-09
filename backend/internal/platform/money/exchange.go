@@ -135,6 +135,15 @@ func (c *Converter) ToEUR(ctx context.Context, m Money) (Money, error) {
 	return r.Convert(m, EUR)
 }
 
+// Convert converts m into currency to with the current official rates.
+func (c *Converter) Convert(ctx context.Context, m Money, to Currency) (Money, error) {
+	r, err := c.rates.Latest(ctx)
+	if err != nil {
+		return Money{}, err
+	}
+	return r.Convert(m, to)
+}
+
 // Display converts m for showing (EUR + approximate lei) with the current official rates.
 func (c *Converter) Display(ctx context.Context, m Money) (Display, error) {
 	r, err := c.rates.Latest(ctx)

@@ -108,6 +108,11 @@ func TestConverter(t *testing.T) {
 		t.Errorf("Display = %+v, %v", d, err)
 	}
 
+	lei, err := c.Convert(context.Background(), Money{5000, EUR}, MDL)
+	if err != nil || lei != (Money{100_585, MDL}) { // €50 × 20.1169
+		t.Errorf("Convert = %v, %v", lei, err)
+	}
+
 	down := errors.New("bnm down")
 	c = NewConverter(&stubProvider{err: down})
 	if _, err := c.ToEUR(context.Background(), Money{100, USD}); !errors.Is(err, down) {

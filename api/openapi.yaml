@@ -616,6 +616,216 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
+  /auctions/{auctionID}/order:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    get:
+      summary: The checkout of a won auction (buyer or seller)
+      description: |
+        The order created when the auction was won (AuctionWon), as the caller sees it. Only
+        the buyer and the seller can see it; anyone else gets 404. `contact` (the other party's
+        email and phone) stays null until the buyer fee is paid. The buyer also gets the fee's
+        charge, or `quoteEur` while there is none; the seller only gets the fee's status.
+        Checklist steps 1–4 are the caller's; step 5 of the design is `POST …/confirm`.
+      operationId: getOrder
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The caller's view of the order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+  /orders/{orderID}/fee:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      summary: Pay the buyer fee (buyer only)
+      description: |
+        Starts the buyer fee's charge with the chosen provider and returns where to pay it
+        (`redirectUrl`: a card page, or a QR-code link for MIA). The fee is the category's fee
+        on the sale price in EUR (cars: 3 %, at least €50, at most €500); Paynet and MIA take
+        lei only, so they are charged the same fee in MDL at the official rate. The provider's
+        webhook settles it. A pending charge is returned as it is (a double click starts no
+        second payment) until it is 30 minutes old; then a new charge replaces it. Providers
+        are mocks for now: in development, `POST /dev/payments/{provider}/{ref}/complete`
+        plays the customer.
+      operationId: payOrderFee
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider]
+              properties:
+                provider: { type: string, enum: [maib, paynet, mia] }
+      responses:
+        "200":
+          description: The pending charge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderFee"
+              example: { status: pending, amount: 43800, currency: EUR, provider: maib, redirectUrl: "https://maib.example/pay/maib-1" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: The caller is the seller (code not_buyer)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502":
+          description: The payment provider failed (code payment_provider_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Exchange rates unavailable, so the fee can't be calculated (code rates_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /orders/{orderID}/steps/{step}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+      - name: step
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1, maximum: 4 }
+    put:
+      summary: Tick or clear one of the caller's checklist steps
+      description: Only once the buyer fee is paid, and until the caller has confirmed.
+      operationId: setOrderStep
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [done]
+              properties:
+                done: { type: boolean }
+      responses:
+        "200":
+          description: The caller's view of the order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /orders/{orderID}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      summary: Confirm the handover (checklist step 5)
+      description: |
+        Needs steps 1–4 done. When both parties have confirmed, the auction is sold
+        (AuctionSold) and the order is completed. Confirming again answers the current view.
+      operationId: confirmOrder
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The caller's view (status completed once both confirmed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+  /payments/{provider}/webhook:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [maib, paynet, mia] }
+    post:
+      summary: Payment provider callback (called by the provider)
+      description: |
+        Public: the provider's signature is the authentication, checked by that provider's
+        verifier on the raw body (MAIB: in the body; Paynet: `X-Paynet-Signature`; MIA:
+        `X-MIA-Signature`). Each provider has its own body format. Callbacks for unknown or
+        already settled charges, or whose amount doesn't match the charge, are logged and
+        answered 204 so the provider stops resending them. Body at most 64 KiB.
+      operationId: paymentWebhook
+      tags: [checkout]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: "Provider-specific" }
+      responses:
+        "204":
+          description: Handled (or ignored)
+        "400":
+          description: Signature or format invalid (code invalid_webhook)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Our error; the provider retries
+  /dev/payments/{provider}/{ref}/complete:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [maib, paynet, mia] }
+      - name: ref
+        in: path
+        required: true
+        description: The charge's provider ID (the order's fee, as the mock provider returned it)
+        schema: { type: string }
+    post:
+      summary: "Development only: play the customer at a mock provider"
+      description: |
+        Not registered when APP_ENV=production. The mock provider settles the charge and
+        produces its signed webhook, which goes through the same verification and settlement
+        as a real callback. With mock providers, this is how a buyer fee reaches "paid".
+      operationId: devCompletePayment
+      tags: [checkout]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paid]
+              properties:
+                paid: { type: boolean, description: "false: declined or abandoned" }
+      responses:
+        "204":
+          description: The webhook was accepted
+        "400":
+          description: "Body is not {\"paid\": bool} (code bad_request), or the webhook was rejected (code webhook_failed)"
+        "404":
+          description: Unknown provider (code unknown_provider)
+        "409":
+          description: The mock provider has no pending charge with this ID (code payment_not_pending)
   /notifications:
     get:
       summary: The caller's notifications, newest first
@@ -1021,6 +1231,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    OrderID:
+      name: orderID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
   securitySchemes:
     sessionCookie:
       type: apiKey
@@ -1033,6 +1248,20 @@ components:
       schema:
         type: string
   responses:
+    OrderNotFound:
+      description: No such order, or the caller is neither its buyer nor its seller (code order_not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    OrderConflict:
+      description: |
+        The order's state refuses it. Codes: fee_already_paid, fee_not_paid,
+        checklist_incomplete, already_confirmed, order_completed, order_changed (reload).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     BadRequest:
       description: Body is not one JSON object with known fields (code bad_request)
       content:
@@ -1106,6 +1335,57 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    Order:
+      type: object
+      required: [id, auctionId, listingId, listingTitle, role, status, price, currency, deadlineAt, fee, checklist, contact]
+      properties:
+        id: { type: string, format: uuid }
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        listingTitle: { type: string, example: 2018 Skoda Octavia }
+        role: { type: string, enum: [buyer, seller], description: The caller's side }
+        status:
+          type: string
+          enum: [awaiting_fee, in_progress, completed]
+          description: awaiting_fee until the buyer fee is paid; completed once both confirmed
+        price: { type: integer, format: int64, description: Sale price, minor units of currency }
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        deadlineAt: { type: string, format: date-time, description: 7 days after the win }
+        completedAt: { type: string, format: date-time, description: Absent until completed }
+        fee: { $ref: "#/components/schemas/OrderFee" }
+        checklist:
+          type: object
+          required: [steps, otherStepsDone, otherConfirmed]
+          properties:
+            steps:
+              type: array
+              items: { type: boolean }
+              minItems: 4
+              maxItems: 4
+              description: The caller's steps 1–4
+            confirmedAt: { type: string, format: date-time, description: The caller's confirmation; absent until then }
+            otherStepsDone: { type: integer, minimum: 0, maximum: 4 }
+            otherConfirmed: { type: boolean }
+        contact:
+          description: The other party's contact; null until the buyer fee is paid
+          nullable: true
+          type: object
+          required: [role, email, phone]
+          properties:
+            role: { type: string, enum: [buyer, seller] }
+            email: { type: string, format: email }
+            phone: { type: string, example: "+37369111222" }
+    OrderFee:
+      type: object
+      required: [status]
+      description: The seller gets only status.
+      properties:
+        status: { type: string, enum: [unpaid, pending, paid, failed] }
+        amount: { type: integer, format: int64, description: As charged, minor units of currency }
+        currency: { type: string, enum: [EUR, MDL] }
+        provider: { type: string, enum: [maib, paynet, mia] }
+        redirectUrl: { type: string, description: Where to pay a pending charge }
+        quoteEur: { type: integer, format: int64, description: "The fee in EUR minor units, while unpaid or failed (absent if rates are unavailable)" }
     RatesResponse:
       type: object
       required: [date, source, mdlPer, mdlRoundTo]

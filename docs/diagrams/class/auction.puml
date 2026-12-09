@@ -61,6 +61,7 @@ package auction {
     +AcceptBid(ctx, auctionID, place PlaceFunc) (Details, error)
     +BuyNow(ctx, auctionID, buyerID, record PlaceFunc) (Details, error)
     +AcceptRetraction(ctx, auctionID, retract PlaceFunc) (Details, error)
+    +Sell(ctx, auctionID) error
   }
   interface Outcomes <<interface>> {
     +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)
