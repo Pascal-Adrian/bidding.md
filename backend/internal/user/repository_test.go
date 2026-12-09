@@ -127,6 +127,55 @@ func TestPostgresRepositorySessions(t *testing.T) {
 	}
 }
 
+// TestPostgresRepositorySuspension: a suspended user's session no longer authenticates until
+// the suspension ends (even a session created after it started); the end is read back.
+func TestPostgresRepositorySuspension(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	u, err := repo.CreateUser(ctx, "vlad@example.md", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Session{TokenHash: []byte("suspended-hash"), UserID: u.ID, ExpiresAt: now.Add(48 * time.Hour)}
+	if err := repo.CreateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(24 * time.Hour)
+	if err := repo.SuspendUser(ctx, u.ID, until); err != nil {
+		t.Fatalf("SuspendUser: %v", err)
+	}
+	if _, err := repo.UserBySession(ctx, s.TokenHash, now); !errors.Is(err, ErrNotFound) {
+		t.Errorf("session while suspended: %v, want ErrNotFound", err)
+	}
+	got, err := repo.UserBySession(ctx, s.TokenHash, until)
+	if err != nil || got.SuspendedUntil == nil || !got.SuspendedUntil.Equal(until) || got.Suspended(until) {
+		t.Errorf("when it ends: %+v, %v", got.SuspendedUntil, err)
+	}
+	if byEmail, _ := repo.UserByEmail(ctx, "vlad@example.md"); !byEmail.Suspended(now) {
+		t.Error("UserByEmail doesn't show the suspension")
+	}
+	// A shorter suspension doesn't cut a longer one; a longer one extends it.
+	if err := repo.SuspendUser(ctx, u.ID, until.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.UserByEmail(ctx, "vlad@example.md"); !got.SuspendedUntil.Equal(until) {
+		t.Errorf("after a shorter suspension: until %s, want %s", got.SuspendedUntil, until)
+	}
+	if err := repo.SuspendUser(ctx, u.ID, until.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.UserByEmail(ctx, "vlad@example.md"); !got.SuspendedUntil.Equal(until.Add(time.Hour)) {
+		t.Errorf("after a longer suspension: until %s, want %s", got.SuspendedUntil, until.Add(time.Hour))
+	}
+	if err := repo.SuspendUser(ctx, "not-a-uuid", until); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SuspendUser(bad id): %v", err)
+	}
+	if err := repo.SuspendUser(ctx, "00000000-0000-0000-0000-000000000000", until); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SuspendUser(unknown): %v", err)
+	}
+}
+
 func TestPostgresRepositoryVerification(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()

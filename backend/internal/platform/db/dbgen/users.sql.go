@@ -7,13 +7,15 @@ package dbgen
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (email, password_hash)
 VALUES ($1, $2)
 ON CONFLICT (email) DO NOTHING
-RETURNING id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at
+RETURNING id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until
 `
 
 type CreateUserParams struct {
@@ -35,12 +37,13 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.EmailVerifiedAt,
 		&i.PhoneVerifiedAt,
 		&i.CreatedAt,
+		&i.SuspendedUntil,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at FROM users
+SELECT id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until FROM users
 WHERE email = $1
 `
 
@@ -56,6 +59,26 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.EmailVerifiedAt,
 		&i.PhoneVerifiedAt,
 		&i.CreatedAt,
+		&i.SuspendedUntil,
 	)
 	return i, err
+}
+
+const suspendUser = `-- name: SuspendUser :execrows
+UPDATE users SET suspended_until = GREATEST(suspended_until, $1::timestamptz) WHERE id = $2
+`
+
+type SuspendUserParams struct {
+	Until pgtype.Timestamptz
+	ID    pgtype.UUID
+}
+
+// Suspends the user until @until, or keeps a running suspension that lasts longer: a shorter
+// suspension never cuts a longer one.
+func (q *Queries) SuspendUser(ctx context.Context, arg SuspendUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, suspendUser, arg.Until, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

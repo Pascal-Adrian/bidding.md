@@ -10,8 +10,11 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/go-chi/httplog/v3"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/messaging"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
@@ -29,13 +32,24 @@ type routerDeps struct {
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
 	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids
+	Auctions      *auction.Handler      // /api/auctions/{auctionID}/deal/*
+	Messaging     *messaging.Handler    // /api/threads/*, /api/admin/threads/*
 	Notifications *notification.Handler // /api/notifications
 	Media         http.Handler          // /media/* (uploaded photos from local disk storage)
 	WS            http.Handler          // GET /ws (live auction updates); the *ws.Hub in production
+	Rates         http.Handler          // GET /api/rates (official exchange rates)
+	Checkout      *checkout.Handler     // /api/auctions/{auctionID}/order, /api/orders/*, /api/payments/{provider}/webhook
+	// DevPayments plays the customer at the mock payment providers
+	// (POST /api/dev/payments/{provider}/{ref}/complete). Nil in production: not registered.
+	DevPayments http.Handler
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
 const mediaURLPrefix = "/media"
+
+// bnmTimeout bounds one request to BNM's exchange-rate service, below apiTimeout so a slow BNM
+// still leaves time to answer from the cache or with a 503.
+const bnmTimeout = 5 * time.Second
 
 // apiTimeout bounds every /api request except photo uploads (catalog.UploadTimeout). Below
 // the server's WriteTimeout (15 s), so the client gets a 504 instead of a cut connection.
@@ -65,6 +79,13 @@ const (
 	bidUserLimit     = 20
 	retractUserLimit = 5
 	bidUserWindow    = time.Minute
+)
+
+// Messages per user in deal threads (httprate, per user ID): a real conversation stays well
+// below; a script flooding the other party doesn't.
+const (
+	messageLimit  = 30
+	messageWindow = time.Minute
 )
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -151,17 +172,22 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
 			r.Get("/categories", deps.Catalog.Categories) // public, read-only
 			r.Get("/search", deps.Search.Search)          // public, read-only
+			r.Get("/rates", deps.Rates.ServeHTTP)         // public: official exchange rates
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)
 			notificationRoutes(r, deps)
+			checkoutRoutes(r, deps)
+			dealRoutes(r, deps)
+			threadRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
 	})
 
 	// Live auction updates. Outside /api and its Timeout groups (see above). Public: anyone
 	// may watch an auction; the hub only accepts this site's origin (and CORS_ALLOWED_ORIGINS).
-	r.With(httpx.LimitByClientIP(wsConnectLimit, wsConnectWindow)).Get("/ws", deps.WS.ServeHTTP)
+	// OptionalAuth: anyone may watch auctions; private thread topics need the caller.
+	r.With(httpx.LimitByClientIP(wsConnectLimit, wsConnectWindow), deps.Users.OptionalAuth).Get("/ws", deps.WS.ServeHTTP)
 
 	// Uploaded photos. Outside /api: static files, cached by browsers, no API timeout.
 	r.Handle(mediaURLPrefix+"/*", http.StripPrefix(mediaURLPrefix, deps.Media))
@@ -247,6 +273,55 @@ func bidRoutes(r chi.Router, deps routerDeps) {
 			auth.LimitByUser(bidUserLimit, bidUserWindow),
 		).Post("/", deps.Bidding.PlaceBid)
 		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
+	})
+}
+
+// checkoutRoutes registers the post-auction checkout (buyer and seller of the order only) and
+// the payment providers' webhook. The webhook is public: the provider calls it, and the
+// signature its verifier checks is the authentication.
+func checkoutRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.With(deps.Users.RequireAuth).Get("/auctions/{auctionID}/order", deps.Checkout.Order)
+	r.Route("/orders/{orderID}", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.With(jsonOnly).Post("/fee", deps.Checkout.PayFee)
+		r.With(jsonOnly).Put("/steps/{step}", deps.Checkout.SetStep)
+		r.Post("/confirm", deps.Checkout.Confirm)
+		r.Post("/back-out", deps.Checkout.BackOut)
+	})
+	r.Post("/payments/{provider}/webhook", deps.Checkout.Webhook)
+	if deps.DevPayments != nil {
+		r.With(jsonOnly).Post("/dev/payments/{provider}/{ref}/complete", deps.DevPayments.ServeHTTP)
+	}
+}
+
+// threadRoutes registers deal messaging. Every route needs a session; the service lets only
+// the thread's parties and moderators in (403 for anyone else). Posting is limited per user.
+func threadRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.Route("/threads", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Get("/", deps.Messaging.Threads)
+		r.Get("/{threadID}", deps.Messaging.Thread)
+		r.With(jsonOnly, auth.LimitByUser(messageLimit, messageWindow)).Post("/{threadID}/messages", deps.Messaging.Post)
+		r.With(jsonOnly).Post("/{threadID}/messages/{messageID}/report", deps.Messaging.Report)
+	})
+	r.Route("/admin/threads", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
+		r.Get("/", deps.Messaging.AllThreads)
+		r.With(jsonOnly).Post("/{threadID}/actions", deps.Messaging.Act)
+	})
+}
+
+// dealRoutes registers the deal after bidding: the negotiation and the second-chance offer
+// (their parties only; the service checks who may do what).
+func dealRoutes(r chi.Router, deps routerDeps) {
+	r.Route("/auctions/{auctionID}/deal", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Get("/", deps.Auctions.Deal)
+		r.With(middleware.AllowContentType("application/json")).Post("/offer", deps.Auctions.Offer)
+		r.Post("/accept", deps.Auctions.Accept)
+		r.Post("/decline", deps.Auctions.Decline)
 	})
 }
 

@@ -76,6 +76,51 @@ first, `?before=<nextBefore>&limit=20`, with `unreadCount`), `POST /api/notifica
 `POST /api/notifications/read-all`. They are created from auction events: outbid, won, sold,
 reserve not met, second-chance offer.
 
+Checkout after a won auction (buyer or seller, documented in `api/openapi.yaml`, ADR 0008):
+`GET /api/auctions/{id}/order` shows the order; the buyer pays the fee with
+`POST /api/orders/{id}/fee` (`{"provider":"maib"}`, or `paynet` / `mia`); once it is paid both
+sides see each other's contact, tick steps with `PUT /api/orders/{id}/steps/{1-4}`
+(`{"done":true}`) and confirm with `POST /api/orders/{id}/confirm`. The second confirmation
+sells the auction. The payment providers are mocks: in development, complete a charge yourself
+(`ref` is the fee's charge ID, in the `orders` table's `fee_ref`, e.g. via Adminer):
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"paid":true}' \
+  localhost:8080/api/dev/payments/maib/<ref>/complete
+```
+
+Pending mock charges live in memory: after a backend restart, pay the fee again (a charge older
+than 30 minutes is replaced).
+
+Deals after bidding (documented in `api/openapi.yaml`, ADR 0009):
+- **Reserve not met:** the seller and the high bidder negotiate for 72 h with
+  `GET /api/auctions/{id}/deal` and `POST /api/auctions/{id}/deal/offer`
+  (`{"amount":1180000,"currency":"EUR"}`, at least the high bid; it replaces the standing offer),
+  then `…/deal/accept` or `…/deal/decline`.
+- **Accepting** (a negotiation or a second-chance offer) starts checkout as for any win.
+- **Buyer backing out:** the buyer withdraws with `POST /api/orders/{id}/back-out`; a moderator
+  marks it from the deal thread (below).
+- **Second chance:** a moderator offers the car to the next bidder (48 h; that bidder accepts or
+  declines through `…/deal/…`; below the hidden reserve the seller must accept too), or closes
+  the deal.
+- **Lapses:** from a deal's deadline on, offers, accepts and declines are refused
+  (`deal_expired`); the scheduler then makes it unsold; an order still open
+  7 days after the win is flagged overdue (`DealOverdue`) for moderators.
+
+Deal messaging (ADR 0010): when an auction ends with a buyer or in a negotiation, the seller and
+that buyer get a private thread.
+- `GET /api/threads` lists yours; `GET /api/threads/{id}` shows one with its messages (anyone
+  but its buyer, its seller and admins gets 403); `POST /api/threads/{id}/messages`
+  (`{"body":"…"}`) posts; `POST /api/threads/{id}/messages/{messageId}/report`
+  (`{"reason":"…"}`) reports the other side's message.
+- New messages are pushed over `GET /ws` to the topic `thread:<threadId>` (only for the thread's
+  parties and admins; the session cookie goes with the upgrade).
+- Admins: `GET /api/admin/threads?overdue=true&reported=true` and
+  `POST /api/admin/threads/{id}/actions` with `{"action":"warn","userId":"…","note":"…"}`,
+  `suspend` (`days` 1–30: no login until then), `back_out`, `second_chance`,
+  `extend_negotiation` (`hours` 1–168) or `close`. Every action is recorded and posted in the
+  thread (making yourself an admin in dev: see below).
+
 Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
 `{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`
 and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the
@@ -171,3 +216,5 @@ every report and slide target).
 | `SMTP_ADDR` | `localhost:1025` | `host:port` of the SMTP server (Mailpit in dev; `mailpit:1025` in docker-compose) |
 | `MAIL_FROM` | `bidding.md <no-reply@bidding.md>` | From header of outgoing email |
 | `MEDIA_DIR` | `./data/media` | directory for uploaded listing photos (created if missing; `/data/media` volume in docker-compose), served at `/media/*` |
+| `BNM_URL` | `https://www.bnm.md/en/official_exchange_rates` | BNM's official exchange-rate XML endpoint (the backend adds `?get_xml=1&date=DD.MM.YYYY`); point it at a local server to work offline |
+| `RATES_TTL` | `1h` | Go duration; how long fetched exchange rates are reused before BNM is asked again |

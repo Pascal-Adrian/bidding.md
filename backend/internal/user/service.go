@@ -22,7 +22,18 @@ var (
 	ErrInvalidCredentials = errors.New("user: invalid email or password")
 	// ErrUnauthenticated means the session token is missing, unknown or expired.
 	ErrUnauthenticated = errors.New("user: not logged in")
+	// ErrSuspended: a moderator suspended the account; Login returns a *SuspendedError.
+	ErrSuspended = errors.New("user: account suspended")
 )
+
+// SuspendedError is ErrSuspended with the time the suspension ends.
+type SuspendedError struct{ Until time.Time }
+
+func (e *SuspendedError) Error() string {
+	return "user: account suspended until " + e.Until.Format(time.RFC3339)
+}
+
+func (e *SuspendedError) Unwrap() error { return ErrSuspended }
 
 // Service is the user module's business logic: accounts, sessions and verification.
 type Service struct {
@@ -99,7 +110,19 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (Login, error) {
 	if !ok {
 		return Login{}, ErrInvalidCredentials
 	}
+	if u.Suspended(s.now()) { // only after the password: don't tell strangers who is suspended
+		return Login{}, &SuspendedError{Until: *u.SuspendedUntil}
+	}
 	return s.startSession(ctx, u)
+}
+
+// Suspend suspends the user until until (a moderator's action, from messaging) and logs them
+// out everywhere. Until then Login is refused, so they can't bid or post either.
+func (s *Service) Suspend(ctx context.Context, userID string, until time.Time) error {
+	if err := s.repo.SuspendUser(ctx, userID, until.UTC()); err != nil {
+		return err
+	}
+	return s.repo.DeleteUserSessions(ctx, userID)
 }
 
 // Logout ends the session behind token. An empty or unknown token is not an error.

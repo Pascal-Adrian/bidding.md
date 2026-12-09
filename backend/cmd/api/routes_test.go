@@ -18,11 +18,17 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/messaging"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
@@ -69,7 +75,21 @@ func testDeps() routerDeps {
 		Notifications: notification.NewHandler(nil, discard),
 		Media:         http.NotFoundHandler(),
 		WS:            testHub(),
+		Rates:         money.RatesHandler(money.NewCachedRates(fixedRates{}, time.Hour), discard),
+		// No repository: the route tests never reach one (auth or webhook verification answers first).
+		Checkout: checkout.NewHandler(checkout.NewCheckoutFacade(nil, nil, nil, payment.NewProviders(), nil, discard), discard),
+		// No repository either: RequireAuth / RequireRole answer first.
+		Auctions:  auction.NewHandler(auction.NewService(nil, auction.NoBids{}, nil, discard), discard),
+		Messaging: messaging.NewHandler(messaging.NewService(nil, nil, nil, nil, discard), discard),
 	}
+}
+
+// fixedRates stands in for BNM in route tests.
+type fixedRates struct{}
+
+func (fixedRates) Latest(context.Context) (money.ExchangeRates, error) {
+	return money.ExchangeRates{Date: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), MDLPer: map[money.Currency]money.Rate{
+		money.EUR: {Num: 201169, Den: 10000}, money.USD: {Num: 185060, Den: 10000}}}, nil
 }
 
 func testHub() *ws.Hub {
@@ -97,6 +117,8 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/categories not allowed", method: http.MethodPost, path: "/api/categories", wantStatus: http.StatusMethodNotAllowed},
 		// status=live needs no database until auctions exist; an invalid filter never reaches it.
 		{name: "GET /api/search is public", method: http.MethodGet, path: "/api/search?status=live", wantStatus: http.StatusOK},
+		{name: "GET /api/rates is public", method: http.MethodGet, path: "/api/rates", wantStatus: http.StatusOK},
+		{name: "POST /api/rates not allowed", method: http.MethodPost, path: "/api/rates", wantStatus: http.StatusMethodNotAllowed},
 		{name: "GET /api/search bad filter", method: http.MethodGet, path: "/api/search?sort=cheapest", wantStatus: http.StatusUnprocessableEntity},
 		// Listing and admin routes need a session (RequireAuth answers before any handler).
 		{name: "POST /api/listings without session", method: http.MethodPost, path: "/api/listings", wantStatus: http.StatusUnauthorized},
@@ -111,12 +133,30 @@ func TestRoutes(t *testing.T) {
 		{name: "GET /api/admin/listings without session", method: http.MethodGet, path: "/api/admin/listings", wantStatus: http.StatusUnauthorized},
 		{name: "POST approve without session", method: http.MethodPost, path: "/api/admin/listings/abc/approve", wantStatus: http.StatusUnauthorized},
 		{name: "POST reject without session", method: http.MethodPost, path: "/api/admin/listings/abc/reject", wantStatus: http.StatusUnauthorized},
+		{name: "old admin auction routes are gone", method: http.MethodPost, path: "/api/admin/auctions/abc/back-out", wantStatus: http.StatusNotFound},
+		{name: "GET threads without session", method: http.MethodGet, path: "/api/threads", wantStatus: http.StatusUnauthorized},
+		{name: "GET thread without session", method: http.MethodGet, path: "/api/threads/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST message without session", method: http.MethodPost, path: "/api/threads/abc/messages", wantStatus: http.StatusUnauthorized},
+		{name: "POST report without session", method: http.MethodPost, path: "/api/threads/abc/messages/def/report", wantStatus: http.StatusUnauthorized},
+		{name: "GET admin threads without session", method: http.MethodGet, path: "/api/admin/threads", wantStatus: http.StatusUnauthorized},
+		{name: "POST admin action without session", method: http.MethodPost, path: "/api/admin/threads/abc/actions", wantStatus: http.StatusUnauthorized},
+		{name: "GET deal without session", method: http.MethodGet, path: "/api/auctions/abc/deal", wantStatus: http.StatusUnauthorized},
+		{name: "POST deal offer without session", method: http.MethodPost, path: "/api/auctions/abc/deal/offer", wantStatus: http.StatusUnauthorized},
+		{name: "POST deal accept without session", method: http.MethodPost, path: "/api/auctions/abc/deal/accept", wantStatus: http.StatusUnauthorized},
+		{name: "POST deal decline without session", method: http.MethodPost, path: "/api/auctions/abc/deal/decline", wantStatus: http.StatusUnauthorized},
+		{name: "POST order back-out without session", method: http.MethodPost, path: "/api/orders/abc/back-out", wantStatus: http.StatusUnauthorized},
 		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
 		{name: "GET notifications without session", method: http.MethodGet, path: "/api/notifications", wantStatus: http.StatusUnauthorized},
 		{name: "POST read-all without session", method: http.MethodPost, path: "/api/notifications/read-all", wantStatus: http.StatusUnauthorized},
 		{name: "POST mark read without session", method: http.MethodPost, path: "/api/notifications/abc/read", wantStatus: http.StatusUnauthorized},
+		{name: "GET order without session", method: http.MethodGet, path: "/api/auctions/abc/order", wantStatus: http.StatusUnauthorized},
+		{name: "POST fee without session", method: http.MethodPost, path: "/api/orders/abc/fee", wantStatus: http.StatusUnauthorized},
+		{name: "PUT step without session", method: http.MethodPut, path: "/api/orders/abc/steps/1", wantStatus: http.StatusUnauthorized},
+		{name: "POST confirm without session", method: http.MethodPost, path: "/api/orders/abc/confirm", wantStatus: http.StatusUnauthorized},
+		{name: "payment webhook is public (verification answers)", method: http.MethodPost, path: "/api/payments/visa/webhook", wantStatus: http.StatusBadRequest},
+		{name: "dev payments not registered without a handler", method: http.MethodPost, path: "/api/dev/payments/maib/x/complete", wantStatus: http.StatusNotFound},
 		{name: "GET /ws without upgrade", method: http.MethodGet, path: "/ws", wantStatus: http.StatusUpgradeRequired},
 		{name: "ws only outside /api", method: http.MethodGet, path: "/api/ws", wantStatus: http.StatusNotFound},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
@@ -576,5 +616,36 @@ func TestWebSocketRoute(t *testing.T) {
 	}
 	if err := wsjson.Read(ctx, conn, &got); err != nil || got.Type != "hello" {
 		t.Errorf("broadcast = %+v, %v", got, err)
+	}
+}
+
+// TestDevPayments: the development payment simulator's own checks (it is only registered
+// outside production). A real completion goes through CheckoutFacade.HandleWebhook, tested in
+// the checkout package.
+func TestDevPayments(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := maib.NewClient([]byte("secret"))
+	deps := testDeps()
+	deps.DevPayments = devPayments(map[payment.Provider]paymentCompleter{payment.MAIB: client.Complete}, nil, discard)
+	router := newRouter(discard, testConfig(nil), deps)
+
+	tests := []struct {
+		name, path, body string
+		want             int
+	}{
+		{"unknown provider", "/api/dev/payments/visa/maib-1/complete", `{"paid": true}`, http.StatusNotFound},
+		{"paid missing", "/api/dev/payments/maib/maib-1/complete", `{}`, http.StatusBadRequest},
+		{"unknown charge", "/api/dev/payments/maib/maib-404/complete", `{"paid": true}`, http.StatusConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tt.want {
+				t.Errorf("status = %d, want %d (%s)", rec.Code, tt.want, rec.Body)
+			}
+		})
 	}
 }

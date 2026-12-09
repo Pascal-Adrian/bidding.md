@@ -189,6 +189,22 @@ func TestExecuteLogsAndReplays(t *testing.T) {
 	if err != nil || o.HighBidderID != cid.ID || o.HighBid != eur(5_100_00) {
 		t.Errorf("HighBid = %+v, %v; want cid at €5 100", o, err)
 	}
+
+	// Who a second-chance offer would go to: never an excluded bidder or a retracted bid.
+	tests := []struct {
+		name    string
+		exclude []string
+		want    auction.Outcome
+	}{
+		{"cid backed out: ana (bob's bid is retracted)", []string{cid.ID}, auction.Outcome{HighBidderID: ana.ID, HighBid: eur(5_000_00)}},
+		{"nobody excluded: the high bid", []string{}, auction.Outcome{HighBidderID: cid.ID, HighBid: eur(5_100_00)}},
+		{"cid and ana excluded: nobody left", []string{cid.ID, ana.ID}, auction.Outcome{}},
+	}
+	for _, tt := range tests {
+		if got, err := store.NextBid(ctx, tx, r.auctionID, tt.exclude); err != nil || got != tt.want {
+			t.Errorf("NextBid, %s: %+v, %v; want %+v", tt.name, got, err, tt.want)
+		}
+	}
 }
 
 // TestExecuteWhenTheAuctionIsClosed: before the start, the auction's own check answers, and the

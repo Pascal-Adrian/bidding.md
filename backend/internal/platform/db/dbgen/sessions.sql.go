@@ -61,10 +61,11 @@ func (q *Queries) DeleteUserSessions(ctx context.Context, userID pgtype.UUID) er
 }
 
 const getUserBySession = `-- name: GetUserBySession :one
-SELECT users.id, users.email, users.password_hash, users.role, users.phone, users.email_verified_at, users.phone_verified_at, users.created_at
+SELECT users.id, users.email, users.password_hash, users.role, users.phone, users.email_verified_at, users.phone_verified_at, users.created_at, users.suspended_until
 FROM sessions
 JOIN users ON users.id = sessions.user_id
 WHERE sessions.token_hash = $1 AND sessions.expires_at > $2
+  AND (users.suspended_until IS NULL OR users.suspended_until <= $2)
 `
 
 type GetUserBySessionParams struct {
@@ -76,7 +77,9 @@ type GetUserBySessionRow struct {
 	User User
 }
 
-// The user owning a session that has not expired at @now.
+// The user owning a session that has not expired at @now, unless the user is suspended (their
+// sessions are deleted when the suspension starts; this also covers a session created in the
+// same moment).
 func (q *Queries) GetUserBySession(ctx context.Context, arg GetUserBySessionParams) (GetUserBySessionRow, error) {
 	row := q.db.QueryRow(ctx, getUserBySession, arg.TokenHash, arg.Now)
 	var i GetUserBySessionRow
@@ -89,6 +92,7 @@ func (q *Queries) GetUserBySession(ctx context.Context, arg GetUserBySessionPara
 		&i.User.EmailVerifiedAt,
 		&i.User.PhoneVerifiedAt,
 		&i.User.CreatedAt,
+		&i.User.SuspendedUntil,
 	)
 	return i, err
 }

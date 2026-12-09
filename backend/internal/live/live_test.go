@@ -117,7 +117,7 @@ func TestAllowTopic(t *testing.T) {
 		{"", false},
 	}
 	for _, tt := range tests {
-		if got := AllowTopic(tt.topic); got != tt.want {
+		if got := AllowTopic(context.Background(), tt.topic); got != tt.want {
 			t.Errorf("AllowTopic(%q) = %v, want %v", tt.topic, got, tt.want)
 		}
 	}

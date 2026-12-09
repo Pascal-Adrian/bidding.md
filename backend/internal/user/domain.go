@@ -27,7 +27,13 @@ type User struct {
 	Phone           string     // "" until phone verification
 	EmailVerifiedAt *time.Time // nil = not verified
 	PhoneVerifiedAt *time.Time // nil = not verified
+	SuspendedUntil  *time.Time // nil = never suspended; a past time = no longer
 	CreatedAt       time.Time
+}
+
+// Suspended reports whether u is suspended at now.
+func (u User) Suspended(now time.Time) bool {
+	return u.SuspendedUntil != nil && now.Before(*u.SuspendedUntil)
 }
 
 // Session is one logged-in browser. Only the SHA-256 of the cookie token is kept.
@@ -77,6 +83,9 @@ type Repository interface {
 	DeleteSession(ctx context.Context, tokenHash []byte) error
 	// DeleteUserSessions logs a user out everywhere (password change, ban).
 	DeleteUserSessions(ctx context.Context, userID string) error
+	// SuspendUser suspends the user until until, keeping a running suspension that ends later;
+	// ErrNotFound for an unknown user.
+	SuspendUser(ctx context.Context, userID string, until time.Time) error
 	// DeleteExpiredSessions removes sessions that expired at or before now; returns how many.
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error)
 

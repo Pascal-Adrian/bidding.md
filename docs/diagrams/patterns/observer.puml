@@ -54,6 +54,17 @@ package "live" {
   }
 }
 
+package "messaging" {
+  class "Service.Subscribe" as MsgSubscribe <<ConcreteObserver>> {
+    on ReserveNotMet, AuctionWon → open thread;
+    BuyerBackedOut, AuctionUnsold → close;
+    DealOverdue → flag (one subscription)
+  }
+  class "Push" as MsgPush <<ConcreteObserver>> {
+    on MessageSent → Broadcast("thread:<id>")
+  }
+}
+
 package "platform/ws" {
   class "Hub" as Hub <<Subject for browsers>> {
     -topics map[string]map[*client]struct{}
@@ -77,13 +88,17 @@ On ..> Handler : adapts to
 LiveSubscribe ..> OnAny : registered via
 OnAny ..> Handler : registers
 LiveSubscribe ..> Broadcaster : forwards to
+MsgSubscribe ..> OnAny : registered via
+MsgPush ..> On : registered via
+MsgPush ..> Hub : Broadcast
 Hub ..|> Broadcaster
 Hub "1" o-- "*" WSClient : notifies (own queue each;\nfull queue → disconnected)
 
 note right of Concrete
   e.g. user.verification emails a code on
   UserRegistered; live forwards BidPlaced to
-  the ws hub. (notification is planned.)
+  the ws hub; notification stores in-app
+  notifications; messaging opens deal threads.
 end note
 
 note bottom of InProcessBus

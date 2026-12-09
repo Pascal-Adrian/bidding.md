@@ -157,6 +157,28 @@ func (s *Store) HighBid(ctx context.Context, q dbgen.DBTX, auctionID string) (au
 		HighBid: money.Money{Amount: row.AmountMinor, Currency: c.currency}}, nil
 }
 
+// NextBid implements auction.Outcomes: the best standing bid from a bidder not in exclude
+// (who a second-chance offer goes to), read in the auction's locked transaction q.
+func (s *Store) NextBid(ctx context.Context, q dbgen.DBTX, auctionID string, exclude []string) (auction.Outcome, error) {
+	ids, err := parseUUIDs(append([]string{auctionID}, exclude...)...)
+	if err != nil {
+		return auction.Outcome{}, err
+	}
+	c, err := s.context(ctx, q, ids[0])
+	if err != nil {
+		return auction.Outcome{}, err
+	}
+	row, err := dbgen.New(q).GetNextBid(ctx, dbgen.GetNextBidParams{AuctionID: ids[0], Exclude: ids[1:]})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auction.Outcome{}, nil // nobody left
+	}
+	if err != nil {
+		return auction.Outcome{}, fmt.Errorf("bidding: next bid: %w", err)
+	}
+	return auction.Outcome{HighBidderID: row.BidderID.String(),
+		HighBid: money.Money{Amount: row.AmountMinor, Currency: c.currency}}, nil
+}
+
 func parseUUIDs(ss ...string) ([]pgtype.UUID, error) {
 	ids := make([]pgtype.UUID, len(ss))
 	for i, s := range ss {

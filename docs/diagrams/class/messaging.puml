@@ -1,0 +1,150 @@
+@startuml messaging
+' Class diagram of backend/internal/messaging (deal threads, reports, moderator actions).
+' Go → UML: struct → class, interface → «interface», named string type → «enumeration»,
+' func field → operation, field of another struct type → association.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+package messaging {
+  class Service {
+    -repo Repository
+    -deals Deals
+    -accounts Accounts
+    -bus eventbus.Publisher
+    -now() time.Time
+    +Thread(ctx, threadID, v Viewer) (ThreadView, error)
+    +Threads(ctx, userID) ([]Thread, error)
+    +AllThreads(ctx, f AdminFilter) ([]Thread, error)
+    +CanWatch(ctx, threadID, v Viewer) (bool, error)
+    +Post(ctx, threadID, v Viewer, body) (Message, error)
+    +Report(ctx, threadID, messageID, v Viewer, reason) error
+    +Act(ctx, threadID, moderatorID, req ActionRequest) (ModeratorAction, error)
+    +Subscribe(sub eventbus.Subscriber) error
+    +AllowTopic(ctx, topic) bool
+    -threadFor(ctx, threadID, v) (Thread, Role, error)
+    -post(ctx, t, authorID, role, body) (Message, error)
+  }
+  class Viewer {
+    +UserID string
+    +Moderator bool
+  }
+  class Thread {
+    +ID, AuctionID, ListingID string
+    +SellerID, BuyerID string
+    +OpenedAt, ClosedAt, OverdueAt time.Time
+    +Reports int
+    +Closed() bool
+  }
+  class Message {
+    +ID, ThreadID, AuthorID string
+    +AuthorRole Role
+    +Body string
+    +CreatedAt time.Time
+    +Reports int
+  }
+  class ThreadView {
+    +Thread Thread
+    +Role Role
+    +Messages []Message
+    +Actions []ModeratorAction
+  }
+  class ModeratorAction {
+    +ID, ThreadID, ModeratorID string
+    +Action Action
+    +TargetUserID, Note string
+    +Until, TakenAt time.Time
+  }
+  class ActionRequest {
+    +Action Action
+    +UserID string
+    +Days, Hours int
+    +Note string
+    +Validate() error
+  }
+  enum Role <<string>> {
+    buyer
+    seller
+    moderator
+  }
+  enum Action <<string>> {
+    warn
+    suspend
+    back_out
+    second_chance
+    extend_negotiation
+    close
+  }
+  interface Repository <<interface>> {
+    +OpenThread(ctx, t) (Thread, error)
+    +Thread(ctx, id) (Thread, error)
+    +ThreadsFor(ctx, userID) ([]Thread, error)
+    +AllThreads(ctx, f) ([]Thread, error)
+    +CloseThreads(ctx, auctionID, buyerID, now) error
+    +FlagOverdue(ctx, auctionID, buyerID, now) error
+    +AddMessage(ctx, m) (Message, error)
+    +Messages(ctx, threadID) ([]Message, error)
+    +Message(ctx, id) (Message, error)
+    +Report(ctx, messageID, reporterID, reason, at) (bool, error)
+    +AddAction(ctx, a) (ModeratorAction, error)
+    +Actions(ctx, threadID) ([]ModeratorAction, error)
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+  }
+  interface Deals <<interface>> {
+    +BackOut(ctx, auctionID, buyerID) error
+    +OfferSecondChance(ctx, auctionID) error
+    +ExtendNegotiation(ctx, auctionID, by) error
+    +MarkUnsold(ctx, auctionID) error
+  }
+  interface Accounts <<interface>> {
+    +Suspend(ctx, userID, until) error
+  }
+  interface Broadcaster <<interface>> {
+    +Broadcast(topic, msg any) error
+  }
+  class Handler {
+    -svc *Service
+    +Threads / Thread / Post / Report
+    +AllThreads / Act
+  }
+  class MessageSent <<event>>
+  class MessageReported <<event>>
+  class ModeratorActionTaken <<event>>
+  class "Push(sub, b Broadcaster)" as Push <<func>>
+}
+
+package auction {
+  class "Service" as AuctionService
+}
+package user {
+  class "Service" as UserService
+}
+
+Service --> Repository
+Service --> Deals
+Service --> Accounts
+Service ..> Viewer : checks
+Service ..> ThreadView : builds
+Service ..> MessageSent : publishes
+Service ..> MessageReported : publishes
+Service ..> ModeratorActionTaken : publishes
+Handler --> Service
+PostgresRepository ..|> Repository
+AuctionService ..|> Deals
+UserService ..|> Accounts
+Push ..> Broadcaster : MessageSent → "thread:<id>"
+ThreadView --> Thread
+ThreadView "1" o-- "*" Message
+ThreadView "1" o-- "*" ModeratorAction
+Message --> Role
+ModeratorAction --> Action
+ActionRequest --> Action
+
+note right of Deals
+  the auction State machine decides:
+  a refused transition comes back
+  unchanged and nothing is recorded
+end note
+@enduml

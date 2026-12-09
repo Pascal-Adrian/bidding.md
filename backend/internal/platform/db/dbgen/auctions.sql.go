@@ -33,8 +33,50 @@ func (q *Queries) CreateAuction(ctx context.Context, arg CreateAuctionParams) (i
 	return result.RowsAffected(), nil
 }
 
+const getAuctionByID = `-- name: GetAuctionByID :one
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
+       listings.buy_now_minor
+FROM auctions
+JOIN listings ON listings.id = auctions.listing_id
+WHERE auctions.id = $1
+`
+
+type GetAuctionByIDRow struct {
+	Auction      Auction
+	SellerID     pgtype.UUID
+	Currency     CurrencyCode
+	ReserveMinor pgtype.Int8
+	BuyNowMinor  pgtype.Int8
+}
+
+func (q *Queries) GetAuctionByID(ctx context.Context, id pgtype.UUID) (GetAuctionByIDRow, error) {
+	row := q.db.QueryRow(ctx, getAuctionByID, id)
+	var i GetAuctionByIDRow
+	err := row.Scan(
+		&i.Auction.ID,
+		&i.Auction.ListingID,
+		&i.Auction.State,
+		&i.Auction.StartsAt,
+		&i.Auction.EndsAt,
+		&i.Auction.BuyerID,
+		&i.Auction.PriceMinor,
+		&i.Auction.ReserveMet,
+		&i.Auction.CreatedAt,
+		&i.Auction.UpdatedAt,
+		&i.Auction.HasBids,
+		&i.Auction.OfferMinor,
+		&i.Auction.OfferBy,
+		&i.Auction.DeadlineAt,
+		&i.SellerID,
+		&i.Currency,
+		&i.ReserveMinor,
+		&i.BuyNowMinor,
+	)
+	return i, err
+}
+
 const getAuctionByListing = `-- name: GetAuctionByListing :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, listings.seller_id, listings.currency, listings.reserve_minor,
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
        listings.buy_now_minor
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
@@ -64,6 +106,9 @@ func (q *Queries) GetAuctionByListing(ctx context.Context, listingID pgtype.UUID
 		&i.Auction.CreatedAt,
 		&i.Auction.UpdatedAt,
 		&i.Auction.HasBids,
+		&i.Auction.OfferMinor,
+		&i.Auction.OfferBy,
+		&i.Auction.DeadlineAt,
 		&i.SellerID,
 		&i.Currency,
 		&i.ReserveMinor,
@@ -73,7 +118,7 @@ func (q *Queries) GetAuctionByListing(ctx context.Context, listingID pgtype.UUID
 }
 
 const getAuctionForUpdate = `-- name: GetAuctionForUpdate :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, listings.seller_id, listings.currency, listings.reserve_minor,
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
        listings.buy_now_minor
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
@@ -107,6 +152,9 @@ func (q *Queries) GetAuctionForUpdate(ctx context.Context, id pgtype.UUID) (GetA
 		&i.Auction.CreatedAt,
 		&i.Auction.UpdatedAt,
 		&i.Auction.HasBids,
+		&i.Auction.OfferMinor,
+		&i.Auction.OfferBy,
+		&i.Auction.DeadlineAt,
 		&i.SellerID,
 		&i.Currency,
 		&i.ReserveMinor,
@@ -115,12 +163,63 @@ func (q *Queries) GetAuctionForUpdate(ctx context.Context, id pgtype.UUID) (GetA
 	return i, err
 }
 
+const insertAuctionBackout = `-- name: InsertAuctionBackout :exec
+INSERT INTO auction_backouts (auction_id, buyer_id, by_moderator, backed_out_at)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertAuctionBackoutParams struct {
+	AuctionID   pgtype.UUID
+	BuyerID     pgtype.UUID
+	ByModerator bool
+	BackedOutAt pgtype.Timestamptz
+}
+
+// Run in the transaction that moves the auction to buyer_backed_out. A buyer backs out of an
+// auction once: they never get the car offered again.
+func (q *Queries) InsertAuctionBackout(ctx context.Context, arg InsertAuctionBackoutParams) error {
+	_, err := q.db.Exec(ctx, insertAuctionBackout,
+		arg.AuctionID,
+		arg.BuyerID,
+		arg.ByModerator,
+		arg.BackedOutAt,
+	)
+	return err
+}
+
+const listAuctionBackouts = `-- name: ListAuctionBackouts :many
+SELECT buyer_id FROM auction_backouts WHERE auction_id = $1
+`
+
+func (q *Queries) ListAuctionBackouts(ctx context.Context, auctionID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listAuctionBackouts, auctionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var buyer_id pgtype.UUID
+		if err := rows.Scan(&buyer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, buyer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuctionsDue = `-- name: ListAuctionsDue :many
 SELECT id,
-       (CASE WHEN state = 'scheduled' THEN starts_at ELSE ends_at END)::timestamptz AS due_at
+       (CASE WHEN state = 'scheduled' THEN starts_at
+             WHEN state IN ('active', 'extended') THEN ends_at
+             ELSE deadline_at END)::timestamptz AS due_at
 FROM auctions
 WHERE (state = 'scheduled' AND starts_at <= $1::timestamptz)
    OR (state IN ('active', 'extended') AND ends_at <= $1::timestamptz)
+   OR (state IN ('negotiation', 'second_chance_offer') AND deadline_at <= $1::timestamptz)
 `
 
 type ListAuctionsDueRow struct {
@@ -129,8 +228,9 @@ type ListAuctionsDueRow struct {
 }
 
 // Auctions with a deadline at or before @before: the start of a scheduled one, the end of a
-// running one. The two conditions match the partial indexes auctions_due_to_start_idx and
-// auctions_due_to_end_idx (Postgres combines them with a BitmapOr).
+// running one, the lapse of a negotiation or second-chance offer. The three conditions match
+// the partial indexes auctions_due_to_start_idx, auctions_due_to_end_idx and
+// auctions_due_deal_idx (Postgres combines them with a BitmapOr).
 func (q *Queries) ListAuctionsDue(ctx context.Context, before pgtype.Timestamptz) ([]ListAuctionsDueRow, error) {
 	rows, err := q.db.Query(ctx, listAuctionsDue, before)
 	if err != nil {
@@ -154,8 +254,9 @@ func (q *Queries) ListAuctionsDue(ctx context.Context, before pgtype.Timestamptz
 const updateAuction = `-- name: UpdateAuction :exec
 UPDATE auctions
 SET state = $1, ends_at = $2, buyer_id = $3, price_minor = $4,
-    reserve_met = $5, has_bids = $6, updated_at = now()
-WHERE id = $7
+    reserve_met = $5, has_bids = $6, offer_minor = $7,
+    offer_by = $8, deadline_at = $9, updated_at = now()
+WHERE id = $10
 `
 
 type UpdateAuctionParams struct {
@@ -165,6 +266,9 @@ type UpdateAuctionParams struct {
 	PriceMinor pgtype.Int8
 	ReserveMet pgtype.Bool
 	HasBids    bool
+	OfferMinor pgtype.Int8
+	OfferBy    pgtype.UUID
+	DeadlineAt pgtype.Timestamptz
 	ID         pgtype.UUID
 }
 
@@ -176,6 +280,9 @@ func (q *Queries) UpdateAuction(ctx context.Context, arg UpdateAuctionParams) er
 		arg.PriceMinor,
 		arg.ReserveMet,
 		arg.HasBids,
+		arg.OfferMinor,
+		arg.OfferBy,
+		arg.DeadlineAt,
 		arg.ID,
 	)
 	return err

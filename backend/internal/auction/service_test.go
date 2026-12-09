@@ -44,10 +44,20 @@ func (b *recordingBus) take() []string {
 	return names
 }
 
-// fixedBid is an Outcomes that reports one bid, as bidding will.
-type fixedBid struct{ o Outcome }
+// fixedBid is an Outcomes that reports one high bid and one next bid, as bidding does; it
+// keeps the exclude list of the last NextBid call.
+type fixedBid struct {
+	o, next Outcome
+	exclude *[]string
+}
 
 func (f fixedBid) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return f.o, nil }
+func (f fixedBid) NextBid(_ context.Context, _ dbgen.DBTX, _ string, exclude []string) (Outcome, error) {
+	if f.exclude != nil {
+		*f.exclude = exclude
+	}
+	return f.next, nil
+}
 
 func databaseURL(t *testing.T) string {
 	t.Helper()
@@ -160,7 +170,7 @@ func TestServiceLifecycle(t *testing.T) {
 	repo := NewPostgresRepository(tx)
 	bus := &recordingBus{}
 	bid := Outcome{HighBidderID: s.bidderID, HighBid: money.Money{Amount: 900_000, Currency: money.EUR}}
-	svc := NewService(repo, fixedBid{bid}, bus, discardLogger())
+	svc := NewService(repo, fixedBid{o: bid}, bus, discardLogger())
 
 	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
 	ends := starts.Add(24 * time.Hour)
@@ -187,7 +197,7 @@ func TestServiceLifecycle(t *testing.T) {
 		{"start", starts, advanceFn(svc, id), ends, StateActive, []string{"auction.started"}},
 		{"late bid", ends.Add(-time.Minute), bidFn(svc, id), time.Time{}, StateExtended, []string{"auction.extended"}},
 		{"timer at the old end", ends, advanceFn(svc, id), ends.Add(2 * time.Minute), StateExtended, nil},
-		{"end below the reserve", ends.Add(2 * time.Minute), advanceFn(svc, id), time.Time{}, StateNegotiation, []string{"auction.ended", "auction.reserve_not_met"}},
+		{"end below the reserve", ends.Add(2 * time.Minute), advanceFn(svc, id), ends.Add(2*time.Minute + NegotiationWindow), StateNegotiation, []string{"auction.ended", "auction.reserve_not_met"}},
 	}
 	for _, st := range steps {
 		now = st.at
@@ -289,6 +299,199 @@ func TestServiceBuyNow(t *testing.T) {
 	if next, err := svc.Advance(ctx, id); err != nil || !next.IsZero() || len(bus.take()) != 0 {
 		t.Errorf("end timer after the sale: %s, %v; want nothing to do", next, err)
 	}
+
+	// Checkout closes the deal: AwaitingCompletion → Sold at the buy-now price; again = no-op.
+	// An order of another buyer (stale, after a back-out) or at another price is refused.
+	price := money.Money{Amount: 2_000_000, Currency: money.EUR}
+	if err := svc.Sell(ctx, id, s.sellerID, price); !errors.Is(err, ErrNotParty) {
+		t.Errorf("Sell to someone else: %v, want ErrNotParty", err)
+	}
+	if err := svc.Sell(ctx, id, s.bidderID, money.Money{Amount: 1_000_000, Currency: money.EUR}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Sell at another price: %v, want ErrInvalid", err)
+	}
+	if len(bus.take()) != 0 {
+		t.Error("refused Sell published events")
+	}
+	if err := svc.Sell(ctx, id, s.bidderID, price); err != nil {
+		t.Fatalf("Sell: %v", err)
+	}
+	if got, _ := repo.ByListing(ctx, s.listingID); got.State() != StateSold {
+		t.Errorf("after Sell: %s, want sold", got.State())
+	}
+	if names := bus.take(); !slices.Equal(names, []string{"auction.sold"}) {
+		t.Errorf("Sell events %v, want sold", names)
+	}
+	if err := svc.Sell(ctx, id, s.bidderID, price); err != nil || len(bus.take()) != 0 {
+		t.Errorf("Sell again: %v; want nil and no event", err)
+	}
+	if err := svc.Sell(ctx, id, s.sellerID, price); !errors.Is(err, ErrNotParty) {
+		t.Errorf("Sell a sold auction to someone else: %v, want ErrNotParty", err)
+	}
+}
+
+// TestServiceDeals drives the deals after bidding through the service and Postgres: a
+// negotiation with an offer that the seller accepts, the buyer backing out, a second-chance
+// offer to the next bidder that lapses; then a moderator's back-out with nobody left to offer
+// the car to, closed as unsold.
+func TestServiceDeals(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	s := seed(t, tx)
+	var nextID, strangerID string
+	for _, u := range []*string{&nextID, &strangerID} {
+		if err := tx.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id::text`,
+			"deal-"+strings.ToLower(rand.Text())+"@example.md").Scan(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := NewPostgresRepository(tx)
+	bus := &recordingBus{}
+	var excluded []string
+	outcomes := fixedBid{
+		o:       Outcome{HighBidderID: s.bidderID, HighBid: money.Money{Amount: 900_000, Currency: money.EUR}}, // below the €10 000 reserve
+		next:    Outcome{HighBidderID: nextID, HighBid: money.Money{Amount: 880_000, Currency: money.EUR}},
+		exclude: &excluded,
+	}
+	svc := NewService(repo, outcomes, bus, discardLogger())
+	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
+	ends := starts.Add(24 * time.Hour)
+	now := starts
+	svc.now = func() time.Time { return now }
+	if _, err := repo.Create(ctx, s.listingID, starts, ends); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := repo.ByListing(ctx, s.listingID)
+	id := a.Details().ID
+	for _, at := range []time.Time{starts, ends} { // start, then end below the reserve
+		now = at
+		if _, err := svc.Advance(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bus.take()
+	eur := func(n int64) money.Money { return money.Money{Amount: n, Currency: money.EUR} }
+	expect := func(step string, state StateName, events ...string) Details {
+		t.Helper()
+		got, err := repo.ByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.State() != state {
+			t.Errorf("%s: state %s, want %s", step, got.State(), state)
+		}
+		if names := bus.take(); !slices.Equal(names, events) {
+			t.Errorf("%s: events %v, want %v", step, names, events)
+		}
+		return got.Details()
+	}
+
+	// Negotiation: who sees it.
+	if d, err := svc.Deal(ctx, id, s.sellerID); err != nil || d.Role != RoleSeller || !d.DeadlineAt.Equal(ends.Add(NegotiationWindow)) {
+		t.Errorf("seller's deal: %+v, %v", d, err)
+	}
+	if d, err := svc.Deal(ctx, id, s.bidderID); err != nil || d.Role != RoleBuyer {
+		t.Errorf("bidder's deal: %+v, %v", d, err)
+	}
+	if _, err := svc.Deal(ctx, id, strangerID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("stranger's deal: %v, want ErrNotFound", err)
+	}
+
+	now = ends.Add(time.Hour)
+	if _, err := svc.MakeOffer(ctx, id, strangerID, eur(950_000)); !errors.Is(err, ErrNotParty) {
+		t.Errorf("stranger's offer: %v, want ErrNotParty", err)
+	}
+	if _, err := svc.MakeOffer(ctx, id, s.bidderID, eur(950_000)); err != nil {
+		t.Fatalf("MakeOffer: %v", err)
+	}
+	if d := expect("offer", StateNegotiation, "auction.negotiation_offer_made"); d.Offer != eur(950_000) || d.OfferBy != s.bidderID {
+		t.Errorf("stored offer %v by %s, want €9 500 by the bidder", d.Offer, d.OfferBy)
+	}
+	deal, err := svc.Accept(ctx, id, s.sellerID)
+	if err != nil || deal.State != StateAwaitingCompletion || deal.Role != RoleSeller {
+		t.Fatalf("Accept: %+v, %v", deal, err)
+	}
+	if d := expect("accept", StateAwaitingCompletion, "auction.won"); d.Price != eur(950_000) || d.OfferBy != "" || !d.DeadlineAt.IsZero() {
+		t.Errorf("after accepting: price %v offer %q deadline %s", d.Price, d.OfferBy, d.DeadlineAt)
+	}
+
+	// The buyer backs out (through checkout); a stranger can't.
+	if err := svc.BuyerBackOut(ctx, id, strangerID); !errors.Is(err, ErrNotParty) {
+		t.Errorf("stranger backs out: %v, want ErrNotParty", err)
+	}
+	if err := svc.BuyerBackOut(ctx, id, s.bidderID); err != nil {
+		t.Fatalf("BuyerBackOut: %v", err)
+	}
+	expect("back out", StateBuyerBackedOut, "auction.buyer_backed_out")
+	var byModerator bool
+	if err := tx.QueryRow(ctx, `SELECT by_moderator FROM auction_backouts WHERE auction_id = $1 AND buyer_id = $2`,
+		id, s.bidderID).Scan(&byModerator); err != nil || byModerator {
+		t.Errorf("back-out row: by_moderator %t, %v; want recorded by the buyer", byModerator, err)
+	}
+	if err := svc.BuyerBackOut(ctx, id, s.bidderID); !errors.Is(err, ErrInvalidTransition) {
+		t.Errorf("backing out twice: %v, want ErrInvalidTransition", err)
+	}
+
+	// Second chance: the next bidder, never the one who backed out or the seller.
+	now = ends.Add(2 * time.Hour)
+	if err := svc.OfferSecondChance(ctx, id); err != nil {
+		t.Fatalf("OfferSecondChance: %v", err)
+	}
+	if !slices.Contains(excluded, s.bidderID) || !slices.Contains(excluded, s.sellerID) {
+		t.Errorf("NextBid excluded %v, want the backed-out buyer and the seller", excluded)
+	}
+	d := expect("second chance", StateSecondChanceOffer, "auction.second_chance_offered")
+	if d.BuyerID != nextID || d.Price != eur(880_000) || !d.DeadlineAt.Equal(now.Add(SecondChanceWindow)) {
+		t.Errorf("offer to %s at %v until %s, want the next bidder at their bid for 48 h", d.BuyerID, d.Price, d.DeadlineAt)
+	}
+	if _, err := svc.Accept(ctx, id, s.bidderID); !errors.Is(err, ErrNotParty) {
+		t.Errorf("the old buyer accepts: %v, want ErrNotParty", err)
+	}
+
+	// Nobody answers: the scheduler's sweep lapses it.
+	deadline := d.DeadlineAt
+	now = deadline.Add(-time.Second)
+	if next, err := svc.Advance(ctx, id); err != nil || !next.Equal(deadline) {
+		t.Errorf("timer before the deadline: %s, %v; want the deadline", next, err)
+	}
+	due, err := svc.Due(ctx, deadline)
+	if err != nil || !slices.ContainsFunc(due, func(x Due) bool { return x.AuctionID == id && x.At.Equal(deadline) }) {
+		t.Errorf("Due(%s) = %v, %v; want the offer's deadline", deadline, due, err)
+	}
+	now = deadline
+	if next, err := svc.Advance(ctx, id); err != nil || !next.IsZero() {
+		t.Errorf("timer at the deadline: %s, %v", next, err)
+	}
+	expect("lapse", StateUnsold, "auction.unsold")
+
+	// A moderator's back-out on a fresh deal, and nobody left to offer the car to.
+	s2 := seed(t, tx)
+	svc2 := NewService(repo, fixedBid{o: Outcome{HighBidderID: s2.bidderID, HighBid: eur(1_100_000)}}, bus, discardLogger())
+	svc2.now = svc.now
+	if _, err := repo.Create(ctx, s2.listingID, starts, ends); err != nil {
+		t.Fatal(err)
+	}
+	a2, _ := repo.ByListing(ctx, s2.listingID)
+	id2 := a2.Details().ID
+	now = ends
+	if _, err := svc2.Advance(ctx, id2); err != nil { // starts and ends: reserve met
+		t.Fatal(err)
+	}
+	if err := svc2.BackOut(ctx, id2, s2.sellerID); !errors.Is(err, ErrNotParty) {
+		t.Errorf("moderator BackOut of someone who isn't the buyer: %v, want ErrNotParty", err)
+	}
+	if err := svc2.BackOut(ctx, id2, s2.bidderID); err != nil {
+		t.Fatalf("moderator BackOut: %v", err)
+	}
+	if err := svc2.OfferSecondChance(ctx, id2); !errors.Is(err, ErrNoNextBidder) {
+		t.Errorf("OfferSecondChance with nobody left: %v, want ErrNoNextBidder", err)
+	}
+	if err := svc2.MarkUnsold(ctx, id2); err != nil {
+		t.Errorf("MarkUnsold: %v", err)
+	}
+	if a, err := repo.ByID(ctx, id2); err != nil || a.State() != StateUnsold {
+		t.Errorf("after MarkUnsold: %v, %v", a.State(), err)
+	}
+	bus.take()
 }
 
 func advanceFn(svc *Service, id string) func() (time.Time, error) {

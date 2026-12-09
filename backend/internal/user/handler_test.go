@@ -1,6 +1,7 @@
 package user
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -162,5 +163,48 @@ func TestSessionCookieSecureFlag(t *testing.T) {
 		if c := sessionCookie(rec); c == nil || c.Secure != secure {
 			t.Errorf("secureCookie=%v: clear cookie = %+v, want Secure=%v", secure, c, secure)
 		}
+	}
+}
+
+// TestSuspendedLoginAndOptionalAuth: a suspended user's login answers 403 account_suspended;
+// OptionalAuth passes a valid session on as the identity and lets anything else through
+// anonymous (a suspended user's old cookie included).
+func TestSuspendedLoginAndOptionalAuth(t *testing.T) {
+	svc, _, now := newTestService(&recordingPublisher{})
+	h := NewHandler(svc, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /register", h.Register)
+	mux.HandleFunc("POST /login", h.Login)
+	mux.Handle("GET /ws", h.OptionalAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := auth.FromContext(r.Context())
+		fmt.Fprintf(w, "%t %s", ok, id.UserID)
+	})))
+	const creds = `{"email":"ana@example.md","password":"correct horse battery"}`
+	rec := do(t, mux, http.MethodPost, "/register", creds, nil)
+	c := sessionCookie(rec)
+	var u userResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := do(t, mux, http.MethodGet, "/ws", "", c); rec.Body.String() != "true "+u.ID {
+		t.Errorf("OptionalAuth with a session: %q", rec.Body)
+	}
+	if rec := do(t, mux, http.MethodGet, "/ws", "", nil); rec.Body.String() != "false " {
+		t.Errorf("OptionalAuth without a cookie: %q", rec.Body)
+	}
+	if rec := do(t, mux, http.MethodGet, "/ws", "", &http.Cookie{Name: SessionCookie, Value: "forged"}); rec.Code != http.StatusOK || rec.Body.String() != "false " {
+		t.Errorf("OptionalAuth with a forged cookie: %d %q", rec.Code, rec.Body)
+	}
+
+	if err := svc.Suspend(context.Background(), u.ID, now.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, mux, http.MethodGet, "/ws", "", c); rec.Body.String() != "false " {
+		t.Errorf("OptionalAuth after the suspension: %q", rec.Body)
+	}
+	rec = do(t, mux, http.MethodPost, "/login", creds, nil)
+	if rec.Code != http.StatusForbidden || errorCode(t, rec) != "account_suspended" || sessionCookie(rec) != nil {
+		t.Errorf("suspended login: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 
 const testTopic = "auction:1"
 
-func allowAuctions(topic string) bool { return strings.HasPrefix(topic, "auction:") }
+func allowAuctions(_ context.Context, topic string) bool { return strings.HasPrefix(topic, "auction:") }
 
 func newTestHub(t *testing.T, opts Options) *Hub {
 	t.Helper()
@@ -346,5 +347,107 @@ func TestHub_BroadcastAfterShutdownQueuesNothing(t *testing.T) {
 	}
 	if len(c.send) != 0 {
 		t.Errorf("queued %d messages after Shutdown, want 0", len(c.send))
+	}
+}
+
+type userKey struct{}
+
+// TestHub_AllowTopicSeesRequestValues: AllowTopic gets the values a middleware put in the
+// upgrade request's context (who is connected), so private topics can be checked per user.
+func TestHub_AllowTopicSeesRequestValues(t *testing.T) {
+	h := newTestHub(t, Options{AllowTopic: func(ctx context.Context, topic string) bool {
+		user, _ := ctx.Value(userKey{}).(string)
+		return topic == "private:"+user
+	}})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, r.URL.Query().Get("user"))))
+	}))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+		srv.Close()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"?user=ana", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+
+	if got := send(t, c, "subscribe", "private:ana"); got.Type != "subscribed" {
+		t.Errorf("own topic: %+v", got)
+	}
+	if got := send(t, c, "subscribe", "private:ion"); got.Type != "error" {
+		t.Errorf("someone else's topic: %+v", got)
+	}
+}
+
+// KeepOpen is asked on every ping; once it refuses, the connection is closed with 1008.
+func TestHub_KeepOpenClosesEndedSessions(t *testing.T) {
+	var ended atomic.Bool
+	h := newTestHub(t, Options{
+		PingInterval: 20 * time.Millisecond,
+		KeepOpen:     func(context.Context) bool { return !ended.Load() },
+	})
+	c := dial(t, serve(t, h))
+	if r := send(t, c, "subscribe", testTopic); r.Type != "subscribed" {
+		t.Fatalf("subscribe: %+v", r)
+	}
+	time.Sleep(60 * time.Millisecond) // a few pings while the session is valid
+	if err := h.Broadcast(testTopic, map[string]string{"type": "still here"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON[map[string]string](t, c); got["type"] != "still here" {
+		t.Fatalf("got %v", got)
+	}
+
+	ended.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if got := websocket.CloseStatus(err); got != websocket.StatusPolicyViolation {
+		t.Errorf("close status = %v (err %v), want %v", got, err, websocket.StatusPolicyViolation)
+	}
+}
+
+// AllowTopic is asked again on every ping: a topic the browser may no longer see is dropped
+// (no more broadcasts, "access revoked") while the others and the connection stay.
+func TestHub_RecheckDropsRevokedTopics(t *testing.T) {
+	const private = "thread:1"
+	var revoked atomic.Bool
+	h := newTestHub(t, Options{
+		PingInterval: 20 * time.Millisecond,
+		AllowTopic: func(ctx context.Context, topic string) bool {
+			return allowAuctions(ctx, topic) || (topic == private && !revoked.Load())
+		},
+	})
+	c := dial(t, serve(t, h))
+	for _, topic := range []string{testTopic, private} {
+		if r := send(t, c, "subscribe", topic); r.Type != "subscribed" {
+			t.Fatalf("subscribe %s: %+v", topic, r)
+		}
+	}
+	time.Sleep(60 * time.Millisecond) // a few rechecks while access is allowed
+	if err := h.Broadcast(private, map[string]string{"type": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON[map[string]string](t, c); got["type"] != "secret" {
+		t.Fatalf("before revoking: got %v", got)
+	}
+
+	revoked.Store(true)
+	if r := readJSON[reply](t, c); r.Type != "unsubscribed" || r.Topic != private || r.Message != "access revoked" {
+		t.Fatalf("after revoking: %+v, want unsubscribed %s, access revoked", r, private)
+	}
+	if err := h.Broadcast(private, map[string]string{"type": "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Broadcast(testTopic, map[string]string{"type": "public"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON[map[string]string](t, c); got["type"] != "public" {
+		t.Errorf("got %v, want only the public broadcast", got)
 	}
 }

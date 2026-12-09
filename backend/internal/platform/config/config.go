@@ -37,7 +37,14 @@ type Config struct {
 	SMTPAddr       string // SMTP_ADDR: host:port of the mail server. Default: Mailpit on localhost:1025
 	MailFrom       string // MAIL_FROM: From header of outgoing email, e.g. "bidding.md <no-reply@bidding.md>"
 	MediaDir       string // MEDIA_DIR: directory for uploaded photos (local disk storage). Default: ./data/media
+	// BNM_URL: BNM's official exchange-rate XML endpoint (without the query). Default: BNM's
+	// English endpoint. Tests and offline development can point it at a local server.
+	BNMURL   string
+	RatesTTL time.Duration // RATES_TTL: how long fetched exchange rates are reused, e.g. "1h". Default: 1h
 }
+
+// defaultBNMURL is BNM's endpoint; bnm.DefaultURL holds the same value (config doesn't import it).
+const defaultBNMURL = "https://www.bnm.md/en/official_exchange_rates"
 
 // defaultTrustedProxies is used when TRUSTED_PROXIES is not set: only a proxy on this machine.
 const defaultTrustedProxies = "127.0.0.1/8,::1/128"
@@ -59,6 +66,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		SMTPAddr:        valueOr(getenv("SMTP_ADDR"), "localhost:1025"),
 		MailFrom:        valueOr(getenv("MAIL_FROM"), "bidding.md <no-reply@bidding.md>"),
 		MediaDir:        valueOr(getenv("MEDIA_DIR"), "./data/media"),
+		BNMURL:          valueOr(getenv("BNM_URL"), defaultBNMURL),
+		RatesTTL:        time.Hour,
 	}
 
 	if s := getenv("LOG_LEVEL"); s != "" {
@@ -74,6 +83,14 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("config: SHUTDOWN_TIMEOUT: %w", err)
 		}
 		cfg.ShutdownTimeout = d
+	}
+
+	if s := getenv("RATES_TTL"); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: RATES_TTL: %w", err)
+		}
+		cfg.RatesTTL = d
 	}
 
 	cfg.CORSAllowedOrigins = splitList(getenv("CORS_ALLOWED_ORIGINS"))
@@ -118,6 +135,12 @@ func (c Config) Validate() error {
 	}
 	if _, err := mail.ParseAddress(c.MailFrom); err != nil {
 		errs = append(errs, fmt.Errorf("MAIL_FROM: %w", err))
+	}
+	if u, err := url.Parse(c.BNMURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		errs = append(errs, fmt.Errorf("BNM_URL must be an http(s) URL, got %q", c.BNMURL))
+	}
+	if c.RatesTTL <= 0 {
+		errs = append(errs, fmt.Errorf("RATES_TTL must be positive, got %s", c.RatesTTL))
 	}
 	return errors.Join(errs...)
 }

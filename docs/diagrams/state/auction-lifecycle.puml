@@ -20,26 +20,41 @@ Active --> Ended : BuyNow [buy-now price, no bids yet]\n/ AuctionEnded (BoughtNo
 Extended --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
 
 Ended --> AwaitingCompletion : Settle [bids, reserve met\nor no reserve] / AuctionWon
-Ended --> Negotiation : Settle [reserve not met]\n/ ReserveNotMet
+Ended --> Negotiation : Settle [reserve not met]\n/ ReserveNotMet (72 h)
 Ended --> Unsold : Settle [no bids]\n/ AuctionUnsold
 
-AwaitingCompletion --> Sold : Sell [winning bid]\n/ AuctionSold
-AwaitingCompletion --> BuyerBackedOut : BackOut\n/ BuyerBackedOut
+AwaitingCompletion --> Sold : Sell [agreed price; both parties\nconfirmed in checkout] / AuctionSold
+AwaitingCompletion --> BuyerBackedOut : BackOut [moderator, or the buyer\nvia checkout] / BuyerBackedOut
+AwaitingCompletion --> Unsold : MarkUnsold [moderator closes the deal]\n/ AuctionUnsold (closed)
 
-BuyerBackedOut --> SecondChanceOffer : OfferSecondChance\n[another bidder] / SecondChanceOffered
-BuyerBackedOut --> Unsold : MarkUnsold\n/ AuctionUnsold
+BuyerBackedOut --> SecondChanceOffer : OfferSecondChance [moderator;\nbest bid of someone who hasn't backed out]\n/ SecondChanceOffered (48 h)
+BuyerBackedOut --> Unsold : MarkUnsold [moderator]\n/ AuctionUnsold (closed)
 
-SecondChanceOffer --> Sold : Sell [offered price]\n/ AuctionSold
-SecondChanceOffer --> Unsold : MarkUnsold\n/ AuctionUnsold
+SecondChanceOffer --> SecondChanceOffer : Accept [below the reserve: the first\nof bidder and seller] / SecondChanceAccepted
+SecondChanceOffer --> AwaitingCompletion : Accept [that bidder; below the reserve\nalso the seller] / AuctionWon (offered price)
+SecondChanceOffer --> Unsold : Decline [that bidder; the seller below\nthe reserve] | Expire [48 h]\n| MarkUnsold / AuctionUnsold
 
-Negotiation --> Sold : Sell [≥ high bid]\n/ AuctionSold
-Negotiation --> Unsold : MarkUnsold\n/ AuctionUnsold
+Negotiation --> Negotiation : MakeOffer [seller or high bidder,\n≥ high bid] / NegotiationOfferMade\nExtendNegotiation [moderator, ≤ 7 days\nfrom max(deadline, now)] / NegotiationExtended
+Negotiation --> AwaitingCompletion : Accept [the other party's offer;\nseller: the high bid] / AuctionWon
+Negotiation --> Unsold : Decline [either party] | Expire [72 h]\n| MarkUnsold / AuctionUnsold
 
 Unsold --> Relisted : Relist\n/ AuctionRelisted
 
 Sold --> [*]
 Relisted --> [*]
 Cancelled --> [*]
+
+note left of AwaitingCompletion
+  checkout runs here for every
+  AuctionWon: buyer fee, contacts,
+  checklist (ADR 0008, 0009)
+end note
+
+note right of BuyerBackedOut
+  moderators act from the deal thread
+  (messaging, ADR 0010): back out, second
+  chance, extend, close
+end note
 
 note right of Relisted
   the listing is cloned (Prototype, planned);

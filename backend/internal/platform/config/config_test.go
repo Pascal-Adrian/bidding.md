@@ -22,7 +22,7 @@ func TestLoadFrom(t *testing.T) {
 			env:  map[string]string{},
 			want: Config{Env: EnvDevelopment, HTTPAddr: ":8080", DatabaseURL: testDBURL, LogLevel: slog.LevelInfo, ShutdownTimeout: 10 * time.Second,
 				TrustedProxies: []string{"127.0.0.1/8", "::1/128"}, SMTPAddr: "localhost:1025", MailFrom: "bidding.md <no-reply@bidding.md>",
-				MediaDir: "./data/media"},
+				MediaDir: "./data/media", BNMURL: "https://www.bnm.md/en/official_exchange_rates", RatesTTL: time.Hour},
 		},
 		{
 			name: "all set",
@@ -36,6 +36,8 @@ func TestLoadFrom(t *testing.T) {
 				"SMTP_ADDR":            "mailpit:1025",
 				"MAIL_FROM":            "no-reply@auto.bidding.md",
 				"MEDIA_DIR":            "/data/media",
+				"BNM_URL":              "http://localhost:9999/rates",
+				"RATES_TTL":            "15m",
 			},
 			want: Config{
 				Env: EnvProduction, HTTPAddr: "127.0.0.1:9000", DatabaseURL: testDBURL, LogLevel: slog.LevelDebug, ShutdownTimeout: 3 * time.Second,
@@ -44,6 +46,8 @@ func TestLoadFrom(t *testing.T) {
 				SMTPAddr:           "mailpit:1025",
 				MailFrom:           "no-reply@auto.bidding.md",
 				MediaDir:           "/data/media",
+				BNMURL:             "http://localhost:9999/rates",
+				RatesTTL:           15 * time.Minute,
 			},
 		},
 		{name: "missing DATABASE_URL", env: map[string]string{}, noDB: true, wantErr: true},
@@ -57,6 +61,9 @@ func TestLoadFrom(t *testing.T) {
 		{name: "trusted proxy bare IP", env: map[string]string{"TRUSTED_PROXIES": "10.0.0.1"}, wantErr: true},
 		{name: "SMTP address without port", env: map[string]string{"SMTP_ADDR": "mailpit"}, wantErr: true},
 		{name: "MAIL_FROM not an address", env: map[string]string{"MAIL_FROM": "bidding.md"}, wantErr: true},
+		{name: "BNM_URL not a URL", env: map[string]string{"BNM_URL": "bnm.md/rates"}, wantErr: true},
+		{name: "bad RATES_TTL", env: map[string]string{"RATES_TTL": "daily"}, wantErr: true},
+		{name: "zero RATES_TTL", env: map[string]string{"RATES_TTL": "0s"}, wantErr: true},
 		{name: "CORS origin without scheme", env: map[string]string{"CORS_ALLOWED_ORIGINS": "bidding.md"}, wantErr: true},
 	}
 

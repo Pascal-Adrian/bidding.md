@@ -61,39 +61,85 @@ type AuctionWon struct {
 
 func (AuctionWon) EventName() string { return "auction.won" }
 
-// ReserveNotMet: Ended → Negotiation. Subscribers: notification (seller and high bidder);
-// planned: messaging (opens the thread between them).
+// AuctionWon is also recorded when a negotiation or a second-chance offer is accepted
+// (Negotiation/SecondChanceOffer → AwaitingCompletion), with that buyer and the agreed price;
+// checkout then starts a new order.
+
+// ReserveNotMet: Ended → Negotiation, open until DeadlineAt. Subscribers: notification
+// (seller and high bidder); planned: messaging (opens the thread between them).
 type ReserveNotMet struct {
 	Ref
 	HighBidderID string
 	HighBid      money.Money
+	DeadlineAt   time.Time
 	At           time.Time
 }
 
 func (ReserveNotMet) EventName() string { return "auction.reserve_not_met" }
 
-// BuyerBackedOut: AwaitingCompletion → BuyerBackedOut. Planned subscribers: user (ban),
-// notification.
+// NegotiationOfferMade: an offer or counter-offer in a negotiation (ByID is the seller or the
+// high bidder). Planned subscribers: notification (to the other party), messaging.
+type NegotiationOfferMade struct {
+	Ref
+	HighBidderID string
+	ByID         string
+	Amount       money.Money
+	DeadlineAt   time.Time
+	At           time.Time
+}
+
+func (NegotiationOfferMade) EventName() string { return "auction.negotiation_offer_made" }
+
+// NegotiationExtended: a moderator moved a negotiation's deadline to DeadlineAt. Planned
+// subscribers: notification (both parties).
+type NegotiationExtended struct {
+	Ref
+	DeadlineAt time.Time
+	At         time.Time
+}
+
+func (NegotiationExtended) EventName() string { return "auction.negotiation_extended" }
+
+// BuyerBackedOut: AwaitingCompletion → BuyerBackedOut, marked by a moderator or by the buyer
+// (ByModerator). Subscribers: checkout (cancels the order); planned: user (ban), notification.
 type BuyerBackedOut struct {
 	Ref
-	BuyerID string
-	At      time.Time
+	BuyerID     string
+	ByModerator bool
+	At          time.Time
 }
 
 func (BuyerBackedOut) EventName() string { return "auction.buyer_backed_out" }
 
-// SecondChanceOffered: BuyerBackedOut → SecondChanceOffer. Subscriber: notification
-// (to the next bidder).
+// SecondChanceOffered: BuyerBackedOut → SecondChanceOffer, open until DeadlineAt.
+// SellerMustAccept: the price is below the hidden reserve, so the seller must accept too.
+// Subscriber: notification (to the next bidder); planned: notification to the seller.
 type SecondChanceOffered struct {
 	Ref
-	BidderID string
-	Amount   money.Money
-	At       time.Time
+	BidderID         string
+	Amount           money.Money
+	SellerMustAccept bool
+	DeadlineAt       time.Time
+	At               time.Time
 }
 
 func (SecondChanceOffered) EventName() string { return "auction.second_chance_offered" }
 
-// AuctionSold: AwaitingCompletion/Negotiation/SecondChanceOffer → Sold. Subscribers:
+// SecondChanceAccepted: SecondChanceOffer → SecondChanceOffer, the first of the bidder and the
+// seller accepted an offer below the reserve (ByID); the deal is won when the other accepts.
+// Planned subscriber: notification (to the other party).
+type SecondChanceAccepted struct {
+	Ref
+	BidderID   string
+	ByID       string
+	Amount     money.Money
+	DeadlineAt time.Time
+	At         time.Time
+}
+
+func (SecondChanceAccepted) EventName() string { return "auction.second_chance_accepted" }
+
+// AuctionSold: AwaitingCompletion → Sold, when both parties confirmed the handover. Subscribers:
 // notification (buyer and seller); planned: messaging, user (lifts the new-account bid limit).
 type AuctionSold struct {
 	Ref
@@ -104,11 +150,25 @@ type AuctionSold struct {
 
 func (AuctionSold) EventName() string { return "auction.sold" }
 
-// AuctionUnsold: Ended (no bids), Negotiation, BuyerBackedOut or SecondChanceOffer → Unsold.
-// Planned subscribers: notification (offer to relist), search.
+// UnsoldReason says why an auction ended without a sale.
+type UnsoldReason string
+
+const (
+	UnsoldNoBids   UnsoldReason = "no_bids"  // Ended with no bids
+	UnsoldDeclined UnsoldReason = "declined" // a party walked away (ByID)
+	UnsoldExpired  UnsoldReason = "expired"  // the negotiation or second-chance offer lapsed
+	UnsoldClosed   UnsoldReason = "closed"   // a moderator closed the deal
+)
+
+// AuctionUnsold: Ended (no bids), AwaitingCompletion (closed by a moderator), Negotiation,
+// BuyerBackedOut or SecondChanceOffer → Unsold. ByID is set when Reason is declined.
+// Subscribers: checkout (cancels an open order), messaging (closes the threads); planned:
+// notification (offer to relist), search.
 type AuctionUnsold struct {
 	Ref
-	At time.Time
+	Reason UnsoldReason
+	ByID   string
+	At     time.Time
 }
 
 func (AuctionUnsold) EventName() string { return "auction.unsold" }

@@ -12,16 +12,16 @@ it. A pattern is only described once it exists in the code.
 | Category | Pattern | Where | Status |
 |---|---|---|---|
 | Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
-| Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | planned |
+| Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | implemented (three families over mock gateway clients; used by the checkout Facade for the buyer fee) |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
-| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider); BNM, payment, shipping planned |
+| Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; BNM exchange-rate XML; payment: each family's products adapt its mock gateway client, see Abstract Factory); shipping planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
-| Structural | Facade | `checkout`: `CheckoutFacade` (order + payment + shipping) | planned |
+| Structural | Facade | `checkout`: `CheckoutFacade` (order + buyer fee payment + contacts + checklist; shipping later) | implemented (order on `AuctionWon`, buyer fee through the payment families gates the contacts, both confirmations sell the auction; [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)) |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
-| Structural | Proxy | caching proxy in front of the exchange-rate service | planned |
-| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
-| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
+| Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
+| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications, `checkout` orders, `messaging` deal threads and their WebSocket push); search, audit planned |
+| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md); negotiation offers, back-outs and second-chance offers with deadlines and endpoints, [ADR 0009](adr/0009-deals-after-bidding.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
 | Behavioral | Chain of Responsibility | `bidding`: bid validation chain (bidder verified → not the seller → auction open → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
@@ -176,6 +176,103 @@ stored and loaded back as the same concrete product with the same prices);
 - *Builder*: for assembling one complex object step by step (`vehicle.CarListingBuilder`, for
   the many car fields). It complements this pattern: the builder collects the fields, the
   factory for the chosen type makes the final listing (see the Builder section).
+
+## Abstract Factory — Creational
+**Problem:** Moldovan payments go through a few providers, each with its own API: **MAIB**
+e-commerce (a card payment page), **Paynet** (wallet, cards and terminals) and **MIA**, the
+national instant-payment system run by BNM (the customer scans a QR code in their bank app).
+To take money the platform needs three things from a provider: start a charge, refund it, and
+read the provider's callback (webhook) that says whether the customer paid. The three only
+work together: a MAIB refund needs a MAIB payment ID, and only MAIB's verifier knows how MAIB
+signs its callbacks (Paynet signs differently, with its own secret). Code that pays (checkout,
+buying a promotion later) must use the three of **one** provider and never mix them, without a
+`switch provider` in each place. Car payments are out of scope (the platform connects buyer
+and seller), so every provider is a mock for now; the interfaces are what the rest of the code
+depends on.
+
+**Where:** `backend/internal/payment/domain.go` (abstract products, `ProviderFactory`, request
+and result types, errors, `Providers`); one package per family, each with a ConcreteFactory and
+three ConcreteProducts in `factory.go` and a mock gateway in `client.go`:
+`backend/internal/payment/maib/`, `backend/internal/payment/paynet/`,
+`backend/internal/payment/mia/`; `backend/internal/payment/internal/sandbox/ledger.go` (the
+bookkeeping the three mocks share). Wired in `cmd/api` with a secret made at startup; the
+checkout Facade charges the buyer fee through it, and verifies the webhooks with it.
+
+**How:**
+
+| Abstract Factory role | Go type | Notes |
+|---|---|---|
+| AbstractFactory | `payment.ProviderFactory` interface | `Provider()`, `NewProcessor()`, `NewRefunder()`, `NewWebhookVerifier()` |
+| ConcreteFactory | `maib.Factory`, `paynet.Factory`, `mia.Factory` | each holds its family's gateway client and merchant secret and hands them to its products |
+| AbstractProduct | `payment.Processor`, `payment.Refunder`, `payment.WebhookVerifier` interfaces | `Charge`, `Refund`, `Verify(header, body)` in the platform's vocabulary (`money.Money`, `Status`) |
+| ConcreteProduct | `maib.Processor`, `maib.Refunder`, `maib.WebhookVerifier`; the same three in `paynet` and `mia` | unexported fields, so they can only be made by their factory, already bound to the family's client and secret |
+| Client | `checkout.CheckoutFacade` (`PayFee`, `HandleWebhook`), `payment.Providers` | picks a family by name and never names a concrete type |
+
+```go
+type ProviderFactory interface {
+    Provider() Provider
+    NewProcessor() Processor
+    NewRefunder() Refunder
+    NewWebhookVerifier() WebhookVerifier
+}
+
+func (f *Factory) NewProcessor() payment.Processor { return &Processor{client: f.client} }
+func (f *Factory) NewRefunder() payment.Refunder   { return &Refunder{client: f.client} }
+func (f *Factory) NewWebhookVerifier() payment.WebhookVerifier {
+    return &WebhookVerifier{secret: f.secret}
+}
+```
+
+The families really differ, which is what the products hide. Each mock client answers in its
+provider's vocabulary, and each product translates it (so every product is also an Adapter over
+its family's client, as in the VIN decoder section):
+
+| | MAIB | Paynet | MIA |
+|---|---|---|---|
+| Customer pays on | card page (`payUrl`) | Paynet page (`RedirectUrl`) | QR code (`qrAsText`) |
+| Amount | decimal string `"125.50"` | minor units + numeric currency `498` | bani, no currency field |
+| Currencies | EUR, USD, MDL | MDL only | MDL only |
+| Errors | codes like `REFUND_AMOUNT_EXCEEDED` | numeric `Code` | dotted codes like `qr.notFound` |
+| Callback signature | in the body: base64 HMAC-SHA256 of the raw `result` object | `X-Paynet-Signature` header: hex HMAC-SHA256 of the body | `X-MIA-Signature` header: base64 HMAC-SHA512 of the body |
+
+All three map to the same `payment` errors (`ErrUnsupportedCurrency`, `ErrUnknownPayment`,
+`ErrNotRefundable`, `ErrRefundTooLarge`, `ErrInvalidSignature`, `ErrMalformedWebhook`,
+`ErrProvider` for a failing gateway), so the caller handles errors once for every provider.
+Verifiers compare signatures with `hmac.Equal` (constant time) and check the signature
+**before** parsing the payload. `payment.Providers` holds the configured factories by name
+(`NewProviders`, `Get`), so a caller asks for "the MIA family" and gets three products that fit
+together. Each mock client also has `Complete(ref, paid)`, which plays the customer and returns
+the signed callback the provider would post, for tests and local demos.
+
+**Diagram:** `docs/diagrams/patterns/abstract-factory.puml` (class diagram of the module:
+`docs/diagrams/class/payment.puml`)
+
+**Test:** `backend/internal/payment/family_test.go` runs the same client code against every
+family: `TestFamilyPaymentFlow` (charge → callback → verified event → partial refund, a refund
+over the rest refused, the rest refunded), `TestFamilyFailedPayment` (failed callback, refund
+refused, unknown payment), `TestWebhookForgeries` (wrong secret, a changed body and garbage are
+refused), `TestFamiliesDoNotMix` (a callback from one provider is refused by every other
+provider's verifier, even with the same secret), `TestChargeCurrencies` (MAIB takes all three,
+Paynet and MIA only MDL), `TestProviderFailure` (a failing gateway is `ErrProvider` wrapping the
+cause), `TestProviders`. `backend/internal/payment/domain_test.go`: request validation.
+`backend/internal/payment/maib/client_test.go`: `TestAmountFormat` (decimal strings ↔ minor
+units without floats).
+
+**Why this pattern:**
+- *One `Gateway` interface with `Charge`, `Refund` and `Verify`, one struct per provider*:
+  simpler, and close to what Abstract Factory gives here. It was rejected because the three
+  jobs have different users and lifetimes: the checkout charges, an admin action refunds, the
+  webhook handler only verifies (it should hold the secret, not a client that can move money).
+  Separate products let each caller take only what it needs, and the factory still guarantees
+  they come from one family.
+- *Factory Method per product* (`NewMAIBProcessor`, `NewPaynetRefunder`…): each object would be
+  created correctly, but nothing would stop a caller from pairing a MAIB processor with a Paynet
+  verifier. The factory is the one place that decides the family.
+- *A `switch provider` in the caller*: every place that pays would repeat it, and adding a
+  provider would mean editing all of them. With the factory a new provider is a new package
+  with a factory and three products; callers don't change.
+- *Builder*: for assembling one complex object step by step; here each product is simple and
+  the problem is keeping several of them consistent.
 
 ## Builder — Creational
 **Problem:** a car listing has about twenty fields (make, model, year, mileage, fuel, gearbox,
@@ -388,8 +485,86 @@ reaches the decoder; not-found and provider errors leave the builder unchanged).
 - *Facade*: simplifies a whole subsystem behind a new interface. Here there is one call to make
   fit an interface that already exists (the Target), which is what Adapter is for.
 
-The same pattern is planned for the BNM exchange-rate XML, the payment gateways and shipping;
-each will get its own part in this section.
+## Adapter (BNM exchange rates) — Structural
+**Problem:** prices are shown in EUR with the approximate lei amount next to them, and they
+are set in EUR, USD or MDL, so the platform needs the official exchange rates. The National
+Bank of Moldova (BNM) publishes them once a day as XML, in its own shape. The document is a
+`ValCurs` with a `Date="08.12.2026"` attribute and one `Valute` per currency. In each `Valute`,
+`Value` is how many lei `Nominal` units are worth, as a decimal string (`"20.1169"`;
+`Nominal` is 10 or 100 for small currencies). The rest of the platform wants something else:
+`money.ExchangeRates`, which holds exact fractions per currency (no floats, the money rule) and
+a `time.Time`. It should never see XML. BNM has no rates before the day's publication, so
+"today" may have to fall back to the previous day.
+
+**Where:** `backend/internal/platform/money/exchange.go` (`RateProvider`, `ExchangeRates`);
+`backend/internal/platform/money/bnm/adapter.go` (`Adapter`, the XML types, `translate`,
+`parseRate`).
+
+**How:**
+
+| Adapter role | Go type | Notes |
+|---|---|---|
+| Target | `money.RateProvider` interface | `Latest(ctx) (ExchangeRates, error)`: lei per unit of EUR, USD (and MDL = 1) |
+| Adapter | `bnm.Adapter` | holds an `*http.Client` and the endpoint URL; requests the XML, decodes it with `encoding/xml`, translates it |
+| Adaptee | BNM's official exchange-rate service | `GET …/official_exchange_rates?get_xml=1&date=DD.MM.YYYY`, external; tests replace it with an `httptest` server that answers the real document shape |
+| Client | `money.CachedRates` (the Proxy), and through it `money.Converter` and `GET /api/rates` | only know `RateProvider` |
+
+Unlike the VIN adapter there is no Go client to wrap: the Adaptee is the HTTP service itself,
+so the adapter's fields are the HTTP client and the URL. Its XML types mirror BNM's document,
+and `translate` maps them to the Target's types:
+
+```go
+type valCurs struct {
+    XMLName xml.Name `xml:"ValCurs"`
+    Date    string   `xml:"Date,attr"`
+    Valutes []valute `xml:"Valute"`
+}
+
+// parseRate reads "20.1169" lei per nominal "1" as the exact fraction 201169/10000 lei per unit.
+func parseRate(value, nominal string) (money.Rate, error)
+```
+
+Translation rules worth noting:
+
+- The **day** is today in Europe/Chisinau, not UTC (at 00:30 local time it is still yesterday
+  in UTC).
+- A day without EUR/USD entries is `money.ErrNoRate`, and the adapter tries up to 3 earlier
+  days. A malformed answer (not XML, a bad date, a comma decimal, a zero `Nominal`) is
+  `bnm.ErrBadResponse` and is not retried. Network failures and non-200 answers are
+  `bnm.ErrUnavailable`.
+- `Value` is checked against a strict decimal pattern and becomes `Num/Den` with `Den` =
+  10^decimals × `Nominal`, so `"12.0456"` per 100 yen is exactly 120456/1000000 lei per yen.
+
+**Diagram:** `docs/diagrams/patterns/adapter-bnm.puml`
+
+**Test:** `backend/internal/platform/money/bnm/adapter_test.go`:
+- `TestLatest`: the real document shape; the day is Chisinau's.
+- `TestLatestFallsBack`: an unpublished day falls back to the previous days, at most 3.
+- `TestLatestFailures`: malformed answers are `ErrBadResponse` and are not retried.
+- `TestLatestUnavailable`: a 502 or a cancelled request is `ErrUnavailable`.
+- `TestParseRate`, including `Nominal` 100 and the rejected formats.
+- `TestBehindCache`: the adapter behind the Proxy, as `cmd/api` wires them; five conversions,
+  one BNM request.
+
+**Why this pattern:**
+- *Parse the XML where rates are used*: BNM's element names and number format would spread
+  over the code, and a second source (a commercial API, a fixed table for offline work) would
+  mean editing every user. Behind `RateProvider` the source is replaceable, and the Proxy
+  relies on exactly that.
+- *Store the rates as `float64`*: simpler parsing, but money would stop being exact. The
+  adapter produces fractions, and conversion runs in integers.
+
+## Adapter (payment gateways) — Structural
+**Problem and how:** each payment provider (MAIB, Paynet, MIA) has its own API: amounts as
+decimal strings, minor units or bani; numeric or text error codes; different webhook
+signatures. Each family's products (`maib.Processor`, `maib.Refunder`, `maib.WebhookVerifier`
+and the same in `paynet` and `mia`) are object adapters. Their Targets are `payment.Processor`,
+`payment.Refunder` and `payment.WebhookVerifier`, and their Adaptee is the family's gateway
+`Client` (a mock for now). They translate requests, answers and error codes both ways, the way
+`vinmock.Adapter` does. Because the products come in families that must not be mixed, they are
+created by an Abstract Factory. The Abstract Factory section describes them in full, with the
+vocabulary table, diagram (`docs/diagrams/patterns/abstract-factory.puml`) and tests
+(`backend/internal/payment/family_test.go`). Shipping is planned and will get its own part here.
 
 ## Composite — Structural
 **Problem:** listings are filed under categories that nest: Vehicles → Cars → Sedan, Hatchback,
@@ -670,6 +845,241 @@ through every layer), `TestDecoratorsWrapAnyCard` (decorators composed by hand i
 - Same pattern as the HTTP middleware above, in its object form: there the decorator is a
   function closing over `next`; here it is a struct embedding the wrapped card.
 
+## Facade — Structural
+**Problem:** completing a sale after the auction touches five parts of the system, in a fixed
+order:
+- **The order** has to exist: one per won auction.
+- **The buyer fee** is calculated from the category's fee rule, on the price converted to EUR
+  at the official rate.
+- **A payment provider** charges the fee, in lei when the provider takes only lei.
+- **The provider's signed callback** settles the charge, and only then are the parties'
+  contacts revealed.
+- **The auction is sold**, once both parties have ticked their checklist and confirmed the
+  handover.
+
+Without a single entry point, the HTTP handler and the event subscriber would each need to know
+catalog's fees, money's rates, the payment families, the auction's states and the order table,
+and to repeat the order of the calls in each place.
+
+**Where:** `backend/internal/checkout/facade.go` (`CheckoutFacade`); its clients are
+`backend/internal/checkout/handler.go` (`Handler`) and `backend/internal/checkout/events.go`
+(the subscriber for `AuctionWon`, `BuyerBackedOut` and `AuctionUnsold`, one `eventbus.OnAny`
+queue so they are handled in publish order). The subsystem ports are in `backend/internal/checkout/domain.go`:
+`Repository`, `FeeCalculator`, `Converter` and `Sales`. Storage is
+`backend/internal/checkout/repository.go`, `backend/db/migrations/00016_orders.sql` and
+`backend/db/queries/orders.sql`. `cmd/api/main.go` wires the facade, and `cmd/api/devpay.go`
+holds the development payment simulator. The added auction method is
+`backend/internal/auction/service.go` (`Service.Sell`). The decisions are in
+[ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md).
+
+**How:**
+
+| Facade role | Go type | Notes |
+|---|---|---|
+| Facade | `checkout.CheckoutFacade` | one method per user action: `Start`, `Order`, `PayFee`, `HandleWebhook`, `SetStep`, `Confirm`, `BackOut` |
+| Subsystem | `checkout.PostgresRepository` (through `Repository`) | orders, both checklists (bits), contacts read from `users` read-only |
+| Subsystem | `catalog.Service` (through `FeeCalculator`) | the fee Strategy per category (Strategy section) |
+| Subsystem | `money.Converter` (through `Converter`) | price → EUR, fee → MDL, with BNM rates behind the caching Proxy |
+| Subsystem | `payment.Providers` | the family's Processor charges, its WebhookVerifier checks the callback (Abstract Factory section) |
+| Subsystem | `auction.Service` (through `Sales`) | `Sell`: AwaitingCompletion → Sold under the row lock, publishes `AuctionSold`; `BuyerBackOut`: → BuyerBackedOut (State section) |
+| Client | `checkout.Handler`, the `AuctionWon` subscriber | call the facade only |
+
+The facade owns small interfaces for the subsystems it uses. `cmd/api` plugs the real
+services into them, so `checkout` imports neither `catalog`'s service nor `money`'s cache. A
+method like `PayFee` shows what the callers no longer need to know:
+
+```go
+func (f *CheckoutFacade) PayFee(ctx context.Context, orderID, userID string, provider payment.Provider) (Fee, error) {
+    d, role, err := f.load(ctx, orderID, userID)              // order + caller's role
+    … // buyer only; paid → ErrFeeAlreadyPaid; a fresh pending charge is returned as is
+    factory, err := f.payments.Get(provider)                   // payment family
+    fee, err := f.feeEUR(ctx, d)                               // rates → fee Strategy
+    charge, err := factory.NewProcessor().Charge(ctx, req)
+    if errors.Is(err, payment.ErrUnsupportedCurrency) {        // Paynet, MIA: lei only
+        req.Amount, err = f.rates.Convert(ctx, fee, money.MDL)
+        charge, err = processor.Charge(ctx, req)
+    }
+    o, err := f.orders.StartFee(ctx, d.ID, Fee{…charge…}, f.now().UTC())
+    return o.Fee, err
+}
+```
+
+The handler only decodes the request, calls the facade and maps its errors in `writeError`
+(the one place where checkout errors become HTTP answers):
+
+```go
+func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
+    id, ok := identity(w, r)
+    if !ok {
+        return
+    }
+    v, err := h.checkout.Confirm(r.Context(), chi.URLParam(r, "orderID"), id.UserID)
+    h.respond(w, r, v, err)
+}
+```
+
+The rules the facade applies across the subsystems:
+- **Fee first:** the fee gates the contacts and the checklist (`checkOpen`).
+- **Confirming:** needs steps 1–4 done, and only the second confirmation calls
+  `auction.Service.Sell`. `Sell` does nothing on an auction that is already sold, so if closing
+  fails after the confirmations are stored, confirming again finishes it.
+- **Webhooks:** checked by the provider's own verifier. A callback for a charge settled
+  already, or a different amount, is logged and ignored. A paid charge that a newer one
+  replaced (the buyer paid on an old page) becomes the fee if the fee is still unpaid
+  (`SettleLateFee`); if it was paid already, the late charge is refunded through the same
+  family's `Refunder`, so the buyer never pays twice.
+- **Pending charges:** returned as they are (a double click starts no second payment), and
+  replaced after `ChargeExpiry` (30 min).
+- **Second-chance buyer:** `Start` refuses (`ErrConflict`) when the auction's open order
+  belongs to another buyer, so the new buyer never inherits the previous one's order.
+- **Races:** every write is a conditional `UPDATE`. One that matches no row means the order
+  changed between the read and the write, and comes back as `ErrConflict`.
+- **Who confirms last:** when both parties confirm at the same moment, the row lock serialises
+  the two `UPDATE`s, so exactly one of them sees both confirmations and closes the sale.
+
+**Diagram:** `docs/diagrams/patterns/facade.puml`. Class diagram:
+`docs/diagrams/class/checkout.puml`. Sequence: `docs/diagrams/sequence/checkout.puml`.
+Activity: `docs/diagrams/activity/checkout.puml`.
+
+**Test:** `backend/internal/checkout/facade_test.go` runs the facade over a fake repository
+(it applies the same conditions as the SQL), the real mock payment families and the real cars
+fee Strategy:
+- `TestStart`: one order per auction.
+- `TestContactsAfterFee`: no contacts before the fee is paid; the buyer sees the quote; a
+  stranger gets 404.
+- `TestPayFeeProviders`: €438 through MAIB in EUR, and 8,811.20 lei through Paynet and MIA.
+- `TestPayFeeRules`: the seller and strangers are refused, an unknown provider is a validation
+  error, a double click returns the same charge, a new charge replaces it after
+  `ChargeExpiry`, paying twice is refused.
+- `TestReplacedChargePaid`: a replaced charge that failed changes nothing, one that was paid
+  becomes the fee, and a charge paid after that is refunded in full (a resent callback
+  doesn't refund twice). `TestStartOtherBuyersOpenOrder`: an `AuctionWon` for another buyer
+  while an order is open is `ErrConflict`.
+- `TestPayFeeRatesUnavailable`.
+- `TestWebhookHandling`: a failed payment is retried; callbacks sent to the wrong provider,
+  with a mismatching amount, or repeated, change nothing.
+- `TestChecklistAndConfirm`: step order, confirming too early, the first confirmation doesn't
+  sell, the second does, a failed closing is retried, and completing is idempotent.
+- `TestBackOut`: only the buyer; the auction is told first (if it refuses, the order stays);
+  the order is cancelled with its contacts hidden and the fee kept; a second-chance buyer gets
+  a new order. `TestBuyerBackedOutEvent`: a moderator's back-out cancels the order through
+  the bus.
+
+`handler_test.go`, `TestHandler`: JSON shape (the seller sees only the fee status), 401, 403,
+404, 409 and 422, and a tampered webhook (400) against a genuine one (204).
+`repository_test.go`: `TestPostgresRepository` (the conditional updates in Postgres),
+`TestPostgresSettleLateFee` and `TestOrdersConstraints`. `backend/internal/auction/service_test.go`, `TestServiceBuyNow`:
+`Sell` → Sold + `AuctionSold`, and selling again does nothing. `backend/cmd/api/routes_test.go`:
+the checkout routes need a session, the webhook is public, and `TestDevPayments`.
+
+**Why this pattern:**
+- *Let the handler call the subsystems itself*: the call order (rates before the fee, the fee
+  before the charge, verification before the settlement, `Sell` before completing) would be
+  repeated in the handler and the event subscriber, and every caller would depend on five
+  packages. The facade is the one place that knows the order.
+- *Events between the subsystems* (e.g. a `BuyerFeePaid` event that opens the order): the
+  checkout steps are a synchronous conversation with the user (pay, then be sent to the
+  provider, then see the contacts), so the answer must come back in the same request.
+  Events stay the way other modules react: `AuctionWon` starts checkout, and `AuctionSold`
+  (published by the auction) tells notification.
+- *Mediator*: coordinates objects that know the mediator and talk through it in both
+  directions. Here the subsystems don't know checkout at all; only the facade calls them, in
+  one direction.
+- *Adapter*: makes one existing interface fit another. The facade defines a new, simpler
+  interface over several subsystems.
+
+## Proxy — Structural
+**Problem:** every price on the site is converted with the official exchange rates (BNM, see
+the Adapter section). BNM sets them once a day, but a search page shows 24 cards, every visitor
+loads `GET /api/rates`, and later catalog and bidding will convert on every write. Asking BNM
+each time would make every page as slow as BNM and every BNM outage a site outage. Callers
+should not have to know any of this: they ask a `RateProvider` for the rates and get them.
+
+**Where:** `backend/internal/platform/money/cache.go` (`CachedRates`); the Subject is in
+`backend/internal/platform/money/exchange.go` (`RateProvider`). Wired in
+`backend/cmd/api/main.go`:
+`money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, …), cfg.RatesTTL)`, warmed in the background
+at startup.
+
+**How:**
+
+| Proxy role | Go type | Notes |
+|---|---|---|
+| Subject | `money.RateProvider` interface | `Latest(ctx) (ExchangeRates, error)` |
+| RealSubject | `bnm.Adapter` | the slow, failure-prone HTTP call to BNM |
+| Proxy | `money.CachedRates` | implements `RateProvider` and holds the RealSubject behind the same interface |
+| Client | `money.Converter` (`ToEUR`, `Display`), `money.RatesHandler` (`GET /api/rates`) | given the proxy in `cmd/api`; they can't tell it from the adapter |
+
+It is a **caching proxy** (a kind of smart reference): it controls access to the real subject
+and adds behaviour around it without changing its interface:
+
+```go
+func (c *CachedRates) Latest(ctx context.Context) (ExchangeRates, error) {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+    now := c.now()
+    age := now.Sub(c.fetchedAt)
+    if c.have && age < c.ttl {
+        return c.copy(), nil                       // fresh: from memory
+    }
+    if now.Before(c.retryAt) { … }                 // failed a moment ago: don't hammer BNM
+    fresh, err := c.upstream.Latest(ctx)           // the real subject
+    if err == nil { /* cache it */ return c.copy(), nil }
+    if ctx.Err() == nil { c.retryAt, c.lastErr = now.Add(c.retryAfter), err }
+    if c.have && age < c.maxStale {
+        return c.copy(), nil                       // stale but usable
+    }
+    return ExchangeRates{}, fmt.Errorf("money: exchange rates unavailable: %w", err)
+}
+```
+
+What it adds, in order:
+
+- **TTL:** fresh rates are answered from memory (`RATES_TTL`, 1 h by default).
+- **One fetch for concurrent misses:** the fetch runs under the mutex, so callers that miss at
+  the same time wait for that one request instead of each calling BNM. The adapter's HTTP
+  timeout (5 s) bounds the wait.
+- **Stale on failure:** while BNM fails, the last good rates are served for up to
+  `DefaultMaxStale` (72 h).
+- **Back-off:** after a failure, BNM is asked again at most every `DefaultRetryAfter` (1 min),
+  even when nothing is cached. A caller cancelling its own request doesn't count as a BNM
+  failure.
+- **Copies:** each answer gets its own copy of the rate map, so a caller can't change the
+  cache.
+
+The clock is a field (`now func() time.Time`), so tests move time instead of sleeping.
+[ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md) records why rates are
+cached in memory and converted in the browser.
+
+**Diagram:** `docs/diagrams/patterns/proxy.puml`
+
+**Test:** `backend/internal/platform/money/cache_test.go`:
+- `TestCachedRatesTTL`: one call within the TTL, a new one at 60 min.
+- `TestCachedRatesStaleOnError`: stale rates while BNM fails, no retry within a minute, an
+  error past `MaxStale`, recovery.
+- `TestCachedRatesColdFailure`: with nothing cached, the error is returned and BNM is not
+  called again within a minute.
+- `TestCachedRatesCallerCancelled`.
+- `TestCachedRatesCopies`.
+- `TestCachedRatesOneFetchForConcurrentMisses`: 20 goroutines, 1 provider call.
+
+`backend/internal/platform/money/bnm/adapter_test.go`: `TestBehindCache` (proxy + real adapter
+against a fake BNM server).
+
+**Why this pattern:**
+- *Cache inside the adapter*: mixes two jobs (translating BNM, deciding when to call it). Each
+  would be harder to test, and a second rate source would have to re-implement the caching.
+  As a proxy, the caching works in front of any `RateProvider`.
+- *Cache in each caller* (the handler, the converter): duplicated logic, and several caches
+  that can disagree about today's rate.
+- *Decorator*: has the same structure (wraps an object behind its own interface). The intent
+  differs: a decorator adds responsibilities the caller asks for (promotions add badges and
+  fees), while this proxy controls access to an expensive real subject (when to call it, what
+  to answer when it fails). The caller sees the same rates either way.
+- *A background refresher that polls BNM on a timer*: also works, but calls BNM even when
+  nobody is visiting, and still needs the stale and back-off rules for failures. The lazy proxy
+  is simpler, and the startup warm-up covers the first visitor.
+
 ## Behavioral
 
 ## Observer — Behavioral
@@ -690,8 +1100,11 @@ code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
 `auction.AuctionExtended` and `auction.AuctionEnded` to browsers through the WebSocket hub in
 `backend/internal/platform/ws/hub.go`); `backend/internal/notification/events.go`
 (`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
-events). `audit` is planned; each module
-declares its events in its own `events.go`.
+events); `backend/internal/messaging/events.go` (`Service.Subscribe` opens, closes and flags deal
+threads on four auction events and checkout's `DealOverdue`; `Push` forwards `MessageSent` to
+the thread's WebSocket topic). Subscribers whose work must not be lost wrap it in
+`eventbus.Retry` (`retry.go`), since the bus delivers each event once. `audit` is planned; each
+module declares its events in its own `events.go`.
 
 **How:**
 
@@ -700,7 +1113,7 @@ declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications); planned: `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`); planned: `audit` |
 | attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
@@ -785,7 +1198,11 @@ expected JSON, with no bidder ID; `TestHub_SubscribedClientGetsBroadcasts`, `Tes
 `TestHub_SlowClientIsKicked`, `TestHub_Shutdown` (`backend/internal/platform/ws/hub_test.go`) —
 attach, detach, a slow observer is dropped instead of blocking, and every browser is told
 "going away" on shutdown; `TestWebSocketRoute` (`backend/cmd/api/routes_test.go`) — the same
-through the real router.
+through the real router. Deal threads: `TestSubscribe` (`backend/internal/messaging/events_test.go`)
+— one auction's events, published in order on a real bus, open, keep, close and flag the right
+threads; `TestPush` and `TestAllowTopic` — new messages reach `thread:<id>`, which only the
+thread's parties and moderators may join (`TestHub_AllowTopicSeesRequestValues` in the hub);
+`TestRetry` (`eventbus/retry_test.go`).
 
 **Why this pattern:**
 - *Direct calls between modules* — simplest, but couples `bidding` to every listener and breaks
@@ -808,25 +1225,32 @@ through the real router.
 extended by a late bid, ended, then one of several deal outcomes (awaiting completion,
 negotiation when the reserve wasn't met, buyer backed out, second-chance offer to the next
 bidder, sold, unsold, relisted), or cancelled before it starts. Each operation (start, bid, end,
-sell, back out…) is allowed in only a few of them and does something different in each: a bid
-in an active auction may extend it, a bid after the end must be refused, `Sell` takes the
-winning bid in one state and a negotiated price in another. Written as `switch auction.Status`
+sell, back out, accept…) is allowed in only a few of them and does something different in each:
+a bid in an active auction may extend it, a bid after the end must be refused, `Accept` takes
+the other party's offer in a negotiation, but on a second-chance offer the offered bidder's word
+(and also the seller's when the offer is below the reserve). Written as `switch auction.Status`
 in every operation, the rules end up spread over ten functions, and a new state means editing
 all of them.
 
 **Where:** `backend/internal/auction/state.go` (`State`, `refuseAll`, the twelve concrete
 states), `backend/internal/auction/domain.go` (`Auction`, the Context; `Details`, `Outcome`,
 `StateName`), `backend/internal/auction/events.go` (one event per transition),
-`backend/db/migrations/00011_auctions.sql` (`auctions.state`). Clients of the context:
-`backend/internal/auction/service.go` (`Advance`, `AcceptBid`), driven by
-`backend/internal/auction/scheduler.go`; `repository.go` stores the state name and rebuilds
-the state with `Restore`.
+`backend/db/migrations/00011_auctions.sql` (`auctions.state`) and
+`00017_auction_deals.sql` (the deal's offer, deadline and back-outs), `00022_second_chance_seller.sql`
+(a second-chance offer may hold the first acceptance). Clients of the context:
+`backend/internal/auction/service.go` (`Advance`, `AcceptBid`, `BuyNow`, `Sell`, and the deal
+operations `MakeOffer`, `Accept`, `Decline`, `BackOut`, `BuyerBackOut`, `OfferSecondChance`,
+`ExtendNegotiation`, `MarkUnsold`), driven by `backend/internal/auction/scheduler.go`,
+`handler.go` (the parties' deal endpoints), checkout (the buyer's back-out, the sale) and
+messaging (moderators' actions, [ADR 0010](adr/0010-deal-messaging.md), through the
+`messaging.Deals` port: the moderator can only ask, the current state decides); `repository.go` stores the state name and rebuilds the state with
+`Restore`. The deal decisions are in [ADR 0009](adr/0009-deals-after-bidding.md).
 
 **How:**
 
 | State role | Go type | Notes |
 |---|---|---|
-| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MarkUnsold`, `Relist`, `Cancel`) hand the call to the current state |
+| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MakeOffer`, `Accept`, `Decline`, `Expire`, `ExtendNegotiation`, `MarkUnsold`, `Relist`, `Cancel`, `BuyNow`, `OnBidsWithdrawn`) hand the call to the current state |
 | State | `State` interface | `Name()` plus one unexported method per operation, taking the context: `start(a *Auction, now time.Time) error` |
 | ConcreteState | `scheduled`, `active`, `extended`, `ended`, `awaitingCompletion`, `negotiation`, `buyerBackedOut`, `secondChanceOffer`, `unsold`, `sold`, `relisted`, `cancelled` | empty structs; each defines only the operations it allows |
 | default behaviour | `refuseAll`, embedded in every state | refuses every operation with `ErrInvalidTransition` |
@@ -874,8 +1298,8 @@ as it was. Behaviour shared by several states lives in small functions, not in a
 moves `EndsAt` by 2 minutes and the auction to `extended`) and `endBidding`.
 
 Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, `AuctionEnded`,
-`AuctionWon`, `ReserveNotMet`, `BuyerBackedOut`, `SecondChanceOffered`, `AuctionSold`,
-`AuctionUnsold`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
+`AuctionWon`, `ReserveNotMet`, `NegotiationOfferMade`, `BuyerBackedOut`, `SecondChanceOffered`,
+`SecondChanceAccepted`, `AuctionSold`, `AuctionUnsold` with its `Reason`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
 `TakeEvents()`, so the service publishes them only after the new state is committed.
 The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid)
 from the caller, and decides itself whether the hidden reserve was met
@@ -892,10 +1316,14 @@ Active → Ended (buy-now, before the first bid) → AwaitingCompletion
 Active/Extended → Ended → AwaitingCompletion (reserve met or no reserve)
                         → Negotiation         (reserve not met)
                         → Unsold              (no bids)
-AwaitingCompletion → Sold | BuyerBackedOut
-BuyerBackedOut → SecondChanceOffer | Unsold (no next bidder)
-SecondChanceOffer → Sold | Unsold
-Negotiation → Sold (price ≥ high bid) | Unsold
+AwaitingCompletion → Sold (both confirmed in checkout) | BuyerBackedOut (moderator or buyer)
+Negotiation → Negotiation (offer / counter-offer ≥ high bid)
+            → AwaitingCompletion (the other party accepts; the seller may accept the high bid)
+            → Unsold (declined, 72 h passed, or closed by a moderator)
+BuyerBackedOut → SecondChanceOffer (moderator; next bidder who hasn't backed out) | Unsold
+SecondChanceOffer → AwaitingCompletion (that bidder accepts; below the reserve, the bidder and
+                    the seller both accept, the first one → SecondChanceOffer)
+                  → Unsold (declined, 48 h, closed)
 Unsold → Relisted
 Scheduled → Cancelled
 ```
@@ -904,13 +1332,83 @@ Draft and pending review aren't here: review stays in `catalog` as `listings.sta
 auction is created when the listing is approved
 ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)). `Ended → Unsold` (no bids) and
 `BuyerBackedOut → Unsold` (nobody to offer it to) were added so no auction can get stuck.
+An agreed negotiation or an accepted second-chance offer goes back to `AwaitingCompletion`
+(not straight to `Sold`, as first planned) and records `AuctionWon` with the new buyer and
+price, so the same checkout runs for every deal, and a second-chance buyer can back out too
+([ADR 0009](adr/0009-deals-after-bidding.md)).
+
+The deal states show the other half of the pattern: the same operation does something
+different in each state. `accept` exists on `negotiation` and on `secondChanceOffer`:
+
+```go
+// negotiation: the party who didn't make the standing offer; without one, the seller
+// accepts the high bid.
+func (negotiation) accept(a *Auction, userID string, now time.Time) error {
+    d := a.details
+    if err := a.checkParty(userID); err != nil {
+        return err
+    }
+    price := d.Offer
+    switch {
+    case d.OfferBy == "" && userID != d.SellerID:
+        return fmt.Errorf("%w: there is no offer to accept", ErrInvalid)
+    case d.OfferBy == "":
+        price = d.Price
+    case d.OfferBy == userID:
+        return fmt.Errorf("%w: you can't accept your own offer", ErrInvalid)
+    }
+    win(a, price, now)
+    return nil
+}
+
+// secondChanceOffer: the bidder it went to, at the offered price. Below the hidden reserve the
+// seller must accept too: the first acceptance is kept as the standing offer.
+func (secondChanceOffer) accept(a *Auction, userID string, now time.Time) error {
+    d := a.details
+    // … checkSecondChanceParty, checkDeadline …
+    if !d.SellerMustAccept() {
+        if userID != d.BuyerID {
+            return fmt.Errorf("%w: only the bidder accepts this offer", ErrInvalid)
+        }
+        win(a, d.Price, now)
+        return nil
+    }
+    switch d.OfferBy {
+    case "":
+        a.details.Offer, a.details.OfferBy = d.Price, userID
+        a.moveTo(secondChanceOffer{}, SecondChanceAccepted{ /* … */ })
+        return nil
+    case userID:
+        return fmt.Errorf("%w: you have accepted already; waiting for the other party", ErrInvalid)
+    }
+    win(a, d.Price, now)
+    return nil
+}
+```
+
+Both deal states have a deadline (`Details.DeadlineAt`: 72 h for a negotiation from the end,
+48 h for a second-chance offer from when it was sent). `expire` is refused before it and moves
+to `unsold` from it. From the deadline on the parties' moves (`makeOffer`, `accept`,
+`decline`) are refused with `ErrDealExpired` (`checkDeadline`), even if the scheduler hasn't
+expired the deal yet (after a restart, or between two sweeps). A moderator's `extend` counts
+from the later of the deadline and now, so extending a lapsed negotiation gives real time.
+
+A second-chance offer goes at the next bidder's own bid, which can be below the hidden reserve
+(the high bid met it, or a negotiation agreed on more). The seller didn't agree to sell that
+low, so then (`Details.SellerMustAccept`) both the bidder and the seller must accept, in either
+order, and either can decline. At or above the reserve, or without one, the seller is bound
+and the bidder alone decides, as in the business rule "no reserve: the seller must sell". The scheduler drives it like the start and the end: `ListAuctionsDue`
+also returns deals past their deadline, and `advance` calls `Expire`.
 
 A stored auction comes back through `Restore(details, stateName)`, which maps the name to its
 state value (`statesByName`) and records no event. Every change goes through
 `Repository.Change`, which locks the row, hands the context to the caller (`Service.Advance`:
 `Start`, then `End` + `Settle` once the deadline has come; `Service.AcceptBid`: `OnBid` +
-the bid; `Service.BuyNow`: `BuyNow` + `Settle`), and saves only if the auction changed (an
-early bid records no event but sets `HasBids`).
+the bid; `Service.BuyNow`: `BuyNow` + `Settle`; the deal operations, each one call), and saves
+only if the auction changed (an early bid records no event but sets `HasBids`).
+`OfferSecondChance` also reads, under the same lock, who backed out (`auction_backouts`, written
+with the back-out) and asks bidding for the best standing bid of anyone else
+(`Outcomes.NextBid`).
 
 Buy-now shows why the pattern pays off. It is one new operation, written only on `active`:
 `extended` always has a bid, so `refuseAll` already refuses it there, and every later state
@@ -920,37 +1418,51 @@ price, records `AuctionEnded` with `BoughtNow`, and `Settle` takes it to `Awaiti
 as usual. No other state changed.
 
 The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
-end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), and every
-state after a deal was agreed has a buyer and a price.
+end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), every
+state after a deal was agreed has a buyer and a price, an offer exists only in negotiation
+and second_chance_offer (the first acceptance, migration 00022), and a deadline exactly in
+negotiation and second_chance_offer.
 
 **Diagram:** `docs/diagrams/patterns/state.puml` (roles);
 `docs/diagrams/state/auction-lifecycle.puml` (state machine);
 `docs/diagrams/class/auction.puml` (package).
 
-**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 12 operations in
-all 12 states (144 cases). The 18 allowed calls must reach the expected state and record
+**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 17 operations in
+all 12 states (204 cases). The 25 allowed calls must reach the expected state and record
 exactly the expected event (`bidsWithdrawn` on active: same state, no event); every other pair must fail with `ErrInvalidTransition` and leave
-the state, the details and the events unchanged. Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
+the state, the details and the events unchanged. `TestNegotiation` (offers both ways, counter-offers,
+own offer, below the high bid, another currency, strangers, declines), `TestDealDeadlines`
+(72 h / 48 h, refused a second early), `TestDealDeadline` (offer, accept and decline refused
+with `ErrDealExpired` from the deadline on), `TestSecondChanceOffer` (at the reserve only that
+bidder; accepting leads to checkout and that buyer can back out in turn),
+`TestSecondChanceBelowReserve` (bidder and seller both accept, in either order; the seller can
+decline), `TestExtendNegotiation` (a moderator's extensions add up from the current deadline;
+0, negative and over 7 days refused), `TestExtendAfterDeadline` (from now once lapsed). Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
 `TestBidsWithdrawnReopensBuyNow`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
 again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),
-`TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (agreed
-price vs. negotiated price ≥ high bid), `TestOfferSecondChance` (not the backed-out buyer, not
+`TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (only the
+agreed price), `TestOfferSecondChance` (not the backed-out buyer, not
 the seller). Driven end to end: `scheduler_test.go` (`TestSchedulerEndsAuctions`, a fake
 clock via `testing/synctest`: starts at `StartsAt`, ends at the possibly extended end, settles
-by the reserve) and `service_test.go` (`TestServiceLifecycle`, `TestBidAndEndAreSerialized` on
-Postgres).
+by the reserve) and `service_test.go` (`TestServiceLifecycle`, `TestServiceDeals`: negotiation
+→ accepted → buyer backs out → second chance to the next bidder → lapses through `Advance`;
+a moderator's back-out of someone who isn't the buyer refused, then with nobody left → unsold;
+`TestBidAndEndAreSerialized`; on Postgres); `handler_test.go` (`TestHandler`: the deal
+endpoints over HTTP, then the moderator's operations). The moderator's side through messaging:
+`backend/internal/messaging/service_test.go` (`TestAct`, `TestActRefused`: a transition the
+state refuses records nothing).
 
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review
-  states): fine for four states and three operations, but with 12 states × 12 operations the
-  rules of one state would be spread over ten functions.
+  states): fine for four states and three operations, but with 12 states × 17 operations the
+  rules of one state would be spread over sixteen functions.
 - *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
   arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
   state from data (`Settle`), so the table would need a function per cell, which is the State
   pattern without the types.
 - *One interface method per state, with no default*: each of the 12 types would have to
-  implement all 12 operations, about 125 refusal methods. Embedding `refuseAll` keeps each
+  implement all 17 operations, about 180 refusal methods. Embedding `refuseAll` keeps each
   state down to the operations it allows.
 
 ## Strategy — Behavioral
@@ -968,7 +1480,8 @@ not know which rule applies or how it is calculated, and changing the cars fee o
 category with a new rule should not mean editing a `switch` on categories.
 
 **Where:** `backend/internal/catalog/fee.go` (`FeeStrategy`, `PercentFee`, `FlatFee`,
-`FeeSchedule`, `DefaultFeeSchedule`, `Service.SaleFee`).
+`FeeSchedule`, `DefaultFeeSchedule`, `Service.SaleFee`). The checkout Facade charges it as the
+buyer fee (`checkout.FeeCalculator`).
 
 **How:**
 

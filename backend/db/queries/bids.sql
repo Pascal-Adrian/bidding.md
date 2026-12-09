@@ -42,3 +42,12 @@ SELECT bidder_id, amount_minor FROM bids
 WHERE auction_id = @auction_id AND retracted_at IS NULL
 ORDER BY amount_minor DESC, placed_at, id
 LIMIT 1;
+
+-- name: GetNextBid :one
+-- The best standing bid from a bidder not in @exclude (buyers who backed out, the seller): who
+-- a second-chance offer goes to, at their highest bid. The earlier one on a tie.
+SELECT bidder_id, amount_minor FROM bids
+WHERE auction_id = @auction_id AND retracted_at IS NULL
+  AND NOT (bidder_id = ANY (@exclude::uuid[]))
+ORDER BY amount_minor DESC, placed_at, id
+LIMIT 1;

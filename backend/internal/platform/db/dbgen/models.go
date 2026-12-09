@@ -373,6 +373,51 @@ func (ns NullCurrencyCode) Value() (driver.Value, error) {
 	return string(ns.CurrencyCode), nil
 }
 
+type FeeStatus string
+
+const (
+	FeeStatusUnpaid   FeeStatus = "unpaid"
+	FeeStatusPending  FeeStatus = "pending"
+	FeeStatusPaid     FeeStatus = "paid"
+	FeeStatusFailed   FeeStatus = "failed"
+	FeeStatusRefunded FeeStatus = "refunded"
+)
+
+func (e *FeeStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = FeeStatus(s)
+	case string:
+		*e = FeeStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for FeeStatus: %T", src)
+	}
+	return nil
+}
+
+type NullFeeStatus struct {
+	FeeStatus FeeStatus
+	Valid     bool // Valid is true if FeeStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullFeeStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.FeeStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.FeeStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullFeeStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.FeeStatus), nil
+}
+
 type ListingStatus string
 
 const (
@@ -458,6 +503,95 @@ func (ns NullListingType) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.ListingType), nil
+}
+
+type MessageAuthorRole string
+
+const (
+	MessageAuthorRoleBuyer     MessageAuthorRole = "buyer"
+	MessageAuthorRoleSeller    MessageAuthorRole = "seller"
+	MessageAuthorRoleModerator MessageAuthorRole = "moderator"
+)
+
+func (e *MessageAuthorRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = MessageAuthorRole(s)
+	case string:
+		*e = MessageAuthorRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for MessageAuthorRole: %T", src)
+	}
+	return nil
+}
+
+type NullMessageAuthorRole struct {
+	MessageAuthorRole MessageAuthorRole
+	Valid             bool // Valid is true if MessageAuthorRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullMessageAuthorRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.MessageAuthorRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.MessageAuthorRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullMessageAuthorRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.MessageAuthorRole), nil
+}
+
+type ModeratorActionKind string
+
+const (
+	ModeratorActionKindWarn              ModeratorActionKind = "warn"
+	ModeratorActionKindSuspend           ModeratorActionKind = "suspend"
+	ModeratorActionKindBackOut           ModeratorActionKind = "back_out"
+	ModeratorActionKindSecondChance      ModeratorActionKind = "second_chance"
+	ModeratorActionKindExtendNegotiation ModeratorActionKind = "extend_negotiation"
+	ModeratorActionKindClose             ModeratorActionKind = "close"
+)
+
+func (e *ModeratorActionKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ModeratorActionKind(s)
+	case string:
+		*e = ModeratorActionKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ModeratorActionKind: %T", src)
+	}
+	return nil
+}
+
+type NullModeratorActionKind struct {
+	ModeratorActionKind ModeratorActionKind
+	Valid               bool // Valid is true if ModeratorActionKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullModeratorActionKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.ModeratorActionKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ModeratorActionKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullModeratorActionKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ModeratorActionKind), nil
 }
 
 type NotificationKind string
@@ -546,6 +680,50 @@ func (ns NullNotificationRole) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.NotificationRole), nil
+}
+
+type OrderStatus string
+
+const (
+	OrderStatusAwaitingFee OrderStatus = "awaiting_fee"
+	OrderStatusInProgress  OrderStatus = "in_progress"
+	OrderStatusCompleted   OrderStatus = "completed"
+	OrderStatusCancelled   OrderStatus = "cancelled"
+)
+
+func (e *OrderStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = OrderStatus(s)
+	case string:
+		*e = OrderStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for OrderStatus: %T", src)
+	}
+	return nil
+}
+
+type NullOrderStatus struct {
+	OrderStatus OrderStatus
+	Valid       bool // Valid is true if OrderStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullOrderStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.OrderStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.OrderStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullOrderStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.OrderStatus), nil
 }
 
 type UserRole string
@@ -645,6 +823,16 @@ type Auction struct {
 	CreatedAt  pgtype.Timestamptz
 	UpdatedAt  pgtype.Timestamptz
 	HasBids    bool
+	OfferMinor pgtype.Int8
+	OfferBy    pgtype.UUID
+	DeadlineAt pgtype.Timestamptz
+}
+
+type AuctionBackout struct {
+	AuctionID   pgtype.UUID
+	BuyerID     pgtype.UUID
+	ByModerator bool
+	BackedOutAt pgtype.Timestamptz
 }
 
 type Bid struct {
@@ -693,6 +881,17 @@ type Category struct {
 	Position int32
 }
 
+type DealThread struct {
+	ID        pgtype.UUID
+	AuctionID pgtype.UUID
+	ListingID pgtype.UUID
+	SellerID  pgtype.UUID
+	BuyerID   pgtype.UUID
+	OpenedAt  pgtype.Timestamptz
+	ClosedAt  pgtype.Timestamptz
+	OverdueAt pgtype.Timestamptz
+}
+
 type Listing struct {
 	ID              pgtype.UUID
 	SellerID        pgtype.UUID
@@ -728,6 +927,33 @@ type ListingPhoto struct {
 	CreatedAt   pgtype.Timestamptz
 }
 
+type Message struct {
+	ID         pgtype.UUID
+	ThreadID   pgtype.UUID
+	AuthorID   pgtype.UUID
+	AuthorRole MessageAuthorRole
+	Body       string
+	CreatedAt  pgtype.Timestamptz
+}
+
+type MessageReport struct {
+	MessageID  pgtype.UUID
+	ReporterID pgtype.UUID
+	Reason     string
+	ReportedAt pgtype.Timestamptz
+}
+
+type ModeratorAction struct {
+	ID           pgtype.UUID
+	ThreadID     pgtype.UUID
+	ModeratorID  pgtype.UUID
+	Action       ModeratorActionKind
+	TargetUserID pgtype.UUID
+	Note         string
+	UntilAt      pgtype.Timestamptz
+	TakenAt      pgtype.Timestamptz
+}
+
 type Notification struct {
 	ID           pgtype.UUID
 	UserID       pgtype.UUID
@@ -740,6 +966,35 @@ type Notification struct {
 	Currency     CurrencyCode
 	CreatedAt    pgtype.Timestamptz
 	ReadAt       pgtype.Timestamptz
+}
+
+type Order struct {
+	ID                pgtype.UUID
+	AuctionID         pgtype.UUID
+	ListingID         pgtype.UUID
+	BuyerID           pgtype.UUID
+	SellerID          pgtype.UUID
+	PriceMinor        int64
+	Currency          CurrencyCode
+	Status            OrderStatus
+	FeeStatus         FeeStatus
+	FeeMinor          pgtype.Int8
+	FeeCurrency       NullCurrencyCode
+	FeeProvider       pgtype.Text
+	FeeRef            pgtype.Text
+	FeeRedirectUrl    pgtype.Text
+	FeeChargedAt      pgtype.Timestamptz
+	FeePaidAt         pgtype.Timestamptz
+	BuyerSteps        int16
+	SellerSteps       int16
+	BuyerConfirmedAt  pgtype.Timestamptz
+	SellerConfirmedAt pgtype.Timestamptz
+	DeadlineAt        pgtype.Timestamptz
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+	CompletedAt       pgtype.Timestamptz
+	CancelledAt       pgtype.Timestamptz
+	OverdueAt         pgtype.Timestamptz
 }
 
 type Session struct {
@@ -758,6 +1013,7 @@ type User struct {
 	EmailVerifiedAt pgtype.Timestamptz
 	PhoneVerifiedAt pgtype.Timestamptz
 	CreatedAt       pgtype.Timestamptz
+	SuspendedUntil  pgtype.Timestamptz
 }
 
 type VerificationCode struct {

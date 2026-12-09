@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,13 +17,21 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/live"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/messaging"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/notification"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/mia"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/paynet"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/config"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/mail"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money/bnm"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
@@ -101,13 +110,40 @@ func run(ctx context.Context) error {
 	increments := bidding.DefaultIncrementSchedule()
 	bids := bidding.NewService(auctions, bidStore,
 		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
-	// Live auction updates: the hub serves GET /ws, live pushes bus events into it. Subscribed
-	// before notification, so live updates are queued first for the events both receive.
-	hub, err := ws.NewHub(logger, ws.Options{AllowTopic: live.AllowTopic, OriginPatterns: cfg.CORSAllowedOrigins})
+	// Deal messaging: a thread per finished auction and buyer (opened from auction events);
+	// moderators' actions go through the auction State machine and the user module.
+	messages := messaging.NewService(messaging.NewPostgresRepository(pool), auctions, users, bus, logger)
+	if err := messages.Subscribe(bus); err != nil {
+		return err
+	}
+
+	// Live updates: the hub serves GET /ws; live pushes auction events into it (public
+	// topics), messaging pushes new messages (private thread topics, checked against the
+	// caller set by OptionalAuth on /ws). Subscribed before notification, so live updates are
+	// queued first for the events both receive. KeepOpen closes a logged-in connection once
+	// its session ends (logout, suspension), so it stops getting private thread messages; the
+	// hub also asks AllowTopic again on every ping and drops a thread topic the user may no
+	// longer see (admin role revoked).
+	hub, err := ws.NewHub(logger, ws.Options{
+		AllowTopic: func(ctx context.Context, topic string) bool {
+			return live.AllowTopic(ctx, topic) || messages.AllowTopic(ctx, topic)
+		},
+		KeepOpen: func(ctx context.Context) bool {
+			if _, loggedIn := auth.FromContext(ctx); !loggedIn {
+				return true // anonymous: public topics only, nothing to end
+			}
+			_, ok := auth.Recheck(ctx)
+			return ok
+		},
+		OriginPatterns: cfg.CORSAllowedOrigins,
+	})
 	if err != nil {
 		return err
 	}
 	if err := live.Subscribe(bus, hub); err != nil {
+		return err
+	}
+	if err := messaging.Push(bus, hub); err != nil {
 		return err
 	}
 
@@ -117,20 +153,60 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	// Start the scheduler only once every subscriber is registered: its first sweep fires the
-	// timers that came due while the server was down, and the bus drops events nobody has
-	// subscribed to yet (an auction that ended during a restart would notify no one).
-	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
-	schedulerDone := make(chan struct{})
+	// Official exchange rates: the BNM adapter behind the caching proxy, for GET /api/rates.
+	// Warmed in the background so the first visitor doesn't wait for BNM; a failure here is
+	// only logged (the proxy tries again on the next request).
+	rates := money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, &http.Client{Timeout: bnmTimeout}), cfg.RatesTTL)
 	go func() {
-		defer close(schedulerDone)
-		auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx)
+		if _, err := rates.Latest(ctx); err != nil {
+			logger.Warn("exchange rates not loaded at startup", "err", err)
+		}
 	}()
-	// Stops the scheduler and waits for a transition in flight. Called before the bus drains;
-	// deferred too, so an early return still stops it before the pool closes.
+
+	// Payment providers: all three families are mocks for now. They sign their webhooks with a
+	// secret made at startup, which the in-process mock clients share with their verifiers.
+	paymentSecret := make([]byte, 32)
+	if _, err := rand.Read(paymentSecret); err != nil {
+		return fmt.Errorf("payment secret: %w", err)
+	}
+	maibClient, paynetClient, miaClient := maib.NewClient(paymentSecret), paynet.NewClient(paymentSecret), mia.NewClient(paymentSecret)
+	payments := payment.NewProviders(maib.NewFactory(maibClient, paymentSecret),
+		paynet.NewFactory(paynetClient, paymentSecret), mia.NewFactory(miaClient, paymentSecret))
+	if cfg.IsProduction() {
+		logger.Warn("payment providers are mocks: buyer fees are not really charged")
+	}
+
+	// Checkout: an order for every won auction (AuctionWon), the buyer fee, contacts and the
+	// sale checklist, all behind the facade; both confirmations sell the auction.
+	orders := checkout.NewPostgresRepository(pool)
+	checkoutFacade := checkout.NewCheckoutFacade(orders, catalogSvc,
+		money.NewConverter(rates), payments, auctions, logger)
+	if err := checkoutFacade.Subscribe(bus); err != nil {
+		return err
+	}
+	var devPaymentsHandler http.Handler
+	if !cfg.IsProduction() {
+		devPaymentsHandler = devPayments(map[payment.Provider]paymentCompleter{
+			payment.MAIB: maibClient.Complete, payment.Paynet: paynetClient.Complete, payment.MIA: miaClient.Complete,
+		}, checkoutFacade, logger)
+	}
+
+	// Start the timed jobs only once every subscriber is registered: their first sweep fires
+	// what came due while the server was down, and the bus drops events nobody has subscribed
+	// to yet (an auction that ended during a restart would notify no one). The auction
+	// scheduler starts and ends auctions and expires deals; the overdue job reports deals not
+	// completed within 7 days (DealOverdue).
+	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
+	var jobs sync.WaitGroup
+	jobs.Go(func() { auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx) })
+	jobs.Go(func() {
+		checkout.NewOverdueJob(orders, bus, checkout.DefaultOverdueInterval, logger).Run(schedulerCtx)
+	})
+	// Stops the jobs and waits for a transition in flight. Called before the bus drains;
+	// deferred too, so an early return still stops them before the pool closes.
 	stopScheduler := sync.OnceFunc(func() {
 		cancelScheduler()
-		<-schedulerDone
+		jobs.Wait()
 	})
 	defer stopScheduler()
 
@@ -144,6 +220,11 @@ func run(ctx context.Context) error {
 		Notifications: notification.NewHandler(notifications, logger),
 		Media:         media.Handler(),
 		WS:            hub,
+		Rates:         money.RatesHandler(rates, logger),
+		Checkout:      checkout.NewHandler(checkoutFacade, logger),
+		Auctions:      auction.NewHandler(auctions, logger),
+		Messaging:     messaging.NewHandler(messages, logger),
+		DevPayments:   devPaymentsHandler,
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

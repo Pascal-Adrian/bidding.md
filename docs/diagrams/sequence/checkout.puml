@@ -1,0 +1,76 @@
+@startuml checkout
+' Completing a sale after the auction, from the win to Sold.
+' Code: internal/checkout/{events,facade,handler,repository}.go, internal/payment/*,
+' internal/platform/money/exchange.go, internal/catalog/fee.go, internal/auction/service.go,
+' cmd/api/devpay.go (mock providers only). ADR 0008.
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+autonumber
+
+actor Buyer
+actor Seller
+participant "SPA" as SPA
+participant "checkout.Handler" as H
+participant "CheckoutFacade" as F
+database "orders\n(Postgres)" as DB
+participant "catalog\n(fee Strategy)" as Cat
+participant "money.Converter" as Rates
+participant "payment provider\n(Processor / Verifier)" as Pay
+participant "auction.Service" as Auc
+participant "eventbus" as Bus
+
+== Auction won ==
+Bus -> F : AuctionWon{auction, listing, seller, buyer, amount}
+F -> DB : CreateOrder (ON CONFLICT DO NOTHING)
+note right of DB : awaiting_fee, fee unpaid,\ndeadline = win + 7 days
+
+== Buyer pays the fee ==
+Buyer -> SPA : opens "You won the auction!"
+SPA -> H : GET /api/auctions/{id}/order
+H -> F : Order(auctionID, buyer)
+F -> DB : DetailsByAuction
+F -> Rates : Convert(price, EUR)
+F -> Cat : SaleFee(category, priceEUR)
+H --> SPA : 200 {status: awaiting_fee, fee.quoteEur, contact: null}
+Buyer -> SPA : "Pay €438 with MAIB"
+SPA -> H : POST /api/orders/{id}/fee {provider: maib}
+H -> F : PayFee(order, buyer, maib)
+F -> Rates : Convert(price, EUR)
+F -> Cat : SaleFee → €438
+F -> Pay : providers.Get(maib).NewProcessor().Charge(€438)
+note right of Pay : Paynet / MIA answer\nErrUnsupportedCurrency →\nConvert(fee, MDL), charge again
+Pay --> F : Charge{ref, redirectUrl, pending}
+F -> DB : StartFee (only if unpaid / failed / expired)
+H --> SPA : 200 {status: pending, redirectUrl}
+SPA -> Pay : redirect: the buyer pays
+
+== Provider's webhook ==
+Pay -> H : POST /api/payments/maib/webhook (signed)
+H -> F : HandleWebhook(maib, header, body)
+F -> Pay : providers.Get(maib).NewWebhookVerifier().Verify
+F -> DB : OrderByFeeRef; check order + amount
+F -> DB : SettleFee(paid) → in_progress
+H --> Pay : 204
+
+== Checklists ==
+Buyer -> SPA : sees the seller's phone and email
+loop steps 1–4, each side
+  SPA -> H : PUT /api/orders/{id}/steps/{n} {done: true}
+  H -> F : SetStep
+  F -> DB : SetBuyerStep / SetSellerStep (bit, atomic)
+end
+Buyer -> SPA : "Confirm here that you received the car"
+SPA -> H : POST /api/orders/{id}/confirm
+H -> F : Confirm(order, buyer)
+F -> DB : ConfirmBuyer
+H --> SPA : 200 {otherConfirmed: false}
+Seller -> SPA : "Confirm the handover here"
+SPA -> H : POST /api/orders/{id}/confirm
+H -> F : Confirm(order, seller)
+F -> DB : ConfirmSeller → both confirmed
+F -> Auc : Sell(auctionID)
+Auc -> Auc : lock row, AwaitingCompletion → Sold
+Auc -> Bus : AuctionSold
+F -> DB : CompleteOrder
+H --> SPA : 200 {status: completed}
+@enduml

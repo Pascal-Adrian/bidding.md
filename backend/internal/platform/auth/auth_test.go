@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -62,5 +63,31 @@ func TestLimitByUser(t *testing.T) {
 	}
 	if got := send(""); got != http.StatusInternalServerError {
 		t.Errorf("no identity: status = %d, want 500", got)
+	}
+}
+
+func TestRecheck(t *testing.T) {
+	ana := Identity{UserID: "ana", Role: RoleUser}
+	base := NewContext(context.Background(), ana)
+	tests := []struct {
+		name   string
+		ctx    context.Context
+		want   Identity
+		wantOK bool
+	}{
+		{"anonymous", context.Background(), Identity{}, false},
+		{"no recheck: the stored identity", base, ana, true},
+		{"session ended", WithRecheck(base, func(context.Context) (Identity, bool) { return Identity{}, false }), Identity{}, false},
+		{"role changed", WithRecheck(base, func(context.Context) (Identity, bool) {
+			return Identity{UserID: "ana", Role: RoleAdmin}, true
+		}), Identity{UserID: "ana", Role: RoleAdmin}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := Recheck(tt.ctx)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("Recheck = %+v, %v; want %+v, %v", got, ok, tt.want, tt.wantOK)
+			}
+		})
 	}
 }

@@ -253,19 +253,71 @@ func (h *Handler) RequireAuth(next http.Handler) http.Handler {
 			h.writeError(w, r, err)
 			return
 		}
-		ctx := auth.NewContext(r.Context(), auth.Identity{
-			UserID:   u.ID,
-			Role:     string(u.Role),
-			Verified: u.EmailVerifiedAt != nil && u.PhoneVerifiedAt != nil,
-		})
+		ctx := auth.NewContext(r.Context(), identityOf(u))
 		ctx = context.WithValue(ctx, userCtxKey{}, u)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
+// OptionalAuth is RequireAuth for public routes that serve more to a logged-in caller (GET
+// /ws: private topics). With a valid session it puts the caller's auth.Identity in the request
+// context, and an auth.RecheckFunc that checks the same session again later (a WebSocket
+// outlives the request: the user may log out or be suspended meanwhile). Without a valid
+// session the request goes on anonymous.
+func (h *Handler) OptionalAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(SessionCookie)
+		if err != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		u, err := h.svc.Authenticate(r.Context(), c.Value)
+		if err != nil {
+			if !errors.Is(err, ErrUnauthenticated) {
+				h.logger.ErrorContext(r.Context(), "optional auth", "err", err)
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := auth.NewContext(r.Context(), identityOf(u))
+		next.ServeHTTP(w, r.WithContext(auth.WithRecheck(ctx, h.recheck(c.Value, identityOf(u)))))
+	})
+}
+
+// recheckTimeout bounds one session check of a long-lived connection.
+const recheckTimeout = 3 * time.Second
+
+// recheck returns the auth.RecheckFunc for the session behind token. A database error keeps
+// the last identity (logged): a hiccup must not drop every open WebSocket.
+func (h *Handler) recheck(token string, last auth.Identity) auth.RecheckFunc {
+	return func(ctx context.Context) (auth.Identity, bool) {
+		ctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+		defer cancel()
+		u, err := h.svc.Authenticate(ctx, token)
+		switch {
+		case errors.Is(err, ErrUnauthenticated):
+			return auth.Identity{}, false
+		case err != nil:
+			h.logger.ErrorContext(ctx, "recheck session", "err", err)
+			return last, true
+		}
+		return identityOf(u), true
+	}
+}
+
+// identityOf is what other modules learn about the caller.
+func identityOf(u User) auth.Identity {
+	return auth.Identity{
+		UserID:   u.ID,
+		Role:     string(u.Role),
+		Verified: u.EmailVerifiedAt != nil && u.PhoneVerifiedAt != nil,
+	}
+}
+
 // writeError is the one place where this module's errors become HTTP responses.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var verr ValidationError
+	var serr *SuspendedError
 	switch {
 	case errors.As(err, &verr):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "validation_failed", Message: "some fields are invalid", Fields: verr})
@@ -279,6 +331,9 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "invalid_code", Message: "the code is wrong or has expired; request a new one"})
 	case errors.Is(err, ErrAlreadyVerified):
 		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "already_verified", Message: "already verified"})
+	case errors.As(err, &serr):
+		httpx.WriteError(w, http.StatusForbidden, httpx.Error{Code: "account_suspended",
+			Message: "your account is suspended until " + serr.Until.UTC().Format(time.RFC3339)})
 	case errors.Is(err, ErrUnauthenticated):
 		httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
 	default:

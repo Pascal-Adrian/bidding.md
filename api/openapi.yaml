@@ -60,6 +60,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /rates:
+    get:
+      summary: Official exchange rates (public)
+      description: |
+        Public. BNM's official rates of the day: how many lei one unit of each currency is
+        worth, as decimal strings with 4 decimals (not JSON numbers, so nothing is lost). The
+        web app shows every price in EUR with the approximate lei amount next to it, computed
+        from these: EUR = amount × mdlPer[currency] ÷ mdlPer.EUR; lei = amount ×
+        mdlPer[currency], rounded to `mdlRoundTo` lei (half up). Served from a cache (1 h by
+        default); while BNM is unreachable the last rates are served for up to 72 h, so `date`
+        can be a few days old. Cacheable for 5 minutes (`Cache-Control: public, max-age=300`).
+      operationId: getRates
+      responses:
+        "200":
+          description: Today's (or the latest published) official rates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RatesResponse"
+              example:
+                date: "2026-12-09"
+                source: BNM
+                mdlPer: { EUR: "20.1454", USD: "18.5843", MDL: "1.0000" }
+                mdlRoundTo: 100
+        "503":
+          description: No rates available (BNM unreachable and nothing usable cached); code `rates_unavailable`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /search:
     get:
       summary: Search approved car listings (public)
@@ -586,6 +616,577 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
+  /auctions/{auctionID}/deal:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    get:
+      summary: The deal after bidding (seller or current buyer)
+      description: |
+        For an auction whose bidding is over, as its seller or its current buyer sees it (in a
+        negotiation the high bidder, after a second-chance offer the bidder it went to). Anyone
+        else, and any auction still running, gets 404. The hidden reserve is never sent.
+      operationId: getDeal
+      tags: [deals]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The deal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deal"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+  /auctions/{auctionID}/deal/offer:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    post:
+      summary: Make or replace the offer in a negotiation (seller or high bidder)
+      description: |
+        Reserve not met: the seller and the high bidder have 72 h after the end to agree. An
+        offer is at least the high bid, in the listing's currency, and replaces the standing
+        offer whoever made it (a counter-offer). Records NegotiationOfferMade. Refused with 409
+        `deal_expired` from the deadline on, even before the deal shows as unsold.
+      operationId: makeDealOffer
+      tags: [deals]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, currency]
+              properties:
+                amount: { type: integer, format: int64, minimum: 1, maximum: 10000000000, description: Minor units }
+                currency: { type: string, enum: [EUR, USD, MDL], description: Must be the listing's }
+            example: { amount: 1180000, currency: EUR }
+      responses:
+        "200":
+          description: The deal with the new offer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deal"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/NotParty" }
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+        "409": { $ref: "#/components/responses/InvalidDealState" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/DealRefused" }
+  /auctions/{auctionID}/deal/accept:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    post:
+      summary: Accept the deal
+      description: |
+        Negotiation: the party who didn't make the standing offer accepts it; without an offer
+        the seller may accept the high bid. Second-chance offer: the bidder it went to; when
+        `sellerMustAccept` (the offer is below the hidden reserve) the seller must accept too, in
+        either order: the first acceptance returns the deal still in second_chance_offer with
+        `offer.by` set (SecondChanceAccepted), the second one wins it. Refused with 409
+        `deal_expired` from the deal's deadline on, even before it shows as unsold.
+        The deal goes to checkout (state awaiting_completion, AuctionWon with the agreed price):
+        see `GET /auctions/{auctionID}/order`.
+      operationId: acceptDeal
+      tags: [deals]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The deal, now awaiting_completion (or still second_chance_offer after the first of two acceptances)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deal"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/NotParty" }
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+        "409": { $ref: "#/components/responses/InvalidDealState" }
+        "422": { $ref: "#/components/responses/DealRefused" }
+  /auctions/{auctionID}/deal/decline:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    post:
+      summary: Walk away from the deal
+      description: |
+        Negotiation: either party. Second-chance offer: the bidder it went to, and the seller
+        when `sellerMustAccept`. The auction ends unsold (AuctionUnsold, reason declined).
+        Refused with 409 `deal_expired` from the deal's deadline on.
+      operationId: declineDeal
+      tags: [deals]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The deal, now unsold
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deal"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/NotParty" }
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+        "409": { $ref: "#/components/responses/InvalidDealState" }
+  /auctions/{auctionID}/order:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    get:
+      summary: The checkout of a won auction (buyer or seller)
+      description: |
+        The order created when the auction was won (AuctionWon), as the caller sees it: the
+        newest order of the auction the caller is a party to (after a back-out the seller sees
+        the second-chance buyer's order, the old buyer their cancelled one). Anyone else gets 404. `contact` (the other party's
+        email and phone) stays null until the buyer fee is paid. The buyer also gets the fee's
+        charge, or `quoteEur` while there is none; the seller only gets the fee's status.
+        Checklist steps 1–4 are the caller's; step 5 of the design is `POST …/confirm`.
+      operationId: getOrder
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The caller's view of the order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+  /orders/{orderID}/fee:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      summary: Pay the buyer fee (buyer only)
+      description: |
+        Starts the buyer fee's charge with the chosen provider and returns where to pay it
+        (`redirectUrl`: a card page, or a QR-code link for MIA). The fee is the category's fee
+        on the sale price in EUR (cars: 3 %, at least €50, at most €500); Paynet and MIA take
+        lei only, so they are charged the same fee in MDL at the official rate. The provider's
+        webhook settles it. A pending charge is returned as it is (a double click starts no
+        second payment) until it is 30 minutes old; then a new charge replaces it. Providers
+        are mocks for now: in development, `POST /dev/payments/{provider}/{ref}/complete`
+        plays the customer.
+      operationId: payOrderFee
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider]
+              properties:
+                provider: { type: string, enum: [maib, paynet, mia] }
+      responses:
+        "200":
+          description: The pending charge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderFee"
+              example: { status: pending, amount: 43800, currency: EUR, provider: maib, redirectUrl: "https://maib.example/pay/maib-1" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: The caller is the seller (code not_buyer)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "502":
+          description: The payment provider failed (code payment_provider_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Exchange rates unavailable, so the fee can't be calculated (code rates_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /orders/{orderID}/steps/{step}:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+      - name: step
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1, maximum: 4 }
+    put:
+      summary: Tick or clear one of the caller's checklist steps
+      description: Only once the buyer fee is paid, and until the caller has confirmed.
+      operationId: setOrderStep
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [done]
+              properties:
+                done: { type: boolean }
+      responses:
+        "200":
+          description: The caller's view of the order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /orders/{orderID}/back-out:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      summary: The buyer withdraws from the deal (buyer only)
+      description: |
+        The auction records the back-out (BuyerBackedOut; a moderator may then offer the car to
+        the next bidder) and the order is cancelled: contacts are hidden again and a paid
+        buyer fee is kept. Backing out again answers the cancelled order. Not possible once the
+        sale is completed.
+      operationId: backOutOfOrder
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The cancelled order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: The caller is the seller (code not_buyer)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+  /orders/{orderID}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      summary: Confirm the handover (checklist step 5)
+      description: |
+        Needs steps 1–4 done. When both parties have confirmed, the auction is sold
+        (AuctionSold) and the order is completed. Confirming again answers the current view.
+      operationId: confirmOrder
+      tags: [checkout]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The caller's view (status completed once both confirmed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/OrderNotFound" }
+        "409": { $ref: "#/components/responses/OrderConflict" }
+  /payments/{provider}/webhook:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [maib, paynet, mia] }
+    post:
+      summary: Payment provider callback (called by the provider)
+      description: |
+        Public: the provider's signature is the authentication, checked by that provider's
+        verifier on the raw body (MAIB: in the body; Paynet: `X-Paynet-Signature`; MIA:
+        `X-MIA-Signature`). Each provider has its own body format. Callbacks for already settled
+        charges, or whose amount doesn't match the charge, are logged and answered 204 so the
+        provider stops resending them. A paid charge that a newer one replaced becomes the fee
+        if it is still unpaid, or is refunded if the fee was paid already. A charge paid after
+        the order was cancelled is refunded (fee status `refunded`). If a refund fails the
+        answer is 500, so the provider resends. Body at most 64 KiB.
+      operationId: paymentWebhook
+      tags: [checkout]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: "Provider-specific" }
+      responses:
+        "204":
+          description: Handled (or ignored)
+        "400":
+          description: Signature or format invalid (code invalid_webhook)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Our error; the provider retries
+  /dev/payments/{provider}/{ref}/complete:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [maib, paynet, mia] }
+      - name: ref
+        in: path
+        required: true
+        description: The charge's provider ID (the order's fee, as the mock provider returned it)
+        schema: { type: string }
+    post:
+      summary: "Development only: play the customer at a mock provider"
+      description: |
+        Not registered when APP_ENV=production. The mock provider settles the charge and
+        produces its signed webhook, which goes through the same verification and settlement
+        as a real callback. With mock providers, this is how a buyer fee reaches "paid".
+      operationId: devCompletePayment
+      tags: [checkout]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paid]
+              properties:
+                paid: { type: boolean, description: "false: declined or abandoned" }
+      responses:
+        "204":
+          description: The webhook was accepted
+        "400":
+          description: "Body is not {\"paid\": bool} (code bad_request), or the webhook was rejected (code webhook_failed)"
+        "404":
+          description: Unknown provider (code unknown_provider)
+        "409":
+          description: The mock provider has no pending charge with this ID (code payment_not_pending)
+  /threads:
+    get:
+      summary: The caller's deal threads (as buyer or seller)
+      description: Newest first, at most 100. A thread opens when an auction ends with a buyer or in a negotiation.
+      operationId: listThreads
+      tags: [messaging]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The threads
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [threads]
+                properties:
+                  threads:
+                    type: array
+                    items: { $ref: "#/components/schemas/Thread" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /threads/{threadID}:
+    parameters:
+      - $ref: "#/components/parameters/ThreadID"
+    get:
+      summary: A deal thread with its messages
+      description: |
+        Only for the thread's buyer and seller and for moderators (admins); anyone else gets
+        403. Messages oldest first (the newest 500). Moderators also get each message's report
+        count and the thread's moderator actions. Live updates: subscribe to the WebSocket topic
+        `thread:<threadID>` (see /ws).
+      operationId: getThread
+      tags: [messaging]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The thread
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadView"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/NotParticipant" }
+        "404": { $ref: "#/components/responses/ThreadNotFound" }
+  /threads/{threadID}/messages:
+    parameters:
+      - $ref: "#/components/parameters/ThreadID"
+    post:
+      summary: Post a message
+      description: |
+        The thread's parties while it is open; moderators always (shown as "Moderator").
+        Publishes MessageSent and pushes it to `thread:<threadID>`. Rate limit: 30 messages
+        per minute per user.
+      operationId: postMessage
+      tags: [messaging]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              additionalProperties: false
+              properties:
+                body: { type: string, minLength: 1, maxLength: 2000, description: Trimmed; 1–2000 characters }
+      responses:
+        "201":
+          description: The stored message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadMessage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/NotParticipant" }
+        "404": { $ref: "#/components/responses/ThreadNotFound" }
+        "409":
+          description: The deal is closed and the thread read-only for its parties (code thread_closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /threads/{threadID}/messages/{messageID}/report:
+    parameters:
+      - $ref: "#/components/parameters/ThreadID"
+      - $ref: "#/components/parameters/MessageID"
+    post:
+      summary: Report a message to the moderators
+      description: |
+        Only the thread's parties, and not their own messages. Reporting the same message again
+        changes nothing (still 204). The first report publishes MessageReported.
+      operationId: reportMessage
+      tags: [messaging]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "204":
+          description: Reported
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/NotParticipant" }
+        "404": { $ref: "#/components/responses/ThreadNotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: Your own message, or a moderator reporting (code request_refused); or an empty reason (validation_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /admin/threads:
+    get:
+      summary: "Moderator: every deal thread"
+      description: Newest first, at most 100, each with how many reports its messages got.
+      operationId: adminListThreads
+      tags: [admin, messaging]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: overdue
+          in: query
+          schema: { type: boolean }
+          description: Only deals past their 7-day deadline (checkout's DealOverdue)
+        - name: reported
+          in: query
+          schema: { type: boolean }
+          description: Only threads with reported messages
+      responses:
+        "200":
+          description: The threads
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [threads]
+                properties:
+                  threads:
+                    type: array
+                    items: { $ref: "#/components/schemas/Thread" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /admin/threads/{threadID}/actions:
+    parameters:
+      - $ref: "#/components/parameters/ThreadID"
+    post:
+      summary: "Moderator: act on the thread's deal"
+      description: |
+        The one way moderators change a deal. Each action is recorded, posted in the thread as a
+        Moderator note both parties see, and published as ModeratorActionTaken. The deal actions
+        go through the auction State machine:
+
+        - `warn` (userId, note): recorded and posted only.
+        - `suspend` (userId, days 1–30): the user can't log in until then; their sessions end.
+        - `back_out`: awaiting_completion → buyer_backed_out for this thread's buyer; the
+          order is cancelled and the buyer gets no second-chance offer for this auction.
+        - `second_chance`: buyer_backed_out → second_chance_offer (48 h) to the best standing
+          bid of someone who hasn't backed out.
+        - `extend_negotiation` (hours 1–168): the negotiation's deadline moves later.
+        - `close`: awaiting_completion, negotiation, buyer_backed_out or second_chance_offer
+          → unsold (reason closed); an open order is cancelled.
+      operationId: adminThreadAction
+      tags: [admin, messaging]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModeratorActionRequest"
+      responses:
+        "201":
+          description: The recorded action
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModeratorAction"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ThreadNotFound" }
+        "409":
+          description: |
+            The auction refused it: not possible in its current state (code invalid_state), no
+            other bidder to offer the car to (no_next_bidder), or this thread's buyer is no
+            longer the auction's buyer (not_current_buyer)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: Missing or invalid fields (validation_failed), a userId that isn't this thread's buyer or seller, or a moderator who is a party to this deal (request_refused)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /notifications:
     get:
       summary: The caller's notifications, newest first
@@ -717,6 +1318,15 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401":
           description: Wrong email or password (code invalid_credentials)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: |
+            Right password, but a moderator suspended the account (code account_suspended; the
+            message says until when). A wrong password gives 401 as usual, so the answer never
+            tells strangers who is suspended.
           content:
             application/json:
               schema:
@@ -948,9 +1558,10 @@ paths:
       - url: /
         description: Outside /api (no API timeout); same origin as the web app
     get:
-      summary: Live auction updates (WebSocket)
+      summary: Live auction updates and deal messages (WebSocket)
       description: |
-        Public, no session needed. Upgrades to a WebSocket (`ws(s)://<host>/ws`); the page's own
+        Public, no session needed for auctions; with the session cookie the socket can also
+        carry the caller's deal threads. Upgrades to a WebSocket (`ws(s)://<host>/ws`); the page's own
         origin is allowed, any other is refused with 403 unless it is in CORS_ALLOWED_ORIGINS.
         One socket per tab carries any number of auctions (at most 20). Limited to 300 opened
         sockets per minute per IP (high, because many users share one IP behind carrier NAT).
@@ -967,8 +1578,15 @@ paths:
         so the client ignores any `bid_placed` or `auction_extended` that arrives after it. Messages carry
         no bidder IDs: on `bid_placed` the client refetches the bid history for bidder numbers.
 
+        Deal threads: `{"type":"subscribe","topic":"thread:<threadID>"}` is accepted only for
+        the thread's buyer and seller and for moderators (decided by the session cookie sent
+        with the upgrade request and checked again on every subscribe, so after a logout or a
+        suspension it is refused; anyone else gets `error` "unknown topic"). Subscribed browsers
+        receive `WSThreadMessage` for every new message, theirs included. A socket opened with
+        a session is closed (1008 "session ended") within 30 s of that session ending.
+
         Close codes: 1001 server shutting down, 1003 binary frame, 1008 the client read too slowly
-        (its queue filled up), 1009 a message over 512 bytes. The client reconnects with backoff
+        (its queue filled up) or the session ended, 1009 a message over 512 bytes. The client reconnects with backoff
         (also after a 429 on the handshake) and subscribes again.
       operationId: liveUpdates
       responses:
@@ -991,6 +1609,21 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    OrderID:
+      name: orderID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ThreadID:
+      name: threadID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MessageID:
+      name: messageID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
   securitySchemes:
     sessionCookie:
       type: apiKey
@@ -1003,6 +1636,56 @@ components:
       schema:
         type: string
   responses:
+    NotParty:
+      description: The caller is not the seller or the buyer this deal action is for (code not_party)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InvalidDealState:
+      description: |
+        Not possible in the auction's current state, e.g. an offer after the deal was accepted
+        (code invalid_state), or the deal is past its deadline (code deal_expired)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    DealRefused:
+      description: |
+        The request doesn't fit the deal (code deal_refused; the message says why): an offer
+        below the high bid or in another currency, accepting your own offer, the high bidder
+        accepting without an offer. Or validation_failed for a malformed amount or currency.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotParticipant:
+      description: The caller is neither the thread's buyer or seller nor a moderator (code not_participant)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ThreadNotFound:
+      description: No such thread (or message in it) (code thread_not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    OrderNotFound:
+      description: No such order, or the caller is neither its buyer nor its seller (code order_not_found)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    OrderConflict:
+      description: |
+        The order's state refuses it. Codes: fee_already_paid, fee_not_paid,
+        checklist_incomplete, already_confirmed, order_completed, order_cancelled (the buyer
+        backed out), order_changed (reload).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     BadRequest:
       description: Body is not one JSON object with known fields (code bad_request)
       content:
@@ -1076,6 +1759,193 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    AuctionState:
+      type: string
+      enum: [scheduled, active, extended, ended, awaiting_completion, negotiation, buyer_backed_out,
+             second_chance_offer, sold, unsold, relisted, cancelled]
+    Deal:
+      type: object
+      required: [auctionId, listingId, state, role, currency, price, reserveMet, offer, sellerMustAccept]
+      properties:
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        state: { $ref: "#/components/schemas/AuctionState" }
+        role:
+          type: string
+          enum: [seller, buyer]
+          description: The caller's side (buyer = the high bidder in a negotiation, the offered bidder in a second-chance offer)
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        price: { type: integer, format: int64, description: "Minor units: the high bid in a negotiation, else the offered or agreed price" }
+        reserveMet: { type: boolean }
+        offer:
+          description: |
+            The standing offer of a negotiation; in a second-chance offer below the reserve, the
+            first acceptance (amount = the offered price, by = who accepted). Null if none
+          nullable: true
+          type: object
+          required: [amount, by]
+          properties:
+            amount: { type: integer, format: int64 }
+            by: { type: string, enum: [seller, buyer] }
+        deadlineAt: { type: string, format: date-time, description: "When a negotiation (72 h) or second-chance offer (48 h) lapses to unsold; absent otherwise" }
+        sellerMustAccept: { type: boolean, description: "A second-chance offer below the hidden reserve: the seller must accept it too. False in every other state" }
+      example:
+        auctionId: 3b0d2f0e-6c1a-4c55-9a8e-2f1f6f0d7a11
+        listingId: 9a7c1d52-1f2e-4b7a-8d3c-5e6f7a8b9c0d
+        state: negotiation
+        role: seller
+        currency: EUR
+        price: 1150000
+        reserveMet: false
+        offer: { amount: 1180000, by: buyer }
+        deadlineAt: "2026-12-20T18:00:00Z"
+        sellerMustAccept: false
+    Thread:
+      type: object
+      required: [id, auctionId, listingId, sellerId, buyerId, openedAt]
+      properties:
+        id: { type: string, format: uuid }
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        sellerId: { type: string, format: uuid }
+        buyerId: { type: string, format: uuid, description: One thread per buyer; a second-chance buyer gets their own }
+        openedAt: { type: string, format: date-time }
+        closedAt: { type: string, format: date-time, description: Absent while open; once set the parties can only read }
+        overdueAt: { type: string, format: date-time, description: The deal passed its 7-day deadline without completion }
+        reports: { type: integer, description: Moderators' list only; reports on its messages }
+    ThreadMessage:
+      type: object
+      required: [id, authorId, authorRole, body, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        authorRole: { type: string, enum: [buyer, seller, moderator] }
+        body: { type: string }
+        createdAt: { type: string, format: date-time }
+        reports: { type: integer, description: Moderators only }
+    ThreadView:
+      allOf:
+        - $ref: "#/components/schemas/Thread"
+        - type: object
+          required: [role, messages]
+          properties:
+            role: { type: string, enum: [buyer, seller, moderator], description: The caller's role in the thread }
+            messages:
+              type: array
+              items: { $ref: "#/components/schemas/ThreadMessage" }
+            actions:
+              type: array
+              description: Moderators only
+              items: { $ref: "#/components/schemas/ModeratorAction" }
+    ModeratorActionRequest:
+      type: object
+      required: [action]
+      additionalProperties: false
+      properties:
+        action: { type: string, enum: [warn, suspend, back_out, second_chance, extend_negotiation, close] }
+        userId: { type: string, format: uuid, description: "warn, suspend: the thread's buyer or seller" }
+        days: { type: integer, minimum: 1, maximum: 30, description: suspend }
+        hours: { type: integer, minimum: 1, maximum: 168, description: extend_negotiation }
+        note: { type: string, maxLength: 500, description: Required for warn; posted in the thread }
+    ModeratorAction:
+      type: object
+      required: [id, moderatorId, action, takenAt]
+      properties:
+        id: { type: string, format: uuid }
+        moderatorId: { type: string, format: uuid }
+        action: { type: string, enum: [warn, suspend, back_out, second_chance, extend_negotiation, close] }
+        targetUserId: { type: string, format: uuid, description: "warn, suspend: the party; back_out: the buyer" }
+        note: { type: string }
+        until: { type: string, format: date-time, description: suspend only }
+        takenAt: { type: string, format: date-time }
+    WSThreadMessage:
+      type: object
+      description: Pushed to `thread:<threadID>` for every new message
+      required: [type, threadId, id, authorId, authorRole, body, createdAt]
+      properties:
+        type: { type: string, enum: [message] }
+        threadId: { type: string, format: uuid }
+        id: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        authorRole: { type: string, enum: [buyer, seller, moderator] }
+        body: { type: string }
+        createdAt: { type: string, format: date-time }
+    Order:
+      type: object
+      required: [id, auctionId, listingId, listingTitle, role, status, price, currency, deadlineAt, fee, checklist, contact]
+      properties:
+        id: { type: string, format: uuid }
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        listingTitle: { type: string, example: 2018 Skoda Octavia }
+        role: { type: string, enum: [buyer, seller], description: The caller's side }
+        status:
+          type: string
+          enum: [awaiting_fee, in_progress, completed, cancelled]
+          description: awaiting_fee until the buyer fee is paid; completed once both confirmed; cancelled when the buyer backed out or a moderator closed the deal (contact null again, a paid fee stays paid)
+        price: { type: integer, format: int64, description: Sale price, minor units of currency }
+        currency: { type: string, enum: [EUR, USD, MDL] }
+        deadlineAt: { type: string, format: date-time, description: 7 days after the win }
+        completedAt: { type: string, format: date-time, description: Absent until completed }
+        cancelledAt: { type: string, format: date-time, description: Absent unless cancelled }
+        overdueAt: { type: string, format: date-time, description: Set once when the order was still open at deadlineAt (DealOverdue) }
+        fee: { $ref: "#/components/schemas/OrderFee" }
+        checklist:
+          type: object
+          required: [steps, otherStepsDone, otherConfirmed]
+          properties:
+            steps:
+              type: array
+              items: { type: boolean }
+              minItems: 4
+              maxItems: 4
+              description: The caller's steps 1–4
+            confirmedAt: { type: string, format: date-time, description: The caller's confirmation; absent until then }
+            otherStepsDone: { type: integer, minimum: 0, maximum: 4 }
+            otherConfirmed: { type: boolean }
+        contact:
+          description: The other party's contact; null until the buyer fee is paid
+          nullable: true
+          type: object
+          required: [role, email, phone]
+          properties:
+            role: { type: string, enum: [buyer, seller] }
+            email: { type: string, format: email }
+            phone: { type: string, example: "+37369111222" }
+    OrderFee:
+      type: object
+      required: [status]
+      description: The seller gets only status.
+      properties:
+        status: { type: string, enum: [unpaid, pending, paid, failed, refunded], description: "refunded: paid after the order was cancelled, and given back" }
+        amount: { type: integer, format: int64, description: As charged, minor units of currency }
+        currency: { type: string, enum: [EUR, MDL] }
+        provider: { type: string, enum: [maib, paynet, mia] }
+        redirectUrl: { type: string, description: Where to pay a pending charge }
+        quoteEur: { type: integer, format: int64, description: "The fee in EUR minor units, while unpaid or failed (absent if rates are unavailable)" }
+    RatesResponse:
+      type: object
+      required: [date, source, mdlPer, mdlRoundTo]
+      properties:
+        date:
+          type: string
+          format: date
+          description: The day the official rates are for
+        source:
+          type: string
+          enum: [BNM]
+        mdlPer:
+          type: object
+          description: Lei per one unit of each currency (decimal string, 4 decimals)
+          required: [EUR, USD, MDL]
+          properties:
+            EUR: { type: string, pattern: '^[0-9]+\.[0-9]{4}$', example: "20.1454" }
+            USD: { type: string, pattern: '^[0-9]+\.[0-9]{4}$', example: "18.5843" }
+            MDL: { type: string, enum: ["1.0000"] }
+        mdlRoundTo:
+          type: integer
+          description: The approximate lei amount is rounded to this many lei
+          example: 100
     Notification:
       type: object
       required: [id, kind, role, auctionId, listingId, listingTitle, amount, currency, createdAt]
@@ -1494,7 +2364,7 @@ components:
             code:
               type: string
               description: Stable, for the frontend to switch on
-              enum: [bad_request, validation_failed, email_taken, phone_taken, invalid_credentials, invalid_code, already_verified, unauthenticated, forbidden, rate_limited, internal]
+              enum: [bad_request, validation_failed, email_taken, phone_taken, invalid_credentials, invalid_code, already_verified, unauthenticated, forbidden, rate_limited, internal, account_suspended, not_participant, thread_not_found, thread_closed, request_refused, not_current_buyer, no_next_bidder, invalid_state]
             message:
               type: string
               description: For people; may change

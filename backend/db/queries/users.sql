@@ -9,3 +9,8 @@ RETURNING *;
 -- name: GetUserByEmail :one
 SELECT * FROM users
 WHERE email = $1;
+
+-- name: SuspendUser :execrows
+-- Suspends the user until @until, or keeps a running suspension that lasts longer: a shorter
+-- suspension never cuts a longer one.
+UPDATE users SET suspended_until = GREATEST(suspended_until, @until::timestamptz) WHERE id = @id;
