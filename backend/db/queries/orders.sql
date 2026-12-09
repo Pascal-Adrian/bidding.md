@@ -1,11 +1,15 @@
 -- name: CreateOrder :one
--- One order per auction: a second AuctionWon for the same auction inserts nothing (no row).
+-- One open order per auction: a second AuctionWon for the same buyer inserts nothing (no
+-- row). After a back-out the old order is cancelled, so a second-chance buyer gets a new one.
 INSERT INTO orders (auction_id, listing_id, buyer_id, seller_id, price_minor, currency,
                     deadline_at, created_at, updated_at)
 VALUES (@auction_id, @listing_id, @buyer_id, @seller_id, @price_minor, @currency,
         @deadline_at, @created_at, @created_at)
-ON CONFLICT (auction_id) DO NOTHING
+ON CONFLICT (auction_id) WHERE status <> 'cancelled' DO NOTHING
 RETURNING *;
+
+-- name: GetOpenOrderByAuction :one
+SELECT * FROM orders WHERE auction_id = @auction_id AND status <> 'cancelled';
 
 -- name: GetOrderDetails :one
 -- The order with what the checkout page shows around it. The listing's title and category and
@@ -21,6 +25,8 @@ JOIN users s ON s.id = o.seller_id
 WHERE o.id = @id;
 
 -- name: GetOrderDetailsByAuction :one
+-- The newest order of the auction that @user_id is a party to: the seller sees the current
+-- one, a buyer who backed out still sees their cancelled order.
 SELECT sqlc.embed(o), l.title AS listing_title, l.category_id,
        b.email AS buyer_email, COALESCE(b.phone, '')::text AS buyer_phone,
        s.email AS seller_email, COALESCE(s.phone, '')::text AS seller_phone
@@ -28,7 +34,9 @@ FROM orders o
 JOIN listings l ON l.id = o.listing_id
 JOIN users b ON b.id = o.buyer_id
 JOIN users s ON s.id = o.seller_id
-WHERE o.auction_id = @auction_id;
+WHERE o.auction_id = @auction_id AND (o.buyer_id = @user_id OR o.seller_id = @user_id)
+ORDER BY o.created_at DESC, o.id DESC
+LIMIT 1;
 
 -- name: GetOrderByFeeRef :one
 SELECT * FROM orders WHERE fee_provider = @provider AND fee_ref = @ref;
@@ -40,18 +48,20 @@ UPDATE orders
 SET fee_status = 'pending', fee_minor = @fee_minor, fee_currency = @fee_currency,
     fee_provider = @provider, fee_ref = @ref, fee_redirect_url = @redirect_url,
     fee_charged_at = @now, updated_at = @now
-WHERE id = @id
+WHERE id = @id AND status = 'awaiting_fee'
   AND (fee_status IN ('unpaid', 'failed')
        OR (fee_status = 'pending' AND fee_charged_at < @expired_before::timestamptz))
 RETURNING *;
 
 -- name: SettleOrderFee :one
--- The provider's verdict on a pending charge. Paid opens the order (contacts, checklist).
+-- The provider's verdict on a pending charge. Paid opens the order (contacts, checklist),
+-- unless it was cancelled meanwhile (the fee is still recorded as paid).
 -- No row = no such pending charge (unknown, or settled already).
 UPDATE orders
 SET fee_status  = @fee_status::fee_status,
     fee_paid_at = CASE WHEN @fee_status::fee_status = 'paid' THEN @now::timestamptz END,
-    status      = CASE WHEN @fee_status::fee_status = 'paid' THEN 'in_progress'::order_status ELSE status END,
+    status      = CASE WHEN @fee_status::fee_status = 'paid' AND status = 'awaiting_fee'
+                       THEN 'in_progress'::order_status ELSE status END,
     updated_at  = @now
 WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status = 'pending'
 RETURNING *;
@@ -93,4 +103,12 @@ UPDATE orders
 SET status = 'completed', completed_at = @now, updated_at = @now
 WHERE id = @id AND status = 'in_progress'
   AND buyer_confirmed_at IS NOT NULL AND seller_confirmed_at IS NOT NULL
+RETURNING *;
+
+-- name: CancelOrder :one
+-- The buyer backed out: the open order of @buyer_id for the auction is cancelled (not a
+-- completed one). No row = nothing open to cancel.
+UPDATE orders
+SET status = 'cancelled', cancelled_at = @now, updated_at = @now
+WHERE auction_id = @auction_id AND buyer_id = @buyer_id AND status IN ('awaiting_fee', 'in_progress')
 RETURNING *;

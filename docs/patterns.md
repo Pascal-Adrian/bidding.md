@@ -21,7 +21,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications); search, audit planned |
-| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
+| Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md); negotiation offers, back-outs and second-chance offers with deadlines and endpoints, [ADR 0009](adr/0009-deals-after-bidding.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
 | Behavioral | Chain of Responsibility | `bidding`: bid validation chain (bidder verified → not the seller → auction open → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
@@ -875,12 +875,12 @@ holds the development payment simulator. The added auction method is
 
 | Facade role | Go type | Notes |
 |---|---|---|
-| Facade | `checkout.CheckoutFacade` | one method per user action: `Start`, `Order`, `PayFee`, `HandleWebhook`, `SetStep`, `Confirm` |
+| Facade | `checkout.CheckoutFacade` | one method per user action: `Start`, `Order`, `PayFee`, `HandleWebhook`, `SetStep`, `Confirm`, `BackOut` |
 | Subsystem | `checkout.PostgresRepository` (through `Repository`) | orders, both checklists (bits), contacts read from `users` read-only |
 | Subsystem | `catalog.Service` (through `FeeCalculator`) | the fee Strategy per category (Strategy section) |
 | Subsystem | `money.Converter` (through `Converter`) | price → EUR, fee → MDL, with BNM rates behind the caching Proxy |
 | Subsystem | `payment.Providers` | the family's Processor charges, its WebhookVerifier checks the callback (Abstract Factory section) |
-| Subsystem | `auction.Service` (through `Sales`) | `Sell`: AwaitingCompletion → Sold under the row lock, publishes `AuctionSold` (State section) |
+| Subsystem | `auction.Service` (through `Sales`) | `Sell`: AwaitingCompletion → Sold under the row lock, publishes `AuctionSold`; `BuyerBackOut`: → BuyerBackedOut (State section) |
 | Client | `checkout.Handler`, the `AuctionWon` subscriber | call the facade only |
 
 The facade owns small interfaces for the subsystems it uses. `cmd/api` plugs the real
@@ -950,6 +950,10 @@ fee Strategy:
   with a mismatching amount, or repeated, change nothing.
 - `TestChecklistAndConfirm`: step order, confirming too early, the first confirmation doesn't
   sell, the second does, a failed closing is retried, and completing is idempotent.
+- `TestBackOut`: only the buyer; the auction is told first (if it refuses, the order stays);
+  the order is cancelled with its contacts hidden and the fee kept; a second-chance buyer gets
+  a new order. `TestBuyerBackedOutEvent`: a moderator's back-out cancels the order through
+  the bus.
 
 `handler_test.go`, `TestHandler`: JSON shape (the seller sees only the fee status), 401, 403,
 404, 409 and 422, and a tampered webhook (400) against a genuine one (204).
@@ -1204,25 +1208,29 @@ through the real router.
 extended by a late bid, ended, then one of several deal outcomes (awaiting completion,
 negotiation when the reserve wasn't met, buyer backed out, second-chance offer to the next
 bidder, sold, unsold, relisted), or cancelled before it starts. Each operation (start, bid, end,
-sell, back out…) is allowed in only a few of them and does something different in each: a bid
-in an active auction may extend it, a bid after the end must be refused, `Sell` takes the
-winning bid in one state and a negotiated price in another. Written as `switch auction.Status`
+sell, back out, accept…) is allowed in only a few of them and does something different in each:
+a bid in an active auction may extend it, a bid after the end must be refused, `Accept` takes
+the other party's offer in a negotiation but only the offered bidder's word on a second-chance
+offer. Written as `switch auction.Status`
 in every operation, the rules end up spread over ten functions, and a new state means editing
 all of them.
 
 **Where:** `backend/internal/auction/state.go` (`State`, `refuseAll`, the twelve concrete
 states), `backend/internal/auction/domain.go` (`Auction`, the Context; `Details`, `Outcome`,
 `StateName`), `backend/internal/auction/events.go` (one event per transition),
-`backend/db/migrations/00011_auctions.sql` (`auctions.state`). Clients of the context:
-`backend/internal/auction/service.go` (`Advance`, `AcceptBid`), driven by
-`backend/internal/auction/scheduler.go`; `repository.go` stores the state name and rebuilds
-the state with `Restore`.
+`backend/db/migrations/00011_auctions.sql` (`auctions.state`) and
+`00017_auction_deals.sql` (the deal's offer, deadline and back-outs). Clients of the context:
+`backend/internal/auction/service.go` (`Advance`, `AcceptBid`, `BuyNow`, `Sell`, and the deal
+operations `MakeOffer`, `Accept`, `Decline`, `BackOut`, `BuyerBackOut`, `OfferSecondChance`,
+`MarkUnsold`), driven by `backend/internal/auction/scheduler.go`, `handler.go` (the deal
+endpoints) and checkout; `repository.go` stores the state name and rebuilds the state with
+`Restore`. The deal decisions are in [ADR 0009](adr/0009-deals-after-bidding.md).
 
 **How:**
 
 | State role | Go type | Notes |
 |---|---|---|
-| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MarkUnsold`, `Relist`, `Cancel`) hand the call to the current state |
+| Context | `*Auction` | holds `details Details`, `state State` and the recorded events; its public methods (`Start`, `OnBid`, `End`, `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MakeOffer`, `Accept`, `Decline`, `Expire`, `MarkUnsold`, `Relist`, `Cancel`, `BuyNow`, `OnBidsWithdrawn`) hand the call to the current state |
 | State | `State` interface | `Name()` plus one unexported method per operation, taking the context: `start(a *Auction, now time.Time) error` |
 | ConcreteState | `scheduled`, `active`, `extended`, `ended`, `awaitingCompletion`, `negotiation`, `buyerBackedOut`, `secondChanceOffer`, `unsold`, `sold`, `relisted`, `cancelled` | empty structs; each defines only the operations it allows |
 | default behaviour | `refuseAll`, embedded in every state | refuses every operation with `ErrInvalidTransition` |
@@ -1270,8 +1278,8 @@ as it was. Behaviour shared by several states lives in small functions, not in a
 moves `EndsAt` by 2 minutes and the auction to `extended`) and `endBidding`.
 
 Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, `AuctionEnded`,
-`AuctionWon`, `ReserveNotMet`, `BuyerBackedOut`, `SecondChanceOffered`, `AuctionSold`,
-`AuctionUnsold`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
+`AuctionWon`, `ReserveNotMet`, `NegotiationOfferMade`, `BuyerBackedOut`, `SecondChanceOffered`,
+`AuctionSold`, `AuctionUnsold` with its `Reason`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
 `TakeEvents()`, so the service publishes them only after the new state is committed.
 The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid)
 from the caller, and decides itself whether the hidden reserve was met
@@ -1288,10 +1296,12 @@ Active → Ended (buy-now, before the first bid) → AwaitingCompletion
 Active/Extended → Ended → AwaitingCompletion (reserve met or no reserve)
                         → Negotiation         (reserve not met)
                         → Unsold              (no bids)
-AwaitingCompletion → Sold | BuyerBackedOut
-BuyerBackedOut → SecondChanceOffer | Unsold (no next bidder)
-SecondChanceOffer → Sold | Unsold
-Negotiation → Sold (price ≥ high bid) | Unsold
+AwaitingCompletion → Sold (both confirmed in checkout) | BuyerBackedOut (moderator or buyer)
+Negotiation → Negotiation (offer / counter-offer ≥ high bid)
+            → AwaitingCompletion (the other party accepts; the seller may accept the high bid)
+            → Unsold (declined, 72 h passed, or closed by a moderator)
+BuyerBackedOut → SecondChanceOffer (moderator; next bidder who hasn't backed out) | Unsold
+SecondChanceOffer → AwaitingCompletion (that bidder accepts) | Unsold (declined, 48 h, closed)
 Unsold → Relisted
 Scheduled → Cancelled
 ```
@@ -1300,13 +1310,59 @@ Draft and pending review aren't here: review stays in `catalog` as `listings.sta
 auction is created when the listing is approved
 ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)). `Ended → Unsold` (no bids) and
 `BuyerBackedOut → Unsold` (nobody to offer it to) were added so no auction can get stuck.
+An agreed negotiation or an accepted second-chance offer goes back to `AwaitingCompletion`
+(not straight to `Sold`, as first planned) and records `AuctionWon` with the new buyer and
+price, so the same checkout runs for every deal, and a second-chance buyer can back out too
+([ADR 0009](adr/0009-deals-after-bidding.md)).
+
+The deal states show the other half of the pattern: the same operation does something
+different in each state. `accept` exists on `negotiation` and on `secondChanceOffer`:
+
+```go
+// negotiation: the party who didn't make the standing offer; without one, the seller
+// accepts the high bid.
+func (negotiation) accept(a *Auction, userID string, now time.Time) error {
+    d := a.details
+    if err := a.checkParty(userID); err != nil {
+        return err
+    }
+    price := d.Offer
+    switch {
+    case d.OfferBy == "" && userID != d.SellerID:
+        return fmt.Errorf("%w: there is no offer to accept", ErrInvalid)
+    case d.OfferBy == "":
+        price = d.Price
+    case d.OfferBy == userID:
+        return fmt.Errorf("%w: you can't accept your own offer", ErrInvalid)
+    }
+    win(a, price, now)
+    return nil
+}
+
+// secondChanceOffer: only the bidder it went to, at the offered price.
+func (secondChanceOffer) accept(a *Auction, userID string, now time.Time) error {
+    if userID != a.details.BuyerID {
+        return fmt.Errorf("%w: the offer went to another bidder", ErrNotParty)
+    }
+    win(a, a.details.Price, now)
+    return nil
+}
+```
+
+Both deal states have a deadline (`Details.DeadlineAt`: 72 h for a negotiation from the end,
+48 h for a second-chance offer from when it was sent). `expire` is refused before it and moves
+to `unsold` from it. The scheduler drives it like the start and the end: `ListAuctionsDue`
+also returns deals past their deadline, and `advance` calls `Expire`.
 
 A stored auction comes back through `Restore(details, stateName)`, which maps the name to its
 state value (`statesByName`) and records no event. Every change goes through
 `Repository.Change`, which locks the row, hands the context to the caller (`Service.Advance`:
 `Start`, then `End` + `Settle` once the deadline has come; `Service.AcceptBid`: `OnBid` +
-the bid; `Service.BuyNow`: `BuyNow` + `Settle`), and saves only if the auction changed (an
-early bid records no event but sets `HasBids`).
+the bid; `Service.BuyNow`: `BuyNow` + `Settle`; the deal operations, each one call), and saves
+only if the auction changed (an early bid records no event but sets `HasBids`).
+`OfferSecondChance` also reads, under the same lock, who backed out (`auction_backouts`, written
+with the back-out) and asks bidding for the best standing bid of anyone else
+(`Outcomes.NextBid`).
 
 Buy-now shows why the pattern pays off. It is one new operation, written only on `active`:
 `extended` always has a bid, so `refuseAll` already refuses it there, and every later state
@@ -1316,37 +1372,43 @@ price, records `AuctionEnded` with `BoughtNow`, and `Settle` takes it to `Awaiti
 as usual. No other state changed.
 
 The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
-end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), and every
-state after a deal was agreed has a buyer and a price.
+end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), every
+state after a deal was agreed has a buyer and a price, an offer exists only in negotiation,
+and a deadline exactly in negotiation and second_chance_offer.
 
 **Diagram:** `docs/diagrams/patterns/state.puml` (roles);
 `docs/diagrams/state/auction-lifecycle.puml` (state machine);
 `docs/diagrams/class/auction.puml` (package).
 
-**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 12 operations in
-all 12 states (144 cases). The 18 allowed calls must reach the expected state and record
+**Test:** `backend/internal/auction/state_test.go`: `TestTransitions` tries all 16 operations in
+all 12 states (192 cases). The 23 allowed calls must reach the expected state and record
 exactly the expected event (`bidsWithdrawn` on active: same state, no event); every other pair must fail with `ErrInvalidTransition` and leave
-the state, the details and the events unchanged. Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
+the state, the details and the events unchanged. `TestNegotiation` (offers both ways, counter-offers,
+own offer, below the high bid, another currency, strangers, declines), `TestDealDeadlines`
+(72 h / 48 h, refused a second early), `TestSecondChanceOffer` (only that bidder; accepting
+leads to checkout and that buyer can back out in turn). Also `TestNewScheduled`, `TestNewScheduledHasNoOutcome`, `TestBuyNow`,
 `TestBidsWithdrawnReopensBuyNow`, `TestStartTooEarly`,
 `TestOnBidAntiSniping` (early bid, exactly 2 minutes, last second, at/after the end, extending
 again), `TestEndAndSettle` (bid at / above / below the reserve, no bids, too early, bad bid),
-`TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (agreed
-price vs. negotiated price ≥ high bid), `TestOfferSecondChance` (not the backed-out buyer, not
+`TestNoReserveAlwaysSells`, `TestRestore`, `TestSellPrice` (only the
+agreed price), `TestOfferSecondChance` (not the backed-out buyer, not
 the seller). Driven end to end: `scheduler_test.go` (`TestSchedulerEndsAuctions`, a fake
 clock via `testing/synctest`: starts at `StartsAt`, ends at the possibly extended end, settles
-by the reserve) and `service_test.go` (`TestServiceLifecycle`, `TestBidAndEndAreSerialized` on
-Postgres).
+by the reserve) and `service_test.go` (`TestServiceLifecycle`, `TestServiceDeals`: negotiation
+→ accepted → buyer backs out → second chance to the next bidder → lapses through `Advance`;
+a moderator's back-out with nobody left → unsold; `TestBidAndEndAreSerialized`; on Postgres);
+`handler_test.go` (`TestHandler`: the deal endpoints and moderator actions over HTTP).
 
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review
-  states): fine for four states and three operations, but with 12 states × 12 operations the
-  rules of one state would be spread over ten functions.
+  states): fine for four states and three operations, but with 12 states × 16 operations the
+  rules of one state would be spread over fifteen functions.
 - *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
   arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
   state from data (`Settle`), so the table would need a function per cell, which is the State
   pattern without the types.
 - *One interface method per state, with no default*: each of the 12 types would have to
-  implement all 12 operations, about 125 refusal methods. Embedding `refuseAll` keeps each
+  implement all 16 operations, about 170 refusal methods. Embedding `refuseAll` keeps each
   state down to the operations it allows.
 
 ## Strategy — Behavioral

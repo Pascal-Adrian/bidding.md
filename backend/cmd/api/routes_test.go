@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
@@ -76,6 +77,8 @@ func testDeps() routerDeps {
 		Rates:         money.RatesHandler(money.NewCachedRates(fixedRates{}, time.Hour), discard),
 		// No repository: the route tests never reach one (auth or webhook verification answers first).
 		Checkout: checkout.NewHandler(checkout.NewCheckoutFacade(nil, nil, nil, payment.NewProviders(), nil, discard), discard),
+		// No repository either: RequireAuth / RequireRole answer first.
+		Auctions: auction.NewHandler(auction.NewService(nil, auction.NoBids{}, nil, discard), discard),
 	}
 }
 
@@ -128,6 +131,14 @@ func TestRoutes(t *testing.T) {
 		{name: "GET /api/admin/listings without session", method: http.MethodGet, path: "/api/admin/listings", wantStatus: http.StatusUnauthorized},
 		{name: "POST approve without session", method: http.MethodPost, path: "/api/admin/listings/abc/approve", wantStatus: http.StatusUnauthorized},
 		{name: "POST reject without session", method: http.MethodPost, path: "/api/admin/listings/abc/reject", wantStatus: http.StatusUnauthorized},
+		{name: "POST admin back-out without session", method: http.MethodPost, path: "/api/admin/auctions/abc/back-out", wantStatus: http.StatusUnauthorized},
+		{name: "POST admin second chance without session", method: http.MethodPost, path: "/api/admin/auctions/abc/second-chance", wantStatus: http.StatusUnauthorized},
+		{name: "POST admin unsold without session", method: http.MethodPost, path: "/api/admin/auctions/abc/unsold", wantStatus: http.StatusUnauthorized},
+		{name: "GET deal without session", method: http.MethodGet, path: "/api/auctions/abc/deal", wantStatus: http.StatusUnauthorized},
+		{name: "POST deal offer without session", method: http.MethodPost, path: "/api/auctions/abc/deal/offer", wantStatus: http.StatusUnauthorized},
+		{name: "POST deal accept without session", method: http.MethodPost, path: "/api/auctions/abc/deal/accept", wantStatus: http.StatusUnauthorized},
+		{name: "POST deal decline without session", method: http.MethodPost, path: "/api/auctions/abc/deal/decline", wantStatus: http.StatusUnauthorized},
+		{name: "POST order back-out without session", method: http.MethodPost, path: "/api/orders/abc/back-out", wantStatus: http.StatusUnauthorized},
 		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},

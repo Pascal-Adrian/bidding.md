@@ -30,6 +30,8 @@ type Repository interface {
 	Create(ctx context.Context, listingID string, startsAt, endsAt time.Time) (bool, error)
 	// ByListing returns the listing's auction, or ErrNotFound.
 	ByListing(ctx context.Context, listingID string) (*Auction, error)
+	// ByID returns the auction, or ErrNotFound. Not locked: for reading only.
+	ByID(ctx context.Context, id string) (*Auction, error)
 	// Change locks the auction (SELECT … FOR UPDATE), calls change and, if change returns nil
 	// and changed the auction, saves it, all in one transaction. It returns the
 	// auction with its recorded events, to publish after the commit. ErrNotFound if there is
@@ -37,6 +39,11 @@ type Repository interface {
 	Change(ctx context.Context, id string, change ChangeFunc) (*Auction, error)
 	// Due returns the auctions whose next deadline is at or before before, in any order.
 	Due(ctx context.Context, before time.Time) ([]Due, error)
+	// RecordBackOut stores that buyerID backed out of the auction, in the transaction q of the
+	// change that moved it to BuyerBackedOut.
+	RecordBackOut(ctx context.Context, q dbgen.DBTX, auctionID, buyerID string, byModerator bool, at time.Time) error
+	// BackedOut returns the buyers who backed out of the auction, read in transaction q.
+	BackedOut(ctx context.Context, q dbgen.DBTX, auctionID string) ([]string, error)
 }
 
 // DB is what the repository needs from Postgres: queries and transactions. *pgxpool.Pool,
@@ -88,6 +95,56 @@ func (r *PostgresRepository) ByListing(ctx context.Context, listingID string) (*
 		return nil, fmt.Errorf("auction: by listing: %w", err)
 	}
 	return toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor)
+}
+
+func (r *PostgresRepository) ByID(ctx context.Context, id string) (*Auction, error) {
+	aid, err := parseUUID(id)
+	if err != nil {
+		return nil, err
+	}
+	row, err := r.q.GetAuctionByID(ctx, aid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("auction: by id: %w", err)
+	}
+	return toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor)
+}
+
+func (r *PostgresRepository) RecordBackOut(ctx context.Context, q dbgen.DBTX, auctionID, buyerID string, byModerator bool, at time.Time) error {
+	aid, err := parseUUID(auctionID)
+	if err != nil {
+		return err
+	}
+	bid, err := parseUUID(buyerID)
+	if err != nil {
+		return err
+	}
+	err = dbgen.New(q).InsertAuctionBackout(ctx, dbgen.InsertAuctionBackoutParams{
+		AuctionID: aid, BuyerID: bid, ByModerator: byModerator,
+		BackedOutAt: pgtype.Timestamptz{Time: at, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("auction: record back-out: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) BackedOut(ctx context.Context, q dbgen.DBTX, auctionID string) ([]string, error) {
+	aid, err := parseUUID(auctionID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := dbgen.New(q).ListAuctionBackouts(ctx, aid)
+	if err != nil {
+		return nil, fmt.Errorf("auction: backed out: %w", err)
+	}
+	ids := make([]string, len(rows))
+	for i, id := range rows {
+		ids[i] = id.String()
+	}
+	return ids, nil
 }
 
 func (r *PostgresRepository) Change(ctx context.Context, id string, change ChangeFunc) (*Auction, error) {
@@ -142,10 +199,15 @@ func save(ctx context.Context, q *dbgen.Queries, a *Auction) error {
 	if err != nil {
 		return err
 	}
-	var buyer pgtype.UUID
+	var buyer, offerBy pgtype.UUID
 	if d.BuyerID != "" {
 		if buyer, err = parseUUID(d.BuyerID); err != nil {
 			return fmt.Errorf("auction: save: buyer: %w", err)
+		}
+	}
+	if d.OfferBy != "" {
+		if offerBy, err = parseUUID(d.OfferBy); err != nil {
+			return fmt.Errorf("auction: save: offer by: %w", err)
 		}
 	}
 	err = q.UpdateAuction(ctx, dbgen.UpdateAuctionParams{
@@ -157,6 +219,9 @@ func save(ctx context.Context, q *dbgen.Queries, a *Auction) error {
 		// NULL until bidding has ended (CHECK auctions_outcome_matches_state).
 		ReserveMet: pgtype.Bool{Bool: d.ReserveMet, Valid: biddingOver(a.State())},
 		HasBids:    d.HasBids,
+		OfferMinor: pgtype.Int8{Int64: d.Offer.Amount, Valid: d.OfferBy != ""},
+		OfferBy:    offerBy,
+		DeadlineAt: pgtype.Timestamptz{Time: d.DeadlineAt, Valid: !d.DeadlineAt.IsZero()},
 	})
 	if err != nil {
 		return fmt.Errorf("auction: save: %w", err)
@@ -191,6 +256,13 @@ func toAuction(row dbgen.Auction, sellerID pgtype.UUID, cur dbgen.CurrencyCode, 
 	}
 	if row.PriceMinor.Valid {
 		d.Price = money.Money{Amount: row.PriceMinor.Int64, Currency: c}
+	}
+	if row.OfferMinor.Valid {
+		d.Offer = money.Money{Amount: row.OfferMinor.Int64, Currency: c}
+		d.OfferBy = row.OfferBy.String()
+	}
+	if row.DeadlineAt.Valid {
+		d.DeadlineAt = row.DeadlineAt.Time.UTC()
 	}
 	a, err := Restore(d, StateName(row.State))
 	if err != nil {

@@ -18,12 +18,14 @@ import (
 // Status is where an order is. Stored in orders.status (enum order_status).
 //
 //	awaiting_fee → (buyer fee paid) → in_progress → (both confirmed) → completed
+//	awaiting_fee, in_progress → (the buyer backed out) → cancelled
 type Status string
 
 const (
 	StatusAwaitingFee Status = "awaiting_fee"
 	StatusInProgress  Status = "in_progress"
 	StatusCompleted   Status = "completed"
+	StatusCancelled   Status = "cancelled" // the buyer backed out; contacts hidden, fee kept
 )
 
 // FeeStatus is where the buyer fee is. Stored in orders.fee_status (enum fee_status).
@@ -118,6 +120,7 @@ type Order struct {
 	DeadlineAt  time.Time
 	CreatedAt   time.Time
 	CompletedAt time.Time // zero until completed
+	CancelledAt time.Time // zero unless the buyer backed out
 }
 
 // RoleOf returns the user's role in the order, or false if they are not a party to it.
@@ -193,12 +196,14 @@ type View struct {
 
 // Repository stores orders. PostgresRepository is the real one; facade tests use a fake.
 type Repository interface {
-	// CreateOrder inserts the order for o.AuctionID, or returns the existing one: an auction
-	// has one order, and a repeated AuctionWon changes nothing.
+	// CreateOrder inserts the order for o.AuctionID, or returns its open one: an auction has
+	// one open order, and a repeated AuctionWon changes nothing. After a cancellation a new
+	// AuctionWon (a second-chance buyer) gets a new order.
 	CreateOrder(ctx context.Context, o Order) (Order, error)
 	// Details and DetailsByAuction return ErrNotFound for an unknown order.
 	Details(ctx context.Context, id string) (Details, error)
-	DetailsByAuction(ctx context.Context, auctionID string) (Details, error)
+	// DetailsByAuction is the newest order of the auction that userID is a party to.
+	DetailsByAuction(ctx context.Context, auctionID, userID string) (Details, error)
 	// OrderByFeeRef finds the order whose charge has this provider ID; ErrNotFound if none.
 	OrderByFeeRef(ctx context.Context, provider payment.Provider, ref string) (Order, error)
 	// StartFee records a new pending charge (charged at now) while the fee is unpaid or failed,
@@ -214,6 +219,9 @@ type Repository interface {
 	SetStep(ctx context.Context, id string, role Role, n int, done bool, now time.Time) (Order, error)
 	Confirm(ctx context.Context, id string, role Role, now time.Time) (Order, error)
 	Complete(ctx context.Context, id string, now time.Time) (Order, error)
+	// Cancel cancels buyerID's open order for the auction (awaiting_fee or in_progress);
+	// ErrConflict if there is none.
+	Cancel(ctx context.Context, auctionID, buyerID string, now time.Time) (Order, error)
 }
 
 // FeeCalculator is the platform's fee schedule (catalog.Service.SaleFee, the Strategy per
@@ -227,10 +235,12 @@ type Converter interface {
 	Convert(ctx context.Context, m money.Money, to money.Currency) (money.Money, error)
 }
 
-// Sales closes the auction once the deal is done (auction.Service.Sell: AwaitingCompletion →
-// Sold, publishes AuctionSold).
+// Sales is the auction side of the deal (auction.Service): Sell closes it once the deal is done
+// (AwaitingCompletion → Sold, publishes AuctionSold); BuyerBackOut records that the buyer
+// withdrew (AwaitingCompletion → BuyerBackedOut, publishes BuyerBackedOut).
 type Sales interface {
 	Sell(ctx context.Context, auctionID string) error
+	BuyerBackOut(ctx context.Context, auctionID, buyerID string) error
 }
 
 var (
@@ -243,6 +253,8 @@ var (
 	ErrStepsIncomplete  = errors.New("checkout: finish the checklist before confirming")
 	ErrAlreadyConfirmed = errors.New("checkout: already confirmed")
 	ErrCompleted        = errors.New("checkout: the sale is completed")
+	// ErrCancelled: the buyer backed out of this order.
+	ErrCancelled = errors.New("checkout: the order is cancelled")
 	// ErrInvalidWebhook: a payment callback failed verification (signature or format).
 	ErrInvalidWebhook = errors.New("checkout: invalid payment webhook")
 )

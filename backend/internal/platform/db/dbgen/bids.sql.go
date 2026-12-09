@@ -63,6 +63,33 @@ func (q *Queries) GetHighBid(ctx context.Context, auctionID pgtype.UUID) (GetHig
 	return i, err
 }
 
+const getNextBid = `-- name: GetNextBid :one
+SELECT bidder_id, amount_minor FROM bids
+WHERE auction_id = $1 AND retracted_at IS NULL
+  AND NOT (bidder_id = ANY ($2::uuid[]))
+ORDER BY amount_minor DESC, placed_at, id
+LIMIT 1
+`
+
+type GetNextBidParams struct {
+	AuctionID pgtype.UUID
+	Exclude   []pgtype.UUID
+}
+
+type GetNextBidRow struct {
+	BidderID    pgtype.UUID
+	AmountMinor int64
+}
+
+// The best standing bid from a bidder not in @exclude (buyers who backed out, the seller): who
+// a second-chance offer goes to, at their highest bid. The earlier one on a tie.
+func (q *Queries) GetNextBid(ctx context.Context, arg GetNextBidParams) (GetNextBidRow, error) {
+	row := q.db.QueryRow(ctx, getNextBid, arg.AuctionID, arg.Exclude)
+	var i GetNextBidRow
+	err := row.Scan(&i.BidderID, &i.AmountMinor)
+	return i, err
+}
+
 const insertBid = `-- name: InsertBid :exec
 INSERT INTO bids (id, auction_id, bidder_id, amount_minor, placed_at)
 VALUES ($1, $2, $3, $4, $5)

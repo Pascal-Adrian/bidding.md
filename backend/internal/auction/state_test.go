@@ -59,8 +59,23 @@ var ops = map[string]func(a *Auction) error{
 	"settle": func(a *Auction) error { return a.Settle(a.Details().EndsAt) },
 	"sell":   func(a *Auction) error { return a.Sell(a.Details().Price, a.Details().EndsAt) },
 	"backOut": func(a *Auction) error {
-		return a.BackOut(a.Details().EndsAt)
+		return a.BackOut(false, a.Details().EndsAt)
 	},
+	// makeOffer: the seller asks for a little more than the high bid.
+	"makeOffer": func(a *Auction) error {
+		return a.MakeOffer(seller, eur(a.Details().Price.Amount+10_000), a.Details().EndsAt)
+	},
+	// accept: in a negotiation without an offer only the seller may (the high bid); a
+	// second-chance offer only by its bidder.
+	"accept": func(a *Auction) error {
+		who := a.Details().BuyerID
+		if a.State() == StateNegotiation {
+			who = seller
+		}
+		return a.Accept(who, a.Details().EndsAt)
+	},
+	"decline": func(a *Auction) error { return a.Decline(a.Details().BuyerID, a.Details().EndsAt) },
+	"expire":  func(a *Auction) error { return a.Expire(a.Details().DeadlineAt) },
 	"offerSecondChance": func(a *Auction) error {
 		return a.OfferSecondChance(nextBidder, money.Money{Amount: 1_100_000, Currency: money.EUR}, a.Details().EndsAt)
 	},
@@ -78,7 +93,8 @@ var ops = map[string]func(a *Auction) error{
 
 // lifecycleOps are the operations of the State interface, tried in every state.
 var lifecycleOps = []string{"start", "onBid", "end", "settle", "sell", "backOut",
-	"offerSecondChance", "markUnsold", "relist", "cancel", "buyNow", "bidsWithdrawn"}
+	"offerSecondChance", "markUnsold", "relist", "cancel", "buyNow", "bidsWithdrawn",
+	"makeOffer", "accept", "decline", "expire"}
 
 // pathTo is one way to reach each state from Scheduled.
 var pathTo = map[StateName][]string{
@@ -159,11 +175,16 @@ func TestTransitions(t *testing.T) {
 		{StateEnded, "settle"}:                     {StateAwaitingCompletion, "auction.won"},
 		{StateAwaitingCompletion, "sell"}:          {StateSold, "auction.sold"},
 		{StateAwaitingCompletion, "backOut"}:       {StateBuyerBackedOut, "auction.buyer_backed_out"},
-		{StateNegotiation, "sell"}:                 {StateSold, "auction.sold"},
+		{StateNegotiation, "makeOffer"}:            {StateNegotiation, "auction.negotiation_offer_made"},
+		{StateNegotiation, "accept"}:               {StateAwaitingCompletion, "auction.won"},
+		{StateNegotiation, "decline"}:              {StateUnsold, "auction.unsold"},
+		{StateNegotiation, "expire"}:               {StateUnsold, "auction.unsold"},
 		{StateNegotiation, "markUnsold"}:           {StateUnsold, "auction.unsold"},
 		{StateBuyerBackedOut, "offerSecondChance"}: {StateSecondChanceOffer, "auction.second_chance_offered"},
 		{StateBuyerBackedOut, "markUnsold"}:        {StateUnsold, "auction.unsold"},
-		{StateSecondChanceOffer, "sell"}:           {StateSold, "auction.sold"},
+		{StateSecondChanceOffer, "accept"}:         {StateAwaitingCompletion, "auction.won"},
+		{StateSecondChanceOffer, "decline"}:        {StateUnsold, "auction.unsold"},
+		{StateSecondChanceOffer, "expire"}:         {StateUnsold, "auction.unsold"},
 		{StateSecondChanceOffer, "markUnsold"}:     {StateUnsold, "auction.unsold"},
 		{StateUnsold, "relist"}:                    {StateRelisted, "auction.relisted"},
 		{StateActive, "buyNow"}:                    {StateEnded, "auction.ended"},
@@ -456,12 +477,7 @@ func TestSellPrice(t *testing.T) {
 	}{
 		{"winning bid", StateAwaitingCompletion, highBid, false},
 		{"not the winning bid", StateAwaitingCompletion, eur(highBid.Amount - 1), true},
-		{"negotiated above the high bid", StateNegotiation, eur(1_350_000), false},
-		{"negotiated at the high bid", StateNegotiation, lowBid, false},
-		{"negotiated below the high bid", StateNegotiation, eur(lowBid.Amount - 1), true},
-		{"negotiated in another currency", StateNegotiation, money.Money{Amount: 2_000_000, Currency: money.USD}, true},
-		{"second-chance offer", StateSecondChanceOffer, eur(1_100_000), false},
-		{"not the offer", StateSecondChanceOffer, highBid, true},
+		{"another currency", StateAwaitingCompletion, money.Money{Amount: highBid.Amount, Currency: money.USD}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -535,5 +551,167 @@ func TestBidsWithdrawnReopensBuyNow(t *testing.T) {
 	}
 	if err := a.BuyNow(highBidder, a.Details().StartsAt.Add(2*time.Hour)); err != nil {
 		t.Errorf("buy-now after the bids were withdrawn: %v", err)
+	}
+}
+
+// TestNegotiation: offers both ways between the seller and the high bidder (high bid €11 500,
+// reserve €12 000). Accepting sends the deal to checkout (AwaitingCompletion, AuctionWon);
+// declining ends it unsold. A refused step changes nothing.
+func TestNegotiation(t *testing.T) {
+	type step struct {
+		op, by  string
+		amount  money.Money
+		wantErr error
+	}
+	offer := func(by string, amount int64, err error) step { return step{"offer", by, eur(amount), err} }
+	accept := func(by string, err error) step { return step{"accept", by, money.Money{}, err} }
+	decline := func(by string, err error) step { return step{"decline", by, money.Money{}, err} }
+	tests := []struct {
+		name      string
+		steps     []step
+		wantState StateName
+		wantPrice int64 // after accepting
+	}{
+		{"seller accepts the high bid", []step{accept(seller, nil)}, StateAwaitingCompletion, lowBid.Amount},
+		{"high bidder can't accept without an offer", []step{accept(highBidder, ErrInvalid)}, StateNegotiation, 0},
+		{"bidder offers, seller accepts", []step{offer(highBidder, 1_180_000, nil), accept(seller, nil)}, StateAwaitingCompletion, 1_180_000},
+		{"seller asks, bidder accepts", []step{offer(seller, 1_200_000, nil), accept(highBidder, nil)}, StateAwaitingCompletion, 1_200_000},
+		{"a counter-offer replaces the offer", []step{offer(highBidder, 1_160_000, nil), offer(seller, 1_190_000, nil),
+			accept(seller, ErrInvalid), accept(highBidder, nil)}, StateAwaitingCompletion, 1_190_000},
+		{"own offer can't be accepted", []step{offer(highBidder, 1_160_000, nil), accept(highBidder, ErrInvalid)}, StateNegotiation, 0},
+		{"offer below the high bid", []step{offer(highBidder, lowBid.Amount-1, ErrInvalid)}, StateNegotiation, 0},
+		{"offer at the high bid", []step{offer(seller, lowBid.Amount, nil)}, StateNegotiation, 0},
+		{"offer in another currency", []step{{"offer", seller, money.Money{Amount: 1_200_000, Currency: money.USD}, ErrInvalid}}, StateNegotiation, 0},
+		{"another bidder can't offer", []step{offer(nextBidder, 1_300_000, ErrNotParty)}, StateNegotiation, 0},
+		{"another bidder can't accept", []step{offer(seller, 1_200_000, nil), accept(nextBidder, ErrNotParty)}, StateNegotiation, 0},
+		{"bidder declines", []step{decline(highBidder, nil)}, StateUnsold, 0},
+		{"seller declines an offer", []step{offer(highBidder, 1_160_000, nil), decline(seller, nil)}, StateUnsold, 0},
+		{"another bidder can't decline", []step{decline(nextBidder, ErrNotParty)}, StateNegotiation, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := auctionIn(t, StateNegotiation)
+			for i, st := range tt.steps {
+				before, state := a.Details(), a.State()
+				var err error
+				switch st.op {
+				case "offer":
+					err = a.MakeOffer(st.by, st.amount, endsAt.Add(time.Hour))
+				case "accept":
+					err = a.Accept(st.by, endsAt.Add(2*time.Hour))
+				case "decline":
+					err = a.Decline(st.by, endsAt.Add(2*time.Hour))
+				}
+				if !errors.Is(err, st.wantErr) {
+					t.Fatalf("step %d (%s by %s): err = %v, want %v", i, st.op, st.by, err, st.wantErr)
+				}
+				if err != nil && (a.Details() != before || a.State() != state) {
+					t.Fatalf("step %d: a refused step changed the auction", i)
+				}
+			}
+			if a.State() != tt.wantState {
+				t.Fatalf("state = %s, want %s", a.State(), tt.wantState)
+			}
+			events := a.TakeEvents()
+			if tt.wantState == StateNegotiation {
+				return
+			}
+			last := events[len(events)-1] // the step that decided
+			d := a.Details()
+			switch tt.wantState {
+			case StateAwaitingCompletion:
+				won, ok := last.(AuctionWon)
+				if !ok || won.BuyerID != highBidder || won.Amount != eur(tt.wantPrice) || d.Price != eur(tt.wantPrice) {
+					t.Errorf("event %+v, price %v; want AuctionWon to %s at %d", last, d.Price, highBidder, tt.wantPrice)
+				}
+				if d.OfferBy != "" || !d.DeadlineAt.IsZero() {
+					t.Errorf("offer %q / deadline %s left after accepting", d.OfferBy, d.DeadlineAt)
+				}
+			case StateUnsold:
+				unsold, ok := last.(AuctionUnsold)
+				if !ok || unsold.Reason != UnsoldDeclined || unsold.ByID != tt.steps[len(tt.steps)-1].by {
+					t.Errorf("event %+v, want AuctionUnsold declined by the last caller", last)
+				}
+			}
+		})
+	}
+}
+
+// TestDealDeadlines: a negotiation is open for 72 h after the end, a second-chance offer for
+// 48 h after it was sent; before that Expire is refused, from then on it is unsold.
+func TestDealDeadlines(t *testing.T) {
+	offeredAt := endsAt.Add(5 * time.Hour)
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) *Auction
+		want  time.Time
+	}{
+		{"negotiation", func(t *testing.T) *Auction { return auctionIn(t, StateNegotiation) }, endsAt.Add(NegotiationWindow)},
+		{"second-chance offer", func(t *testing.T) *Auction {
+			a := auctionIn(t, StateBuyerBackedOut)
+			if err := a.OfferSecondChance(nextBidder, eur(1_100_000), offeredAt); err != nil {
+				t.Fatal(err)
+			}
+			a.TakeEvents()
+			return a
+		}, offeredAt.Add(SecondChanceWindow)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := tt.setup(t)
+			state := a.State()
+			if got := a.Details().DeadlineAt; !got.Equal(tt.want) {
+				t.Fatalf("DeadlineAt = %s, want %s", got, tt.want)
+			}
+			if err := a.Expire(tt.want.Add(-time.Second)); !errors.Is(err, ErrTooEarly) || a.State() != state {
+				t.Fatalf("Expire early: %v, state %s; want ErrTooEarly", err, a.State())
+			}
+			if err := a.Expire(tt.want); err != nil || a.State() != StateUnsold {
+				t.Fatalf("Expire: %v, state %s; want unsold", err, a.State())
+			}
+			if u, ok := a.TakeEvents()[0].(AuctionUnsold); !ok || u.Reason != UnsoldExpired || !a.Details().DeadlineAt.IsZero() {
+				t.Errorf("event %+v, deadline %s; want AuctionUnsold expired, no deadline", u, a.Details().DeadlineAt)
+			}
+		})
+	}
+}
+
+// TestSecondChanceOffer: only the next bidder answers it; accepting goes to checkout at the
+// offered price, and that buyer can back out in turn.
+func TestSecondChanceOffer(t *testing.T) {
+	offered := func(t *testing.T) *Auction {
+		a := auctionIn(t, StateBuyerBackedOut)
+		if err := a.OfferSecondChance(nextBidder, eur(1_100_000), endsAt); err != nil {
+			t.Fatal(err)
+		}
+		a.TakeEvents()
+		return a
+	}
+
+	a := offered(t)
+	for _, who := range []string{highBidder, seller} {
+		if err := a.Accept(who, endsAt); !errors.Is(err, ErrNotParty) {
+			t.Errorf("accept by %s: %v, want ErrNotParty", who, err)
+		}
+		if err := a.Decline(who, endsAt); !errors.Is(err, ErrNotParty) {
+			t.Errorf("decline by %s: %v, want ErrNotParty", who, err)
+		}
+	}
+	if err := a.Accept(nextBidder, endsAt); err != nil || a.State() != StateAwaitingCompletion {
+		t.Fatalf("accept: %v, state %s", err, a.State())
+	}
+	if won, ok := a.TakeEvents()[0].(AuctionWon); !ok || won.BuyerID != nextBidder || won.Amount != eur(1_100_000) {
+		t.Errorf("event %+v, want AuctionWon to the next bidder at the offer", won)
+	}
+	if err := a.BackOut(true, endsAt); err != nil || a.State() != StateBuyerBackedOut {
+		t.Fatalf("second buyer backs out: %v, state %s", err, a.State())
+	}
+	if b, ok := a.TakeEvents()[0].(BuyerBackedOut); !ok || b.BuyerID != nextBidder || !b.ByModerator {
+		t.Errorf("event %+v, want BuyerBackedOut of the next bidder by a moderator", b)
+	}
+
+	a = offered(t)
+	if err := a.Decline(nextBidder, endsAt); err != nil || a.State() != StateUnsold {
+		t.Fatalf("decline: %v, state %s", err, a.State())
 	}
 }

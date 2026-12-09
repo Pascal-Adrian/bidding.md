@@ -66,7 +66,8 @@ The `checkout` module coordinates the sale behind one Facade (`checkout.Checkout
   (frontend step).
 - **Not handled yet:**
   - the 7-day deadline (no overdue handling; messaging and moderation come later);
-  - the buyer backing out (`BuyerBackedOut`, moderator action);
+  - ~~the buyer backing out~~: done in [ADR 0009](0009-deals-after-bidding.md) (the order is
+    cancelled on `BuyerBackedOut`; a second-chance buyer gets a new order);
   - refunds (the `Refunder` exists but nothing calls it).
 - With the mock providers, a restart forgets pending charges; the 30-minute reuse window limits
   that to one retry by the buyer.

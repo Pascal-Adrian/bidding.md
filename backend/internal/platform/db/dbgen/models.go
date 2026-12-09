@@ -598,6 +598,7 @@ const (
 	OrderStatusAwaitingFee OrderStatus = "awaiting_fee"
 	OrderStatusInProgress  OrderStatus = "in_progress"
 	OrderStatusCompleted   OrderStatus = "completed"
+	OrderStatusCancelled   OrderStatus = "cancelled"
 )
 
 func (e *OrderStatus) Scan(src interface{}) error {
@@ -732,6 +733,16 @@ type Auction struct {
 	CreatedAt  pgtype.Timestamptz
 	UpdatedAt  pgtype.Timestamptz
 	HasBids    bool
+	OfferMinor pgtype.Int8
+	OfferBy    pgtype.UUID
+	DeadlineAt pgtype.Timestamptz
+}
+
+type AuctionBackout struct {
+	AuctionID   pgtype.UUID
+	BuyerID     pgtype.UUID
+	ByModerator bool
+	BackedOutAt pgtype.Timestamptz
 }
 
 type Bid struct {
@@ -854,6 +865,7 @@ type Order struct {
 	CreatedAt         pgtype.Timestamptz
 	UpdatedAt         pgtype.Timestamptz
 	CompletedAt       pgtype.Timestamptz
+	CancelledAt       pgtype.Timestamptz
 }
 
 type Session struct {

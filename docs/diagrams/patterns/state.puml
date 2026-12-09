@@ -19,8 +19,12 @@ class Auction <<Context>> {
   +End(now, o Outcome) error
   +Settle(now) error
   +Sell(price money.Money, now) error
-  +BackOut(now) error
+  +BackOut(byModerator, now) error
   +OfferSecondChance(bidderID, amount, now) error
+  +MakeOffer(byID, amount, now) error
+  +Accept(userID, now) error
+  +Decline(userID, now) error
+  +Expire(now) error
   +MarkUnsold(now) error
   +Relist(now) error
   +Cancel(now) error
@@ -44,8 +48,12 @@ interface State <<interface>> <<State>> {
   -end(a, now, o) error
   -settle(a, now) error
   -sell(a, price, now) error
-  -backOut(a, now) error
+  -backOut(a, byModerator, now) error
   -offerSecondChance(a, bidderID, amount, now) error
+  -makeOffer(a, byID, amount, now) error
+  -accept(a, userID, now) error
+  -decline(a, userID, now) error
+  -expire(a, now) error
   -markUnsold(a, now) error
   -relist(a, now) error
   -cancel(a, now) error
@@ -80,7 +88,10 @@ package "ConcreteStates (only the operations each one allows)" {
     -backOut()
   }
   class negotiation {
-    -sell()
+    -makeOffer()
+    -accept()
+    -decline()
+    -expire()
     -markUnsold()
   }
   class buyerBackedOut {
@@ -88,7 +99,9 @@ package "ConcreteStates (only the operations each one allows)" {
     -markUnsold()
   }
   class secondChanceOffer {
-    -sell()
+    -accept()
+    -decline()
+    -expire()
     -markUnsold()
   }
   class unsold {
@@ -98,6 +111,12 @@ package "ConcreteStates (only the operations each one allows)" {
   class relisted
   class cancelled
 }
+note bottom of negotiation
+  accept on negotiation: the other party's offer
+  (or the high bid, by the seller); on
+  secondChanceOffer: only its bidder.
+  Same operation, different behaviour per state.
+end note
 note bottom of refuseAll
   embedded in every concrete state; a state's own
   method shadows the embedded one (method promotion)

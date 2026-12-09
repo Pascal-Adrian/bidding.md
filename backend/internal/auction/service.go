@@ -9,20 +9,27 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
-// Outcomes reads the result of bidding when an auction ends. It is called while the auction
-// row is locked, with q in that transaction; every bid takes the same lock (AcceptBid), so no
-// bid can be placed after the high bid was read. The bidding module implements it; until it
-// exists, NoBids does.
+// Outcomes reads the result of bidding. It is called while the auction row is locked, with q
+// in that transaction; every bid takes the same lock (AcceptBid), so no bid can be placed
+// after the high bid was read. The bidding module implements it; NoBids is the stand-in.
 type Outcomes interface {
+	// HighBid is the standing high bid (the auction ends, a bid is retracted).
 	HighBid(ctx context.Context, q dbgen.DBTX, auctionID string) (Outcome, error)
+	// NextBid is the best standing bid from a bidder not in exclude: who a second-chance
+	// offer goes to. An empty Outcome if there is none.
+	NextBid(ctx context.Context, q dbgen.DBTX, auctionID string, exclude []string) (Outcome, error)
 }
 
-// NoBids is the Outcomes used until the bidding module exists: every auction ends without bids.
+// NoBids is an Outcomes for auctions without bids (tests, and before bidding is wired).
 type NoBids struct{}
 
 func (NoBids) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return Outcome{}, nil }
+func (NoBids) NextBid(context.Context, dbgen.DBTX, string, []string) (Outcome, error) {
+	return Outcome{}, nil
+}
 
 // Locked is the auction as a PlaceFunc sees it: its details and state while its row is
 // locked, and At, the time taken after the lock.
@@ -85,7 +92,8 @@ func (s *Service) Due(ctx context.Context, before time.Time) ([]Due, error) {
 }
 
 // Advance moves the auction past a deadline that has come: Scheduled → Active from StartsAt,
-// Active/Extended → Ended → settled from EndsAt (the hidden reserve is evaluated by End). It
+// Active/Extended → Ended → settled from EndsAt (the hidden reserve is evaluated by End), and
+// Negotiation/SecondChanceOffer → Unsold from DeadlineAt. It
 // returns the auction's next deadline, or the zero time when it has none left. Calling it
 // early, or again, changes nothing and returns the deadline, so a timer that fires before an
 // anti-sniping extension was known simply re-arms for the new end.
@@ -130,6 +138,15 @@ func advance(a *Auction, now time.Time, highBid func() (Outcome, error)) (time.T
 			return time.Time{}, err
 		}
 		if err := a.Settle(now); err != nil {
+			return time.Time{}, err
+		}
+	}
+	switch a.State() { // a negotiation (just settled, maybe) or a second-chance offer lapses
+	case StateNegotiation, StateSecondChanceOffer:
+		if now.Before(a.details.DeadlineAt) {
+			return a.details.DeadlineAt, nil
+		}
+		if err := a.Expire(now); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -187,17 +204,177 @@ func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record 
 // seller have both confirmed the handover): AwaitingCompletion → Sold, publishing AuctionSold.
 // Selling an auction that is already sold does nothing, so a caller can retry after a failure.
 func (s *Service) Sell(ctx context.Context, auctionID string) error {
-	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	_, err := s.change(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
 		if a.State() == StateSold {
 			return nil
 		}
 		return a.Sell(a.details.Price, s.now())
 	})
+	return err
+}
+
+// Role is a user's side of a deal.
+type Role string
+
+const (
+	RoleSeller Role = "seller"
+	// RoleBuyer is the high bidder in a negotiation, the bidder a second-chance offer went to,
+	// and the buyer after a win.
+	RoleBuyer Role = "buyer"
+)
+
+// Deal is an auction after bidding as one of its parties sees it (Role is empty for a
+// moderator's action). Details holds the hidden reserve: callers must not show it.
+type Deal struct {
+	Details
+	State StateName
+	Role  Role
+}
+
+// Deal returns the deal of an auction whose bidding is over, for its seller or its current
+// buyer (ErrNotFound for anyone else, and before the end).
+func (s *Service) Deal(ctx context.Context, auctionID, userID string) (Deal, error) {
+	a, err := s.repo.ByID(ctx, auctionID)
 	if err != nil {
-		return err
+		return Deal{}, err
+	}
+	d := Deal{Details: a.Details(), State: a.State()}
+	switch {
+	case !biddingOver(d.State) || userID == "":
+		return Deal{}, ErrNotFound
+	case userID == d.SellerID:
+		d.Role = RoleSeller
+	case userID == d.BuyerID:
+		d.Role = RoleBuyer
+	default:
+		return Deal{}, ErrNotFound
+	}
+	return d, nil
+}
+
+// MakeOffer is an offer or counter-offer in a negotiation, by the seller or the high bidder,
+// in the listing's currency (ErrInvalid otherwise).
+func (s *Service) MakeOffer(ctx context.Context, auctionID, userID string, amount money.Money) (Deal, error) {
+	return s.dealChange(ctx, auctionID, userID, func(a *Auction, now time.Time) error {
+		return a.MakeOffer(userID, amount, now)
+	})
+}
+
+// Accept agrees to the standing offer of a negotiation, or to a second-chance offer:
+// → AwaitingCompletion (AuctionWon; checkout starts the order).
+func (s *Service) Accept(ctx context.Context, auctionID, userID string) (Deal, error) {
+	return s.dealChange(ctx, auctionID, userID, func(a *Auction, now time.Time) error {
+		return a.Accept(userID, now)
+	})
+}
+
+// Decline walks away from a negotiation or a second-chance offer: → Unsold.
+func (s *Service) Decline(ctx context.Context, auctionID, userID string) (Deal, error) {
+	return s.dealChange(ctx, auctionID, userID, func(a *Auction, now time.Time) error {
+		return a.Decline(userID, now)
+	})
+}
+
+// BackOut is a moderator marking the buyer as backed out: AwaitingCompletion → BuyerBackedOut.
+func (s *Service) BackOut(ctx context.Context, auctionID string) (Deal, error) {
+	return s.backOut(ctx, auctionID, "")
+}
+
+// BuyerBackOut is the buyer withdrawing from a won deal (the checkout module calls it).
+// ErrNotParty if buyerID isn't the auction's buyer.
+func (s *Service) BuyerBackOut(ctx context.Context, auctionID, buyerID string) error {
+	_, err := s.backOut(ctx, auctionID, buyerID)
+	return err
+}
+
+// backOut records the back-out with the transition, so the buyer never gets a second-chance
+// offer for this auction. buyerID "" = by a moderator.
+func (s *Service) backOut(ctx context.Context, auctionID, buyerID string) (Deal, error) {
+	return s.changeDeal(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		if buyerID != "" && (a.State() != StateAwaitingCompletion || buyerID != a.details.BuyerID) {
+			if a.State() == StateAwaitingCompletion {
+				return ErrNotParty
+			}
+			return a.refuse("back out of")
+		}
+		now := s.now()
+		if err := a.BackOut(buyerID == "", now); err != nil {
+			return err
+		}
+		return s.repo.RecordBackOut(ctx, q, a.details.ID, a.details.BuyerID, buyerID == "", now)
+	})
+}
+
+// OfferSecondChance is a moderator offering the car to the next bidder after a back-out: the
+// best standing bid from someone who hasn't backed out of this auction, at that bid.
+// ErrNoNextBidder if there is nobody left; the moderator then marks it unsold.
+func (s *Service) OfferSecondChance(ctx context.Context, auctionID string) (Deal, error) {
+	return s.changeDeal(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		if a.State() != StateBuyerBackedOut {
+			return a.refuse("offer a second chance on")
+		}
+		exclude, err := s.repo.BackedOut(ctx, q, a.details.ID)
+		if err != nil {
+			return err
+		}
+		next, err := s.outcomes.NextBid(ctx, q, a.details.ID, append(exclude, a.details.SellerID))
+		if err != nil {
+			return fmt.Errorf("auction: read the next bid: %w", err)
+		}
+		if next.HighBidderID == "" {
+			return ErrNoNextBidder
+		}
+		return a.OfferSecondChance(next.HighBidderID, next.HighBid, s.now())
+	})
+}
+
+// MarkUnsold is a moderator closing a deal without a sale (Negotiation, BuyerBackedOut,
+// SecondChanceOffer → Unsold).
+func (s *Service) MarkUnsold(ctx context.Context, auctionID string) (Deal, error) {
+	return s.changeDeal(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+		return a.MarkUnsold(s.now())
+	})
+}
+
+// dealChange runs a party's deal operation and returns the deal as that party now sees it
+// (after accepting a second-chance offer or declining, still the same party).
+func (s *Service) dealChange(ctx context.Context, auctionID, userID string, op func(a *Auction, now time.Time) error) (Deal, error) {
+	var role Role
+	a, err := s.change(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+		switch userID {
+		case "":
+			return ErrNotParty
+		case a.details.SellerID:
+			role = RoleSeller
+		default:
+			role = RoleBuyer
+		}
+		return op(a, s.now())
+	})
+	if err != nil {
+		return Deal{}, err
+	}
+	return Deal{Details: a.Details(), State: a.State(), Role: role}, nil
+}
+
+// change runs fn on the locked auction (Repository.Change) and publishes its events after the
+// commit.
+func (s *Service) change(ctx context.Context, auctionID string, fn ChangeFunc) (*Auction, error) {
+	a, err := s.repo.Change(ctx, auctionID, fn)
+	if err != nil {
+		return nil, err
 	}
 	s.publish(ctx, a.TakeEvents())
-	return nil
+	return a, nil
+}
+
+// changeDeal is change for a moderator's action: the result as a Deal without a Role.
+func (s *Service) changeDeal(ctx context.Context, auctionID string, fn ChangeFunc) (Deal, error) {
+	a, err := s.change(ctx, auctionID, fn)
+	if err != nil {
+		return Deal{}, err
+	}
+	return Deal{Details: a.Details(), State: a.State()}, nil
 }
 
 // AcceptRetraction is how a bid is retracted (the bidding module calls it). With the auction

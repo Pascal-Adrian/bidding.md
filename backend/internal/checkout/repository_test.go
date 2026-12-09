@@ -96,7 +96,7 @@ func TestPostgresRepository(t *testing.T) {
 		t.Errorf("second CreateOrder for the auction: %s, %v; want the same order", again.ID, err)
 	}
 
-	d, err := repo.DetailsByAuction(ctx, f.auctionID)
+	d, err := repo.DetailsByAuction(ctx, f.auctionID, f.seller)
 	if err != nil || d.ID != o.ID || d.ListingTitle != "2018 Skoda Octavia" || d.CategoryID == 0 ||
 		d.Buyer.Email != f.buyerEmail || d.Buyer.Phone == "" || d.Seller.Phone != "" {
 		t.Errorf("DetailsByAuction = %+v, %v", d, err)
@@ -208,3 +208,56 @@ func TestOrdersConstraints(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// TestPostgresCancel: a cancelled order frees the auction for a new one; each party finds the
+// newest order they are in.
+func TestPostgresCancel(t *testing.T) {
+	tx := newTestTx(t)
+	repo := NewPostgresRepository(tx)
+	f := insertFixture(t, tx)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+	newOrder := func(buyer string, at time.Time) Order {
+		t.Helper()
+		o, err := repo.CreateOrder(ctx, Order{AuctionID: f.auctionID, ListingID: f.listingID, BuyerID: buyer,
+			SellerID: f.seller, Price: money.Money{Amount: 1_000_000, Currency: money.EUR}, DeadlineAt: at.Add(DealDeadline), CreatedAt: at})
+		if err != nil {
+			t.Fatalf("CreateOrder: %v", err)
+		}
+		return o
+	}
+	first := newOrder(f.buyer, at)
+	if _, err := repo.Cancel(ctx, f.auctionID, f.seller, at); !errors.Is(err, ErrConflict) {
+		t.Errorf("cancel for someone who isn't the buyer: %v, want ErrConflict", err)
+	}
+	c, err := repo.Cancel(ctx, f.auctionID, f.buyer, at.Add(time.Hour))
+	if err != nil || c.Status != StatusCancelled || !c.CancelledAt.Equal(at.Add(time.Hour)) {
+		t.Fatalf("Cancel = %+v, %v", c, err)
+	}
+	if _, err := repo.Cancel(ctx, f.auctionID, f.buyer, at); !errors.Is(err, ErrConflict) {
+		t.Errorf("cancelling twice: %v, want ErrConflict", err)
+	}
+	fee := Fee{Amount: money.Money{Amount: 5000, Currency: money.EUR}, Provider: payment.MAIB, Ref: "x", RedirectURL: "u"}
+	if _, err := repo.StartFee(ctx, first.ID, fee, at); !errors.Is(err, ErrConflict) {
+		t.Errorf("charging a cancelled order: %v, want ErrConflict", err)
+	}
+
+	var nextBuyer string
+	if err := tx.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id::text`,
+		"checkout-next-"+strings.ToLower(rand.Text())+"@example.md").Scan(&nextBuyer); err != nil {
+		t.Fatal(err)
+	}
+	second := newOrder(nextBuyer, at.Add(2*time.Hour))
+	if second.ID == first.ID {
+		t.Fatal("the second-chance buyer got the cancelled order")
+	}
+	if again := newOrder(nextBuyer, at.Add(3*time.Hour)); again.ID != second.ID {
+		t.Errorf("a repeated AuctionWon made another open order")
+	}
+	if d, err := repo.DetailsByAuction(ctx, f.auctionID, f.seller); err != nil || d.ID != second.ID {
+		t.Errorf("seller finds %s, %v; want the new order", d.ID, err)
+	}
+	if d, err := repo.DetailsByAuction(ctx, f.auctionID, f.buyer); err != nil || d.ID != first.ID || d.Status != StatusCancelled {
+		t.Errorf("old buyer finds %s (%s), %v; want their cancelled order", d.ID, d.Status, err)
+	}
+}

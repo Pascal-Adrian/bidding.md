@@ -36,9 +36,12 @@ func (r *PostgresRepository) CreateOrder(ctx context.Context, o Order) (Order, e
 		PriceMinor: o.Price.Amount, Currency: dbgen.CurrencyCode(o.Price.Currency),
 		DeadlineAt: timestamptz(o.DeadlineAt), CreatedAt: timestamptz(o.CreatedAt),
 	})
-	if errors.Is(err, pgx.ErrNoRows) { // ON CONFLICT DO NOTHING: the auction has its order
-		d, err := r.DetailsByAuction(ctx, o.AuctionID)
-		return d.Order, err
+	if errors.Is(err, pgx.ErrNoRows) { // ON CONFLICT DO NOTHING: the auction has an open order
+		open, err := r.q.GetOpenOrderByAuction(ctx, ids[0])
+		if err != nil {
+			return Order{}, notFound(err, "open order by auction")
+		}
+		return toOrder(open), nil
 	}
 	if err != nil {
 		return Order{}, fmt.Errorf("checkout: create order: %w", err)
@@ -58,16 +61,28 @@ func (r *PostgresRepository) Details(ctx context.Context, id string) (Details, e
 	return toDetails(dbgen.GetOrderDetailsByAuctionRow(row)), nil
 }
 
-func (r *PostgresRepository) DetailsByAuction(ctx context.Context, auctionID string) (Details, error) {
-	uid, err := parseUUID(auctionID)
+func (r *PostgresRepository) DetailsByAuction(ctx context.Context, auctionID, userID string) (Details, error) {
+	ids, err := parseUUIDs(auctionID, userID)
 	if err != nil {
 		return Details{}, err
 	}
-	row, err := r.q.GetOrderDetailsByAuction(ctx, uid)
+	row, err := r.q.GetOrderDetailsByAuction(ctx, dbgen.GetOrderDetailsByAuctionParams{AuctionID: ids[0], UserID: ids[1]})
 	if err != nil {
 		return Details{}, notFound(err, "details by auction")
 	}
 	return toDetails(row), nil
+}
+
+func (r *PostgresRepository) Cancel(ctx context.Context, auctionID, buyerID string, now time.Time) (Order, error) {
+	ids, err := parseUUIDs(auctionID, buyerID)
+	if err != nil {
+		return Order{}, ErrConflict // no such order to cancel
+	}
+	row, err := r.q.CancelOrder(ctx, dbgen.CancelOrderParams{AuctionID: ids[0], BuyerID: ids[1], Now: timestamptz(now)})
+	if err != nil {
+		return Order{}, conflict(err, "cancel")
+	}
+	return toOrder(row), nil
 }
 
 func (r *PostgresRepository) OrderByFeeRef(ctx context.Context, provider payment.Provider, ref string) (Order, error) {
@@ -174,6 +189,7 @@ func toOrder(row dbgen.Order) Order {
 		BuyerSteps: Steps(row.BuyerSteps), SellerSteps: Steps(row.SellerSteps),
 		BuyerConfirmedAt: timeOf(row.BuyerConfirmedAt), SellerConfirmedAt: timeOf(row.SellerConfirmedAt),
 		DeadlineAt: timeOf(row.DeadlineAt), CreatedAt: timeOf(row.CreatedAt), CompletedAt: timeOf(row.CompletedAt),
+		CancelledAt: timeOf(row.CancelledAt),
 	}
 	if row.FeeMinor.Valid {
 		o.Fee.Amount = money.Money{Amount: row.FeeMinor.Int64, Currency: money.Currency(row.FeeCurrency.CurrencyCode)}

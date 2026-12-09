@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/go-chi/httplog/v3"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/checkout"
@@ -30,6 +31,7 @@ type routerDeps struct {
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
 	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids
+	Auctions      *auction.Handler      // /api/auctions/{auctionID}/deal/*, /api/admin/auctions/*
 	Notifications *notification.Handler // /api/notifications
 	Media         http.Handler          // /media/* (uploaded photos from local disk storage)
 	WS            http.Handler          // GET /ws (live auction updates); the *ws.Hub in production
@@ -167,6 +169,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			bidRoutes(r, deps)
 			notificationRoutes(r, deps)
 			checkoutRoutes(r, deps)
+			dealRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
 	})
@@ -273,11 +276,24 @@ func checkoutRoutes(r chi.Router, deps routerDeps) {
 		r.With(jsonOnly).Post("/fee", deps.Checkout.PayFee)
 		r.With(jsonOnly).Put("/steps/{step}", deps.Checkout.SetStep)
 		r.Post("/confirm", deps.Checkout.Confirm)
+		r.Post("/back-out", deps.Checkout.BackOut)
 	})
 	r.Post("/payments/{provider}/webhook", deps.Checkout.Webhook)
 	if deps.DevPayments != nil {
 		r.With(jsonOnly).Post("/dev/payments/{provider}/{ref}/complete", deps.DevPayments.ServeHTTP)
 	}
+}
+
+// dealRoutes registers the deal after bidding: the negotiation and the second-chance offer
+// (their parties only; the service checks who may do what).
+func dealRoutes(r chi.Router, deps routerDeps) {
+	r.Route("/auctions/{auctionID}/deal", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Get("/", deps.Auctions.Deal)
+		r.With(middleware.AllowContentType("application/json")).Post("/offer", deps.Auctions.Offer)
+		r.Post("/accept", deps.Auctions.Accept)
+		r.Post("/decline", deps.Auctions.Decline)
+	})
 }
 
 // notificationRoutes registers /api/notifications (logged-in users, their own only).
@@ -297,6 +313,12 @@ func adminRoutes(r chi.Router, deps routerDeps) {
 		r.Get("/", deps.Catalog.ReviewQueue)
 		r.Post("/{listingID}/approve", deps.Catalog.Approve)
 		r.With(middleware.AllowContentType("application/json")).Post("/{listingID}/reject", deps.Catalog.Reject)
+	})
+	r.Route("/admin/auctions/{auctionID}", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
+		r.Post("/back-out", deps.Auctions.AdminBackOut)
+		r.Post("/second-chance", deps.Auctions.AdminSecondChance)
+		r.Post("/unsold", deps.Auctions.AdminUnsold)
 	})
 }
 

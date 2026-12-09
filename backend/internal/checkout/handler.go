@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
@@ -39,6 +40,7 @@ type orderResponse struct {
 	Currency     string            `json:"currency"`
 	DeadlineAt   time.Time         `json:"deadlineAt"`
 	CompletedAt  time.Time         `json:"completedAt,omitzero"`
+	CancelledAt  time.Time         `json:"cancelledAt,omitzero"`
 	Fee          feeResponse       `json:"fee"`
 	Checklist    checklistResponse `json:"checklist"`
 	Contact      *contactResponse  `json:"contact"` // null until the buyer fee is paid
@@ -73,7 +75,7 @@ func toOrderResponse(v View) orderResponse {
 	resp := orderResponse{
 		ID: o.ID, AuctionID: o.AuctionID, ListingID: o.ListingID, ListingTitle: v.ListingTitle,
 		Role: v.Role, Status: o.Status, Price: o.Price.Amount, Currency: string(o.Price.Currency),
-		DeadlineAt: o.DeadlineAt, CompletedAt: o.CompletedAt,
+		DeadlineAt: o.DeadlineAt, CompletedAt: o.CompletedAt, CancelledAt: o.CancelledAt,
 		Fee: feeResponse{Status: o.Fee.Status},
 		Checklist: checklistResponse{Steps: v.Steps.List(), ConfirmedAt: v.ConfirmedAt,
 			OtherStepsDone: v.OtherSteps, OtherConfirmed: v.OtherConfirmed},
@@ -157,6 +159,16 @@ func (h *Handler) SetStep(w http.ResponseWriter, r *http.Request) {
 	h.respond(w, r, v, err)
 }
 
+// BackOut handles POST /api/orders/{orderID}/back-out: the buyer withdraws from the deal.
+func (h *Handler) BackOut(w http.ResponseWriter, r *http.Request) {
+	id, ok := identity(w, r)
+	if !ok {
+		return
+	}
+	v, err := h.checkout.BackOut(r.Context(), chi.URLParam(r, "orderID"), id.UserID)
+	h.respond(w, r, v, err)
+}
+
 // Confirm handles POST /api/orders/{orderID}/confirm: 200 with the view (completed once both
 // parties have confirmed).
 func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +228,8 @@ var conflicts = []struct {
 	{ErrStepsIncomplete, "checklist_incomplete", "finish steps 1 to 4 before confirming"},
 	{ErrAlreadyConfirmed, "already_confirmed", "you have already confirmed"},
 	{ErrCompleted, "order_completed", "the sale is completed"},
+	{ErrCancelled, "order_cancelled", "the buyer backed out of this order"},
+	{auction.ErrInvalidTransition, "order_changed", "the deal changed, reload it"},
 	{ErrConflict, "order_changed", "the order changed, reload it"},
 }
 
@@ -230,7 +244,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.WriteError(w, http.StatusNotFound, httpx.Error{Code: "order_not_found", Message: "order not found"})
 		return
 	case errors.Is(err, ErrNotBuyer):
-		httpx.WriteError(w, http.StatusForbidden, httpx.Error{Code: "not_buyer", Message: "only the buyer pays the buyer fee"})
+		httpx.WriteError(w, http.StatusForbidden, httpx.Error{Code: "not_buyer", Message: "only the buyer can do this"})
 		return
 	case errors.Is(err, ErrInvalidWebhook):
 		h.logger.WarnContext(r.Context(), "payment webhook rejected", "err", err)

@@ -190,6 +190,7 @@ func run(ctx context.Context) error {
 		WS:            hub,
 		Rates:         money.RatesHandler(rates, logger),
 		Checkout:      checkout.NewHandler(checkoutFacade, logger),
+		Auctions:      auction.NewHandler(auctions, logger),
 		DevPayments:   devPaymentsHandler,
 	}
 	srv := &http.Server{

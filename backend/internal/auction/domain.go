@@ -37,6 +37,13 @@ const (
 	ExtensionTime   = 2 * time.Minute
 )
 
+// Deal windows: a negotiation (reserve not met) and a second-chance offer lapse to Unsold
+// when nobody accepted in time.
+const (
+	NegotiationWindow  = 72 * time.Hour
+	SecondChanceWindow = 48 * time.Hour
+)
+
 var (
 	// ErrInvalidTransition: the operation is not allowed in the auction's current state.
 	ErrInvalidTransition = errors.New("auction: not allowed in this state")
@@ -51,6 +58,10 @@ var (
 	ErrBuyNowClosed = errors.New("auction: buy-now is no longer available")
 	// ErrNotFound: no auction with that ID.
 	ErrNotFound = errors.New("auction: not found")
+	// ErrNotParty: the user isn't the seller or the buyer this deal operation is for.
+	ErrNotParty = errors.New("auction: not a party to this deal")
+	// ErrNoNextBidder: a second-chance offer needs a bidder who hasn't backed out yet.
+	ErrNoNextBidder = errors.New("auction: no other bidder to offer the car to")
 )
 
 // Details is the plain data of an auction, everything but its state. Seller and currency are
@@ -74,6 +85,11 @@ type Details struct {
 	BuyerID    string      // the high bidder; the next bidder after a second-chance offer
 	Price      money.Money // the high bid, then the agreed price; zero without a buyer
 	ReserveMet bool        // false without bids
+
+	// The deal after bidding.
+	Offer      money.Money // negotiation: the standing offer; zero Amount = none
+	OfferBy    string      // who made it: the seller or the high bidder (BuyerID)
+	DeadlineAt time.Time   // negotiation or second-chance offer: when it lapses to Unsold
 }
 
 // Outcome is what bidding reports when an auction ends. The auction module doesn't read bids
@@ -184,14 +200,17 @@ func (a *Auction) End(now time.Time, o Outcome) error { return a.state.end(a, no
 // reserve), Negotiation (reserve not met) or Unsold (no bids).
 func (a *Auction) Settle(now time.Time) error { return a.state.settle(a, now.UTC()) }
 
-// Sell completes the deal at price: the agreed price (the high bid, or the second-chance
-// offer), or in Negotiation a price of at least the high bid. → Sold.
+// Sell completes the deal at the agreed price, once the handover is done (checkout):
+// AwaitingCompletion → Sold.
 func (a *Auction) Sell(price money.Money, now time.Time) error {
 	return a.state.sell(a, price, now.UTC())
 }
 
-// BackOut records that the buyer didn't complete: AwaitingCompletion → BuyerBackedOut.
-func (a *Auction) BackOut(now time.Time) error { return a.state.backOut(a, now.UTC()) }
+// BackOut records that the buyer didn't complete, marked by a moderator or by the buyer:
+// AwaitingCompletion → BuyerBackedOut.
+func (a *Auction) BackOut(byModerator bool, now time.Time) error {
+	return a.state.backOut(a, byModerator, now.UTC())
+}
 
 // OfferSecondChance offers the car to the next bidder at their bid:
 // BuyerBackedOut → SecondChanceOffer.
@@ -199,9 +218,31 @@ func (a *Auction) OfferSecondChance(bidderID string, amount money.Money, now tim
 	return a.state.offerSecondChance(a, bidderID, amount, now.UTC())
 }
 
-// MarkUnsold closes a deal without a sale: Negotiation, BuyerBackedOut or SecondChanceOffer
-// → Unsold.
+// MarkUnsold is a moderator closing a deal without a sale: Negotiation, BuyerBackedOut or
+// SecondChanceOffer → Unsold.
 func (a *Auction) MarkUnsold(now time.Time) error { return a.state.markUnsold(a, now.UTC()) }
+
+// MakeOffer proposes a price in a negotiation, by the seller or the high bidder; it replaces
+// the standing offer: Negotiation → Negotiation.
+func (a *Auction) MakeOffer(byID string, amount money.Money, now time.Time) error {
+	return a.state.makeOffer(a, byID, amount, now.UTC())
+}
+
+// Accept agrees to the deal: in a negotiation the standing offer (by the other party) or, for
+// the seller without an offer, the high bid; a second-chance offer by its bidder.
+// → AwaitingCompletion (AuctionWon), and checkout takes over.
+func (a *Auction) Accept(userID string, now time.Time) error {
+	return a.state.accept(a, userID, now.UTC())
+}
+
+// Decline walks away from a negotiation (either party) or a second-chance offer (its bidder):
+// → Unsold.
+func (a *Auction) Decline(userID string, now time.Time) error {
+	return a.state.decline(a, userID, now.UTC())
+}
+
+// Expire closes a negotiation or second-chance offer past its DeadlineAt: → Unsold.
+func (a *Auction) Expire(now time.Time) error { return a.state.expire(a, now.UTC()) }
 
 // OnBidsWithdrawn records that no bid stands any more (all were retracted): buy-now is open again.
 func (a *Auction) OnBidsWithdrawn() error { return a.state.bidsWithdrawn(a) }
@@ -228,6 +269,14 @@ func (a *Auction) refuse(op string) error {
 // ref is the part every event carries.
 func (a *Auction) ref() Ref {
 	return Ref{AuctionID: a.details.ID, ListingID: a.details.ListingID, SellerID: a.details.SellerID}
+}
+
+// checkParty checks that userID is the seller or the high bidder.
+func (a *Auction) checkParty(userID string) error {
+	if userID == "" || (userID != a.details.SellerID && userID != a.details.BuyerID) {
+		return ErrNotParty
+	}
+	return nil
 }
 
 // checkAmount checks that m is a positive amount in the auction's currency.

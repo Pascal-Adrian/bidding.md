@@ -18,6 +18,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/maib"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/mia"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/payment/paynet"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
@@ -26,6 +27,7 @@ import (
 type fakeRepo struct {
 	mu     sync.Mutex
 	orders map[string]*Order
+	seq    []string // order IDs, oldest first
 }
 
 func newFakeRepo() *fakeRepo { return &fakeRepo{orders: map[string]*Order{}} }
@@ -43,12 +45,13 @@ func (r *fakeRepo) CreateOrder(_ context.Context, o Order) (Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, existing := range r.orders {
-		if existing.AuctionID == o.AuctionID {
+		if existing.AuctionID == o.AuctionID && existing.Status != StatusCancelled {
 			return *existing, nil
 		}
 	}
 	o.ID = fmt.Sprintf("order-%d", len(r.orders)+1)
 	r.orders[o.ID] = &o
+	r.seq = append(r.seq, o.ID)
 	return o, nil
 }
 
@@ -62,15 +65,29 @@ func (r *fakeRepo) Details(_ context.Context, id string) (Details, error) {
 	return r.details(*o), nil
 }
 
-func (r *fakeRepo) DetailsByAuction(_ context.Context, auctionID string) (Details, error) {
+func (r *fakeRepo) DetailsByAuction(_ context.Context, auctionID, userID string) (Details, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, o := range r.orders {
-		if o.AuctionID == auctionID {
+	for i := len(r.seq) - 1; i >= 0; i-- { // newest first
+		o := r.orders[r.seq[i]]
+		if o.AuctionID == auctionID && (o.BuyerID == userID || o.SellerID == userID) {
 			return r.details(*o), nil
 		}
 	}
 	return Details{}, ErrNotFound
+}
+
+func (r *fakeRepo) Cancel(_ context.Context, auctionID, buyerID string, now time.Time) (Order, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.orders {
+		if o.AuctionID == auctionID && o.BuyerID == buyerID &&
+			(o.Status == StatusAwaitingFee || o.Status == StatusInProgress) {
+			o.Status, o.CancelledAt = StatusCancelled, now
+			return *o, nil
+		}
+	}
+	return Order{}, ErrConflict
 }
 
 func (r *fakeRepo) OrderByFeeRef(_ context.Context, p payment.Provider, ref string) (Order, error) {
@@ -98,8 +115,8 @@ func (r *fakeRepo) change(id string, allowed func(*Order) bool, fn func(*Order))
 
 func (r *fakeRepo) StartFee(_ context.Context, id string, fee Fee, now time.Time) (Order, error) {
 	return r.change(id, func(o *Order) bool {
-		return o.Fee.Status == FeeUnpaid || o.Fee.Status == FeeFailed ||
-			(o.Fee.Status == FeePending && o.Fee.ChargedAt.Before(now.Add(-ChargeExpiry)))
+		return o.Status == StatusAwaitingFee && (o.Fee.Status == FeeUnpaid || o.Fee.Status == FeeFailed ||
+			(o.Fee.Status == FeePending && o.Fee.ChargedAt.Before(now.Add(-ChargeExpiry))))
 	}, func(o *Order) { fee.ChargedAt = now; o.Fee = fee })
 }
 
@@ -111,7 +128,10 @@ func (r *fakeRepo) SettleFee(_ context.Context, p payment.Provider, ref string, 
 	o, err = r.change(o.ID, func(o *Order) bool { return o.Fee.Status == FeePending }, func(o *Order) {
 		o.Fee.Status = status
 		if status == FeePaid {
-			o.Fee.PaidAt, o.Status = now, StatusInProgress
+			o.Fee.PaidAt = now
+			if o.Status == StatusAwaitingFee {
+				o.Status = StatusInProgress
+			}
 		}
 	})
 	if errors.Is(err, ErrConflict) {
@@ -175,8 +195,17 @@ func (f fixedRates) Convert(_ context.Context, m money.Money, to money.Currency)
 }
 
 type fakeSales struct {
-	sold []string
-	err  error
+	sold      []string
+	backedOut []string // auction/buyer
+	err       error
+}
+
+func (s *fakeSales) BuyerBackOut(_ context.Context, auctionID, buyerID string) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.backedOut = append(s.backedOut, auctionID+"/"+buyerID)
+	return nil
 }
 
 func (s *fakeSales) Sell(_ context.Context, auctionID string) error {
@@ -503,5 +532,73 @@ func TestSteps(t *testing.T) {
 	}
 	if AllSteps != 15 || AllSteps.Count() != ChecklistSteps {
 		t.Errorf("AllSteps = %d", AllSteps)
+	}
+}
+
+// TestBackOut: the buyer withdraws; the auction is told, the order is cancelled and its
+// contacts hidden again (the fee stays paid). A second-chance buyer then gets a new order,
+// while the old buyer still sees their cancelled one.
+func TestBackOut(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	ctx := context.Background()
+	h.pay(t, o.ID, payment.MAIB, true)
+
+	if _, err := h.f.BackOut(ctx, o.ID, sellerID); !errors.Is(err, ErrNotBuyer) {
+		t.Errorf("seller backs out: %v, want ErrNotBuyer", err)
+	}
+	h.sales.err = errors.New("auction refused")
+	if _, err := h.f.BackOut(ctx, o.ID, buyerID); err == nil || h.repo.orders[o.ID].Status != StatusInProgress {
+		t.Fatalf("auction refused: %v, order %s; want the error and the order untouched", err, h.repo.orders[o.ID].Status)
+	}
+	h.sales.err = nil
+	v, err := h.f.BackOut(ctx, o.ID, buyerID)
+	if err != nil || v.Order.Status != StatusCancelled || v.Contact != nil || v.Order.Fee.Status != FeePaid ||
+		!slices.Equal(h.sales.backedOut, []string{auctionID + "/" + buyerID}) {
+		t.Fatalf("BackOut: %+v, %v; auction told %v", v, err, h.sales.backedOut)
+	}
+	if v, err := h.f.BackOut(ctx, o.ID, buyerID); err != nil || v.Order.Status != StatusCancelled || len(h.sales.backedOut) != 1 {
+		t.Errorf("backing out again: %v, auction told %v; want the cancelled order, no second call", err, h.sales.backedOut)
+	}
+	if _, err := h.f.SetStep(ctx, o.ID, sellerID, 1, true); !errors.Is(err, ErrCancelled) {
+		t.Errorf("step on a cancelled order: %v, want ErrCancelled", err)
+	}
+	if _, err := h.f.PayFee(ctx, o.ID, buyerID, payment.MAIB); !errors.Is(err, ErrCancelled) {
+		t.Errorf("fee on a cancelled order: %v, want ErrCancelled", err)
+	}
+
+	// The car goes to the next bidder (second-chance offer accepted: a new AuctionWon).
+	e := won()
+	e.BuyerID, e.Amount = "buyer-2", money.Money{Amount: 1_400_000, Currency: money.EUR}
+	next, err := h.f.Start(ctx, e)
+	if err != nil || next.ID == o.ID || next.BuyerID != "buyer-2" {
+		t.Fatalf("Start for the second-chance buyer: %+v, %v; want a new order", next, err)
+	}
+	if sv, _ := h.f.Order(ctx, auctionID, sellerID); sv.Order.ID != next.ID {
+		t.Errorf("seller sees order %s, want the new one %s", sv.Order.ID, next.ID)
+	}
+	if bv, _ := h.f.Order(ctx, auctionID, buyerID); bv.Order.ID != o.ID || bv.Order.Status != StatusCancelled {
+		t.Errorf("old buyer sees %s (%s), want their cancelled order", bv.Order.ID, bv.Order.Status)
+	}
+}
+
+// TestBuyerBackedOutEvent: a moderator's back-out reaches checkout as an event and cancels the
+// order; the event repeated changes nothing.
+func TestBuyerBackedOutEvent(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	bus := eventbus.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	if err := h.f.Subscribe(bus); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	e := auction.BuyerBackedOut{Ref: won().Ref, BuyerID: buyerID, ByModerator: true, At: h.now}
+	bus.Publish(ctx, e)
+	bus.Publish(ctx, e)
+	if err := bus.Shutdown(ctx); err != nil { // waits for both deliveries
+		t.Fatal(err)
+	}
+	if got := h.repo.orders[o.ID]; got.Status != StatusCancelled || !got.CancelledAt.Equal(h.now) {
+		t.Errorf("order %s cancelled at %s, want cancelled now", got.Status, got.CancelledAt)
 	}
 }

@@ -21,6 +21,7 @@ package checkout {
     +HandleWebhook(ctx, provider, header, body) error
     +SetStep(ctx, orderID, userID, n int, done bool) (View, error)
     +Confirm(ctx, orderID, userID) (View, error)
+    +BackOut(ctx, orderID, userID) (View, error)
     +Subscribe(sub eventbus.Subscriber) error
     -complete(ctx, o Order) (Order, error)
     -feeEUR(ctx, d Details) (money.Money, error)
@@ -34,7 +35,7 @@ package checkout {
     +Fee Fee
     +BuyerSteps, SellerSteps Steps
     +BuyerConfirmedAt, SellerConfirmedAt time.Time
-    +DeadlineAt, CreatedAt, CompletedAt time.Time
+    +DeadlineAt, CreatedAt, CompletedAt, CancelledAt time.Time
     +RoleOf(userID) (Role, bool)
   }
   class Fee {
@@ -72,6 +73,7 @@ package checkout {
     awaiting_fee
     in_progress
     completed
+    cancelled
   }
   enum FeeStatus <<string>> {
     unpaid
@@ -86,13 +88,14 @@ package checkout {
   interface Repository <<interface>> {
     +CreateOrder(ctx, o) (Order, error)
     +Details(ctx, id) (Details, error)
-    +DetailsByAuction(ctx, auctionID) (Details, error)
+    +DetailsByAuction(ctx, auctionID, userID) (Details, error)
     +OrderByFeeRef(ctx, provider, ref) (Order, error)
     +StartFee(ctx, id, fee, now) (Order, error)
     +SettleFee(ctx, provider, ref, status, now) (Order, error)
     +SetStep(ctx, id, role, n, done, now) (Order, error)
     +Confirm(ctx, id, role, now) (Order, error)
     +Complete(ctx, id, now) (Order, error)
+    +Cancel(ctx, auctionID, buyerID, now) (Order, error)
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -105,10 +108,12 @@ package checkout {
   }
   interface Sales <<interface>> {
     +Sell(ctx, auctionID) error
+    +BuyerBackOut(ctx, auctionID, buyerID) error
   }
   class Handler {
     -checkout *CheckoutFacade
-    +Order() / PayFee() / SetStep() / Confirm() / Webhook()
+    +Order() / PayFee() / SetStep() / Confirm()
+    +BackOut() / Webhook()
   }
   class ValidationError <<map[string]string>>
 }

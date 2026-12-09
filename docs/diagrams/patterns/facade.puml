@@ -14,7 +14,7 @@ title Facade — checkout after the auction
 package checkout {
   class Handler <<Client>> {
     +Order() / PayFee() / SetStep()
-    +Confirm() / Webhook()
+    +Confirm() / BackOut() / Webhook()
   }
   class "Subscribe (AuctionWon)" as Sub <<Client>> <<events.go>>
   class CheckoutFacade <<Facade>> {
@@ -24,6 +24,7 @@ package checkout {
     +HandleWebhook(ctx, provider, header, body) error
     +SetStep(ctx, orderID, userID, n, done) (View, error)
     +Confirm(ctx, orderID, userID) (View, error)
+    +BackOut(ctx, orderID, userID) (View, error)
   }
   interface Repository <<interface>>
   interface FeeCalculator <<interface>> {
@@ -34,6 +35,7 @@ package checkout {
   }
   interface Sales <<interface>> {
     +Sell(ctx, auctionID) error
+    +BuyerBackOut(ctx, auctionID, buyerID) error
   }
 }
 
@@ -42,7 +44,7 @@ package "subsystems" <<Rectangle>> {
   class "catalog.Service\n(fee Strategy per category)" as Catalog
   class "money.Converter\n(BNM rates via the caching Proxy)" as Money
   class "payment.Providers\n(MAIB, Paynet, MIA: Abstract Factory)" as Payments
-  class "auction.Service\n(State: AwaitingCompletion → Sold)" as Auction
+  class "auction.Service\n(State: AwaitingCompletion → Sold\nor → BuyerBackedOut)" as Auction
 }
 
 Handler --> CheckoutFacade

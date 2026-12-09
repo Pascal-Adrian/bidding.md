@@ -16,7 +16,8 @@ package auction {
     --
     +NewScheduled(d Details) (*Auction, error)
     +Restore(d Details, name StateName) (*Auction, error)
-    +Start / OnBid / End / Settle / Sell / BackOut
+    +Start / OnBid / End / Settle / Sell / BackOut(byModerator, now)
+    +MakeOffer / Accept / Decline / Expire
     +OfferSecondChance / MarkUnsold / Relist / Cancel / BuyNow / OnBidsWithdrawn
     +State() StateName
     +Details() Details
@@ -32,6 +33,9 @@ package auction {
     +BuyerID string
     +Price money.Money
     +ReserveMet bool
+    +Offer money.Money
+    +OfferBy string
+    +DeadlineAt time.Time
   }
   class Outcome {
     +HighBidderID string
@@ -46,7 +50,7 @@ package auction {
   class Ref {
     +AuctionID, ListingID, SellerID string
   }
-  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nBuyerBackedOut, SecondChanceOffered,\nAuctionSold, AuctionUnsold,\nAuctionRelisted, AuctionCancelled" as Events {
+  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nNegotiationOfferMade, BuyerBackedOut,\nSecondChanceOffered, AuctionSold,\nAuctionUnsold (Reason), AuctionRelisted,\nAuctionCancelled" as Events {
     +EventName() string
   }
 
@@ -62,9 +66,29 @@ package auction {
     +BuyNow(ctx, auctionID, buyerID, record PlaceFunc) (Details, error)
     +AcceptRetraction(ctx, auctionID, retract PlaceFunc) (Details, error)
     +Sell(ctx, auctionID) error
+    +Deal(ctx, auctionID, userID) (Deal, error)
+    +MakeOffer(ctx, auctionID, userID, amount) (Deal, error)
+    +Accept / Decline(ctx, auctionID, userID) (Deal, error)
+    +BackOut / OfferSecondChance / MarkUnsold(ctx, auctionID) (Deal, error)
+    +BuyerBackOut(ctx, auctionID, buyerID) error
+  }
+  class Deal {
+    +Details
+    +State StateName
+    +Role Role
+  }
+  enum Role <<string>> {
+    seller
+    buyer
+  }
+  class Handler {
+    -svc *Service
+    +Deal / Offer / Accept / Decline
+    +AdminBackOut / AdminSecondChance / AdminUnsold
   }
   interface Outcomes <<interface>> {
     +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)
+    +NextBid(ctx, q dbgen.DBTX, auctionID, exclude) (Outcome, error)
   }
   class NoBids
   class PlaceFunc <<func>> {
@@ -80,6 +104,9 @@ package auction {
     +ByListing(ctx, listingID) (*Auction, error)
     +Change(ctx, id, change ChangeFunc) (*Auction, error)
     +Due(ctx, before) ([]Due, error)
+    +ByID(ctx, id) (*Auction, error)
+    +RecordBackOut(ctx, q, auctionID, buyerID, byModerator, at) error
+    +BackedOut(ctx, q, auctionID) ([]string, error)
   }
   class PostgresRepository {
     -db DB
@@ -119,6 +146,10 @@ Events *-- Ref
 Events ..|> Event
 
 Service --> Repository
+Handler --> Service
+Service ..> Deal
+Deal *-- Details
+Deal --> Role
 Service --> Outcomes
 Service ..> PlaceFunc
 PlaceFunc ..> Locked

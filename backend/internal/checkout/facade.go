@@ -60,7 +60,7 @@ func (f *CheckoutFacade) Start(ctx context.Context, e auction.AuctionWon) (Order
 // Order returns the checkout of an auction as the caller sees it. Someone who isn't the buyer
 // or the seller gets ErrNotFound, as if there were no order.
 func (f *CheckoutFacade) Order(ctx context.Context, auctionID, userID string) (View, error) {
-	d, err := f.orders.DetailsByAuction(ctx, auctionID)
+	d, err := f.orders.DetailsByAuction(ctx, auctionID, userID)
 	if err != nil {
 		return View{}, err
 	}
@@ -83,6 +83,9 @@ func (f *CheckoutFacade) PayFee(ctx context.Context, orderID, userID string, pro
 	}
 	if role != RoleBuyer {
 		return Fee{}, ErrNotBuyer
+	}
+	if d.Status == StatusCancelled {
+		return Fee{}, ErrCancelled
 	}
 	switch d.Fee.Status {
 	case FeePaid:
@@ -231,6 +234,44 @@ func (f *CheckoutFacade) complete(ctx context.Context, o Order) (Order, error) {
 	return done, err
 }
 
+// BackOut is the buyer withdrawing from the deal: the auction records it (BuyerBackedOut, so a
+// moderator can offer the car to the next bidder) and the order is cancelled. The paid fee is
+// kept. Backing out again returns the cancelled order.
+func (f *CheckoutFacade) BackOut(ctx context.Context, orderID, userID string) (View, error) {
+	d, role, err := f.load(ctx, orderID, userID)
+	if err != nil {
+		return View{}, err
+	}
+	switch {
+	case role != RoleBuyer:
+		return View{}, ErrNotBuyer
+	case d.Status == StatusCancelled:
+		return f.view(ctx, d, role), nil
+	case d.Status == StatusCompleted:
+		return View{}, ErrCompleted
+	}
+	if err := f.sales.BuyerBackOut(ctx, d.AuctionID, d.BuyerID); err != nil {
+		return View{}, fmt.Errorf("checkout: back out: %w", err)
+	}
+	if err := f.cancel(ctx, d.AuctionID, d.BuyerID); err != nil {
+		return View{}, err
+	}
+	if d, err = f.orders.Details(ctx, d.ID); err != nil {
+		return View{}, err
+	}
+	return f.view(ctx, d, role), nil
+}
+
+// cancel cancels the buyer's open order; one cancelled already (the other path got there
+// first) is fine.
+func (f *CheckoutFacade) cancel(ctx context.Context, auctionID, buyerID string) error {
+	_, err := f.orders.Cancel(ctx, auctionID, buyerID, f.now().UTC())
+	if err != nil && !errors.Is(err, ErrConflict) {
+		return err
+	}
+	return nil
+}
+
 // load reads an order and the caller's role in it; not a party = ErrNotFound.
 func (f *CheckoutFacade) load(ctx context.Context, orderID, userID string) (Details, Role, error) {
 	d, err := f.orders.Details(ctx, orderID)
@@ -249,6 +290,8 @@ func checkOpen(o Order) error {
 	switch {
 	case o.Status == StatusCompleted:
 		return ErrCompleted
+	case o.Status == StatusCancelled:
+		return ErrCancelled
 	case o.Fee.Status != FeePaid:
 		return ErrFeeNotPaid
 	}
@@ -276,14 +319,14 @@ func (f *CheckoutFacade) view(ctx context.Context, d Details, role Role) View {
 		Steps: d.stepsOf(role), ConfirmedAt: d.confirmedAt(role),
 		OtherSteps: d.stepsOf(other(role)).Count(), OtherConfirmed: !d.confirmedAt(other(role)).IsZero(),
 	}
-	if d.Fee.Status == FeePaid {
+	if d.Fee.Status == FeePaid && d.Status != StatusCancelled {
 		c := d.Seller
 		if role == RoleSeller {
 			c = d.Buyer
 		}
 		v.Contact = &c
 	}
-	if role == RoleBuyer && (d.Fee.Status == FeeUnpaid || d.Fee.Status == FeeFailed) {
+	if role == RoleBuyer && d.Status == StatusAwaitingFee && (d.Fee.Status == FeeUnpaid || d.Fee.Status == FeeFailed) {
 		quote, err := f.feeEUR(ctx, d)
 		if err != nil {
 			f.logger.WarnContext(ctx, "buyer fee quote unavailable", "order", d.ID, "err", err)

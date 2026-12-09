@@ -92,6 +92,18 @@ curl -H 'Content-Type: application/json' -d '{"paid":true}' \
 Pending mock charges live in memory: after a backend restart, pay the fee again (a charge older
 than 30 minutes is replaced).
 
+Deals after bidding (documented in `api/openapi.yaml`, ADR 0009):
+- **Reserve not met:** the seller and the high bidder negotiate for 72 h with
+  `GET /api/auctions/{id}/deal` and `POST /api/auctions/{id}/deal/offer`
+  (`{"amount":1180000,"currency":"EUR"}`, at least the high bid; it replaces the standing offer),
+  then `…/deal/accept` or `…/deal/decline`.
+- **Accepting** (a negotiation or a second-chance offer) starts checkout as for any win.
+- **Buyer backing out:** the buyer withdraws with `POST /api/orders/{id}/back-out`; a moderator
+  marks it with `POST /api/admin/auctions/{id}/back-out`.
+- **Second chance:** a moderator offers the car to the next bidder with `…/second-chance` (48 h;
+  that bidder accepts or declines through `…/deal/…`), or closes the deal with `…/unsold`.
+- **Lapses:** deals past their deadline are made unsold by the scheduler.
+
 Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
 `{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`
 and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the

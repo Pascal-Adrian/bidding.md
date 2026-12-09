@@ -11,12 +11,60 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelOrder = `-- name: CancelOrder :one
+UPDATE orders
+SET status = 'cancelled', cancelled_at = $1, updated_at = $1
+WHERE auction_id = $2 AND buyer_id = $3 AND status IN ('awaiting_fee', 'in_progress')
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
+`
+
+type CancelOrderParams struct {
+	Now       pgtype.Timestamptz
+	AuctionID pgtype.UUID
+	BuyerID   pgtype.UUID
+}
+
+// The buyer backed out: the open order of @buyer_id for the auction is cancelled (not a
+// completed one). No row = nothing open to cancel.
+func (q *Queries) CancelOrder(ctx context.Context, arg CancelOrderParams) (Order, error) {
+	row := q.db.QueryRow(ctx, cancelOrder, arg.Now, arg.AuctionID, arg.BuyerID)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.AuctionID,
+		&i.ListingID,
+		&i.BuyerID,
+		&i.SellerID,
+		&i.PriceMinor,
+		&i.Currency,
+		&i.Status,
+		&i.FeeStatus,
+		&i.FeeMinor,
+		&i.FeeCurrency,
+		&i.FeeProvider,
+		&i.FeeRef,
+		&i.FeeRedirectUrl,
+		&i.FeeChargedAt,
+		&i.FeePaidAt,
+		&i.BuyerSteps,
+		&i.SellerSteps,
+		&i.BuyerConfirmedAt,
+		&i.SellerConfirmedAt,
+		&i.DeadlineAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+		&i.CancelledAt,
+	)
+	return i, err
+}
+
 const completeOrder = `-- name: CompleteOrder :one
 UPDATE orders
 SET status = 'completed', completed_at = $1, updated_at = $1
 WHERE id = $2 AND status = 'in_progress'
   AND buyer_confirmed_at IS NOT NULL AND seller_confirmed_at IS NOT NULL
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type CompleteOrderParams struct {
@@ -52,6 +100,7 @@ func (q *Queries) CompleteOrder(ctx context.Context, arg CompleteOrderParams) (O
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
@@ -60,7 +109,7 @@ const confirmBuyer = `-- name: ConfirmBuyer :one
 UPDATE orders
 SET buyer_confirmed_at = COALESCE(buyer_confirmed_at, $1), updated_at = $1
 WHERE id = $2 AND status = 'in_progress' AND buyer_steps = 15
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type ConfirmBuyerParams struct {
@@ -98,6 +147,7 @@ func (q *Queries) ConfirmBuyer(ctx context.Context, arg ConfirmBuyerParams) (Ord
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
@@ -106,7 +156,7 @@ const confirmSeller = `-- name: ConfirmSeller :one
 UPDATE orders
 SET seller_confirmed_at = COALESCE(seller_confirmed_at, $1), updated_at = $1
 WHERE id = $2 AND status = 'in_progress' AND seller_steps = 15
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type ConfirmSellerParams struct {
@@ -142,6 +192,7 @@ func (q *Queries) ConfirmSeller(ctx context.Context, arg ConfirmSellerParams) (O
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
@@ -151,8 +202,8 @@ INSERT INTO orders (auction_id, listing_id, buyer_id, seller_id, price_minor, cu
                     deadline_at, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $8)
-ON CONFLICT (auction_id) DO NOTHING
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+ON CONFLICT (auction_id) WHERE status <> 'cancelled' DO NOTHING
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type CreateOrderParams struct {
@@ -166,7 +217,8 @@ type CreateOrderParams struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
-// One order per auction: a second AuctionWon for the same auction inserts nothing (no row).
+// One open order per auction: a second AuctionWon for the same buyer inserts nothing (no
+// row). After a back-out the old order is cancelled, so a second-chance buyer gets a new one.
 func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order, error) {
 	row := q.db.QueryRow(ctx, createOrder,
 		arg.AuctionID,
@@ -204,12 +256,50 @@ func (q *Queries) CreateOrder(ctx context.Context, arg CreateOrderParams) (Order
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
+	)
+	return i, err
+}
+
+const getOpenOrderByAuction = `-- name: GetOpenOrderByAuction :one
+SELECT id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at FROM orders WHERE auction_id = $1 AND status <> 'cancelled'
+`
+
+func (q *Queries) GetOpenOrderByAuction(ctx context.Context, auctionID pgtype.UUID) (Order, error) {
+	row := q.db.QueryRow(ctx, getOpenOrderByAuction, auctionID)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.AuctionID,
+		&i.ListingID,
+		&i.BuyerID,
+		&i.SellerID,
+		&i.PriceMinor,
+		&i.Currency,
+		&i.Status,
+		&i.FeeStatus,
+		&i.FeeMinor,
+		&i.FeeCurrency,
+		&i.FeeProvider,
+		&i.FeeRef,
+		&i.FeeRedirectUrl,
+		&i.FeeChargedAt,
+		&i.FeePaidAt,
+		&i.BuyerSteps,
+		&i.SellerSteps,
+		&i.BuyerConfirmedAt,
+		&i.SellerConfirmedAt,
+		&i.DeadlineAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
 
 const getOrderByFeeRef = `-- name: GetOrderByFeeRef :one
-SELECT id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at FROM orders WHERE fee_provider = $1 AND fee_ref = $2
+SELECT id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at FROM orders WHERE fee_provider = $1 AND fee_ref = $2
 `
 
 type GetOrderByFeeRefParams struct {
@@ -245,12 +335,13 @@ func (q *Queries) GetOrderByFeeRef(ctx context.Context, arg GetOrderByFeeRefPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
 
 const getOrderDetails = `-- name: GetOrderDetails :one
-SELECT o.id, o.auction_id, o.listing_id, o.buyer_id, o.seller_id, o.price_minor, o.currency, o.status, o.fee_status, o.fee_minor, o.fee_currency, o.fee_provider, o.fee_ref, o.fee_redirect_url, o.fee_charged_at, o.fee_paid_at, o.buyer_steps, o.seller_steps, o.buyer_confirmed_at, o.seller_confirmed_at, o.deadline_at, o.created_at, o.updated_at, o.completed_at, l.title AS listing_title, l.category_id,
+SELECT o.id, o.auction_id, o.listing_id, o.buyer_id, o.seller_id, o.price_minor, o.currency, o.status, o.fee_status, o.fee_minor, o.fee_currency, o.fee_provider, o.fee_ref, o.fee_redirect_url, o.fee_charged_at, o.fee_paid_at, o.buyer_steps, o.seller_steps, o.buyer_confirmed_at, o.seller_confirmed_at, o.deadline_at, o.created_at, o.updated_at, o.completed_at, o.cancelled_at, l.title AS listing_title, l.category_id,
        b.email AS buyer_email, COALESCE(b.phone, '')::text AS buyer_phone,
        s.email AS seller_email, COALESCE(s.phone, '')::text AS seller_phone
 FROM orders o
@@ -301,6 +392,7 @@ func (q *Queries) GetOrderDetails(ctx context.Context, id pgtype.UUID) (GetOrder
 		&i.Order.CreatedAt,
 		&i.Order.UpdatedAt,
 		&i.Order.CompletedAt,
+		&i.Order.CancelledAt,
 		&i.ListingTitle,
 		&i.CategoryID,
 		&i.BuyerEmail,
@@ -312,15 +404,22 @@ func (q *Queries) GetOrderDetails(ctx context.Context, id pgtype.UUID) (GetOrder
 }
 
 const getOrderDetailsByAuction = `-- name: GetOrderDetailsByAuction :one
-SELECT o.id, o.auction_id, o.listing_id, o.buyer_id, o.seller_id, o.price_minor, o.currency, o.status, o.fee_status, o.fee_minor, o.fee_currency, o.fee_provider, o.fee_ref, o.fee_redirect_url, o.fee_charged_at, o.fee_paid_at, o.buyer_steps, o.seller_steps, o.buyer_confirmed_at, o.seller_confirmed_at, o.deadline_at, o.created_at, o.updated_at, o.completed_at, l.title AS listing_title, l.category_id,
+SELECT o.id, o.auction_id, o.listing_id, o.buyer_id, o.seller_id, o.price_minor, o.currency, o.status, o.fee_status, o.fee_minor, o.fee_currency, o.fee_provider, o.fee_ref, o.fee_redirect_url, o.fee_charged_at, o.fee_paid_at, o.buyer_steps, o.seller_steps, o.buyer_confirmed_at, o.seller_confirmed_at, o.deadline_at, o.created_at, o.updated_at, o.completed_at, o.cancelled_at, l.title AS listing_title, l.category_id,
        b.email AS buyer_email, COALESCE(b.phone, '')::text AS buyer_phone,
        s.email AS seller_email, COALESCE(s.phone, '')::text AS seller_phone
 FROM orders o
 JOIN listings l ON l.id = o.listing_id
 JOIN users b ON b.id = o.buyer_id
 JOIN users s ON s.id = o.seller_id
-WHERE o.auction_id = $1
+WHERE o.auction_id = $1 AND (o.buyer_id = $2 OR o.seller_id = $2)
+ORDER BY o.created_at DESC, o.id DESC
+LIMIT 1
 `
+
+type GetOrderDetailsByAuctionParams struct {
+	AuctionID pgtype.UUID
+	UserID    pgtype.UUID
+}
 
 type GetOrderDetailsByAuctionRow struct {
 	Order        Order
@@ -332,8 +431,10 @@ type GetOrderDetailsByAuctionRow struct {
 	SellerPhone  string
 }
 
-func (q *Queries) GetOrderDetailsByAuction(ctx context.Context, auctionID pgtype.UUID) (GetOrderDetailsByAuctionRow, error) {
-	row := q.db.QueryRow(ctx, getOrderDetailsByAuction, auctionID)
+// The newest order of the auction that @user_id is a party to: the seller sees the current
+// one, a buyer who backed out still sees their cancelled order.
+func (q *Queries) GetOrderDetailsByAuction(ctx context.Context, arg GetOrderDetailsByAuctionParams) (GetOrderDetailsByAuctionRow, error) {
+	row := q.db.QueryRow(ctx, getOrderDetailsByAuction, arg.AuctionID, arg.UserID)
 	var i GetOrderDetailsByAuctionRow
 	err := row.Scan(
 		&i.Order.ID,
@@ -360,6 +461,7 @@ func (q *Queries) GetOrderDetailsByAuction(ctx context.Context, auctionID pgtype
 		&i.Order.CreatedAt,
 		&i.Order.UpdatedAt,
 		&i.Order.CompletedAt,
+		&i.Order.CancelledAt,
 		&i.ListingTitle,
 		&i.CategoryID,
 		&i.BuyerEmail,
@@ -376,7 +478,7 @@ SET buyer_steps = CASE WHEN $1::boolean THEN buyer_steps | $2::smallint
                        ELSE buyer_steps & ~$2::smallint END,
     updated_at = $3
 WHERE id = $4 AND status = 'in_progress' AND buyer_confirmed_at IS NULL
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type SetBuyerStepParams struct {
@@ -421,6 +523,7 @@ func (q *Queries) SetBuyerStep(ctx context.Context, arg SetBuyerStepParams) (Ord
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
@@ -431,7 +534,7 @@ SET seller_steps = CASE WHEN $1::boolean THEN seller_steps | $2::smallint
                         ELSE seller_steps & ~$2::smallint END,
     updated_at = $3
 WHERE id = $4 AND status = 'in_progress' AND seller_confirmed_at IS NULL
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type SetSellerStepParams struct {
@@ -474,6 +577,7 @@ func (q *Queries) SetSellerStep(ctx context.Context, arg SetSellerStepParams) (O
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
@@ -482,10 +586,11 @@ const settleOrderFee = `-- name: SettleOrderFee :one
 UPDATE orders
 SET fee_status  = $1::fee_status,
     fee_paid_at = CASE WHEN $1::fee_status = 'paid' THEN $2::timestamptz END,
-    status      = CASE WHEN $1::fee_status = 'paid' THEN 'in_progress'::order_status ELSE status END,
+    status      = CASE WHEN $1::fee_status = 'paid' AND status = 'awaiting_fee'
+                       THEN 'in_progress'::order_status ELSE status END,
     updated_at  = $2
 WHERE fee_provider = $3 AND fee_ref = $4 AND fee_status = 'pending'
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type SettleOrderFeeParams struct {
@@ -495,7 +600,8 @@ type SettleOrderFeeParams struct {
 	Ref       pgtype.Text
 }
 
-// The provider's verdict on a pending charge. Paid opens the order (contacts, checklist).
+// The provider's verdict on a pending charge. Paid opens the order (contacts, checklist),
+// unless it was cancelled meanwhile (the fee is still recorded as paid).
 // No row = no such pending charge (unknown, or settled already).
 func (q *Queries) SettleOrderFee(ctx context.Context, arg SettleOrderFeeParams) (Order, error) {
 	row := q.db.QueryRow(ctx, settleOrderFee,
@@ -530,6 +636,7 @@ func (q *Queries) SettleOrderFee(ctx context.Context, arg SettleOrderFeeParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
@@ -539,10 +646,10 @@ UPDATE orders
 SET fee_status = 'pending', fee_minor = $1, fee_currency = $2,
     fee_provider = $3, fee_ref = $4, fee_redirect_url = $5,
     fee_charged_at = $6, updated_at = $6
-WHERE id = $7
+WHERE id = $7 AND status = 'awaiting_fee'
   AND (fee_status IN ('unpaid', 'failed')
        OR (fee_status = 'pending' AND fee_charged_at < $8::timestamptz))
-RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at
+RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at
 `
 
 type StartOrderFeeParams struct {
@@ -595,6 +702,7 @@ func (q *Queries) StartOrderFee(ctx context.Context, arg StartOrderFeeParams) (O
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.CancelledAt,
 	)
 	return i, err
 }
