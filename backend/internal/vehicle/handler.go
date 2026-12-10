@@ -167,6 +167,22 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, toResponse(v))
 }
 
+// Relist handles POST /api/listings/{listingID}/relist: 201 + the new draft, a clone of the
+// seller's unsold car listing; 409 not_relistable unless the auction is unsold.
+func (h *Handler) Relist(w http.ResponseWriter, r *http.Request) {
+	id, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
+		return
+	}
+	v, err := h.svc.Relist(r.Context(), chi.URLParam(r, "listingID"), id.UserID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, toResponse(v))
+}
+
 // vinRequest is the body of POST /api/listings/vin.
 type vinRequest struct {
 	VIN string `json:"vin"`
@@ -227,6 +243,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "validation_failed", Message: "some fields are invalid", Fields: verr})
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, httpx.Error{Code: "not_found", Message: "listing not found"})
+	case errors.Is(err, ErrNotRelistable):
+		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "not_relistable", Message: "only an unsold car can be relisted"})
 	case catalog.WriteError(w, err):
 	default:
 		h.logger.ErrorContext(r.Context(), "vehicle handler", "err", err)

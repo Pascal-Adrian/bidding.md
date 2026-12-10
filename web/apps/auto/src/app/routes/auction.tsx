@@ -1,6 +1,6 @@
 import { useLocation, useParams } from 'react-router'
 import { AppShell } from '@/components/layout/app-shell'
-import { AccountLink } from '@/features/auth/components/account-link'
+import { useHeaderParts } from '@/app/hooks/use-header-parts'
 import { useGetMeQuery } from '@/features/auth/api/auth-api'
 import { AuctionPage } from '@/features/auction/components/auction-page'
 
@@ -12,13 +12,14 @@ export function AuctionRoute() {
   const { auctionId = '' } = useParams()
   const location = useLocation()
   const { error } = useGetMeQuery()
+  const { account, hasUnread } = useHeaderParts()
   const anonymous = error !== undefined && 'status' in error && error.status === 401
   const loginHref = anonymous
     ? `/login?redirectTo=${encodeURIComponent(location.pathname + location.search)}`
     : undefined
 
   return (
-    <AppShell account={<AccountLink />} immersive>
+    <AppShell account={account} hasUnread={hasUnread} immersive>
       <AuctionPage auctionId={auctionId} loginHref={loginHref} />
     </AppShell>
   )

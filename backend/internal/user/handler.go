@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
+
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
 )
@@ -38,13 +40,15 @@ type userResponse struct {
 	EmailVerified bool      `json:"emailVerified"`
 	PhoneVerified bool      `json:"phoneVerified"`
 	CreatedAt     time.Time `json:"createdAt"`
+	DisplayName   string    `json:"displayName"` // "" until set in Settings
+	City          string    `json:"city"`
 }
 
 func toResponse(u User) userResponse {
 	return userResponse{
 		ID: u.ID, Email: u.Email, Role: u.Role, Phone: u.Phone,
 		EmailVerified: u.EmailVerifiedAt != nil, PhoneVerified: u.PhoneVerifiedAt != nil,
-		CreatedAt: u.CreatedAt.UTC(),
+		CreatedAt: u.CreatedAt.UTC(), DisplayName: u.DisplayName, City: u.City,
 	}
 }
 
@@ -55,6 +59,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
 		return
 	}
+	req.Device = deviceOf(r)
 	login, err := h.svc.Register(r.Context(), req)
 	if err != nil {
 		h.writeError(w, r, err)
@@ -71,6 +76,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
 		return
 	}
+	req.Device = deviceOf(r)
 	login, err := h.svc.Login(r.Context(), req)
 	if err != nil {
 		h.writeError(w, r, err)
@@ -224,6 +230,12 @@ func (h *Handler) ResetPassword(perEmail KeyLimiter) http.HandlerFunc {
 		h.clearSessionCookie(w)
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// deviceOf is the browser behind a login: its User-Agent and the client IP that chi's
+// ClientIPFromXFF middleware found (empty when the route runs without it, as in tests).
+func deviceOf(r *http.Request) Device {
+	return Device{UserAgent: r.UserAgent(), IP: middleware.GetClientIP(r.Context())}
 }
 
 // currentUser returns the User that RequireAuth stored. If there is none (the route was

@@ -115,6 +115,12 @@ type CarListing struct {
 	Car     Car
 }
 
+// CloneForRelist is the car listing as a new draft (Prototype): the listing is cloned by
+// catalog.CloneForRelist, the car is a value, so assigning it copies it.
+func (cl CarListing) CloneForRelist() CarListing {
+	return CarListing{Listing: catalog.CloneForRelist(cl.Listing), Car: cl.Car}
+}
+
 // ListingStore is what the vehicle repository needs from the catalog module to store a car
 // listing's generic core (the listings row). It is a port owned by vehicle: catalog's
 // PostgresRepository implements it, and cmd/api connects the two, so vehicle never builds

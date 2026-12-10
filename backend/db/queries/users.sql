@@ -7,8 +7,9 @@ ON CONFLICT (email) DO NOTHING
 RETURNING *;
 
 -- name: GetUserByEmail :one
+-- A deleted account is never found: it can't log in or reset its password.
 SELECT * FROM users
-WHERE email = $1;
+WHERE email = $1 AND deleted_at IS NULL;
 
 -- name: SuspendUser :execrows
 -- Suspends the user until @until, or keeps a running suspension that lasts longer: a shorter

@@ -19,6 +19,9 @@ import (
 type Storage interface {
 	// Put writes the file, replacing any file with the same key.
 	Put(ctx context.Context, key string, r io.Reader) error
+	// Copy writes a copy of the file at from under the key to (relisting copies a listing's
+	// photos, so deleting one listing's photo never removes the other's).
+	Copy(ctx context.Context, from, to string) error
 	// Delete removes the file; a missing file is not an error.
 	Delete(ctx context.Context, key string) error
 	// URL is where browsers fetch the file.
@@ -86,6 +89,19 @@ func (d *LocalDisk) Put(ctx context.Context, key string, r io.Reader) (err error
 		return fmt.Errorf("storage: put %s: %w", key, err)
 	}
 	return nil
+}
+
+// Copy reads the file at from and Puts it under to.
+func (d *LocalDisk) Copy(ctx context.Context, from, to string) error {
+	if err := checkKey(from); err != nil {
+		return err
+	}
+	f, err := os.Open(filepath.Join(d.root, filepath.FromSlash(from)))
+	if err != nil {
+		return fmt.Errorf("storage: copy %s: %w", from, err)
+	}
+	defer f.Close()
+	return d.Put(ctx, to, f)
 }
 
 func (d *LocalDisk) Delete(_ context.Context, key string) error {

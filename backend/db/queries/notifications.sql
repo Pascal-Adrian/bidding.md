@@ -30,3 +30,10 @@ WHERE id = @id AND user_id = @user_id;
 UPDATE notifications
 SET read_at = @now
 WHERE user_id = @user_id AND read_at IS NULL;
+
+-- name: GetNotificationPrefs :one
+-- The recipient's switches (Settings → Notifications), read from the user module's users table:
+-- a read-only use of another module's table, like the listing title above. No row = no user.
+SELECT notify_outbid, notify_results, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM users
+WHERE id = @id;

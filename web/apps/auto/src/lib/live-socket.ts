@@ -5,8 +5,9 @@ import ReconnectingWebSocket from 'partysocket/ws'
 // with the last. partysocket reconnects with a growing, jittered delay; on every (re)open we
 // subscribe to the current topics again, because the server forgets them with the connection.
 
-// A server frame for a topic. Auction messages carry auctionId; other fields depend on type.
-export type LiveMessage = { type: string; auctionId?: string; [key: string]: unknown }
+// A server frame for a topic. Auction messages carry auctionId, deal messages threadId; other
+// fields depend on type.
+export type LiveMessage = { type: string; auctionId?: string; threadId?: string; [key: string]: unknown }
 
 type Listener = (message: LiveMessage) => void
 
@@ -28,9 +29,13 @@ function send(type: 'subscribe' | 'unsubscribe', topic: string) {
   }
 }
 
-// topicOf routes a frame to its topic. Replies (subscribed, error) have no auction and are
-// dropped; the server logs nothing the page could fix.
+// topicOf routes a frame to its topic: a deal message ("thread:<id>") carries threadId, an
+// auction message auctionId. Replies (subscribed, error) have neither and are dropped; the
+// server logs nothing the page could fix.
 function topicOf(message: LiveMessage): string | undefined {
+  if (typeof message.threadId === 'string') {
+    return `thread:${message.threadId}`
+  }
   return typeof message.auctionId === 'string' ? `auction:${message.auctionId}` : undefined
 }
 

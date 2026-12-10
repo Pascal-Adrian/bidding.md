@@ -72,13 +72,19 @@ func (emptySearchRepo) Auction(context.Context, string) (search.AuctionView, err
 	return search.AuctionView{}, search.ErrNotFound
 }
 
+func (emptySearchRepo) MyBids(context.Context, string) ([]search.MyBid, error) { return nil, nil }
+
+func (emptySearchRepo) MyCars(context.Context, string) ([]search.MyCar, error) { return nil, nil }
+
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
 	catalogSvc := catalog.NewService(emptyCatalogRepo{}, nil, nil, discard)
+	usersHandler := user.NewHandler(svc, discard, true)
 	return routerDeps{
 		DB:            okPinger{},
-		Users:         user.NewHandler(svc, discard, true),
+		Users:         usersHandler,
+		Account:       user.NewAccountHandler(user.NewAccountService(svc, nil, nil), usersHandler),
 		Catalog:       catalog.NewHandler(catalogSvc, discard),
 		Vehicles:      vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
 		Search:        search.NewHandler(search.NewService(emptySearchRepo{}, nil), discard),
@@ -182,6 +188,22 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/auth/verify-phone without session", method: http.MethodPost, path: "/api/auth/verify-phone", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/password-reset/send needs a body", method: http.MethodPost, path: "/api/auth/password-reset/send", wantStatus: http.StatusBadRequest},
 		{name: "POST /api/auth/password-reset needs a body", method: http.MethodPost, path: "/api/auth/password-reset", wantStatus: http.StatusBadRequest},
+		{name: "GET /api/me without session", method: http.MethodGet, path: "/api/me", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me without session", method: http.MethodDelete, path: "/api/me", wantStatus: http.StatusUnauthorized},
+		{name: "PATCH /api/me/profile without session", method: http.MethodPatch, path: "/api/me/profile", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/me/avatar without session", method: http.MethodPut, path: "/api/me/avatar", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me/avatar without session", method: http.MethodDelete, path: "/api/me/avatar", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/me/notifications without session", method: http.MethodPut, path: "/api/me/notifications", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/me/password without session", method: http.MethodPost, path: "/api/me/password", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/sessions without session", method: http.MethodGet, path: "/api/me/sessions", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me/sessions/abc without session", method: http.MethodDelete, path: "/api/me/sessions/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/me/sessions/sign-out-others without session", method: http.MethodPost, path: "/api/me/sessions/sign-out-others", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/bids without session", method: http.MethodGet, path: "/api/me/bids", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/cars without session", method: http.MethodGet, path: "/api/me/cars", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/watchlist without session", method: http.MethodGet, path: "/api/me/watchlist", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/me/watchlist/abc without session", method: http.MethodPut, path: "/api/me/watchlist/abc", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me/watchlist/abc without session", method: http.MethodDelete, path: "/api/me/watchlist/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/listings/abc/relist without session", method: http.MethodPost, path: "/api/listings/abc/relist", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
@@ -539,6 +561,9 @@ func TestAuthRequiresJSON(t *testing.T) {
 // sessionRepo answers every session lookup with a user whose ID comes from the token, so each
 // cookie value is its own user. Everything else panics (embedded nil interface).
 type sessionRepo struct{ user.Repository }
+
+// TouchSession: Authenticate records when a session was last used; nothing to record here.
+func (sessionRepo) TouchSession(context.Context, []byte, time.Time, time.Time) error { return nil }
 
 func (sessionRepo) UserBySession(_ context.Context, tokenHash []byte, _ time.Time) (user.User, error) {
 	return user.User{ID: fmt.Sprintf("user-%x", tokenHash[:4]), Role: user.RoleUser}, nil

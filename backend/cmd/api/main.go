@@ -98,6 +98,7 @@ func run(ctx context.Context) error {
 	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool), media, bus, logger)
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
 	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
+	accounts := user.NewAccountService(users, user.NewPostgresRepository(pool), media)
 
 	// Auctions: created on ListingApproved, started and ended by the scheduler. When one ends,
 	// the bid store reports its high bid. Bids are commands run by the bidding service under
@@ -107,6 +108,7 @@ func run(ctx context.Context) error {
 	if err := auctions.SubscribeListingApproved(bus); err != nil {
 		return err
 	}
+	vehicles.WithAuctions(relistAuctions{auctions}) // Relist moves the old auction to Relisted
 	increments := bidding.DefaultIncrementSchedule()
 	bids := bidding.NewService(auctions, bidStore,
 		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
@@ -210,9 +212,11 @@ func run(ctx context.Context) error {
 	})
 	defer stopScheduler()
 
+	usersHandler := user.NewHandler(users, logger, cfg.IsProduction())
 	deps := routerDeps{
 		DB:            pool,
-		Users:         user.NewHandler(users, logger, cfg.IsProduction()),
+		Users:         usersHandler,
+		Account:       user.NewAccountHandler(accounts, usersHandler),
 		Catalog:       catalog.NewHandler(catalogSvc, logger),
 		Vehicles:      vehicle.NewHandler(vehicles, logger),
 		Search:        search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),

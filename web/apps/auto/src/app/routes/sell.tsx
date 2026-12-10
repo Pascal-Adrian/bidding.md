@@ -1,6 +1,6 @@
 import { useParams } from 'react-router'
 import { AppShell } from '@/components/layout/app-shell'
-import { AccountLink } from '@/features/auth/components/account-link'
+import { useHeaderParts } from '@/app/hooks/use-header-parts'
 import { SellPage } from '@/features/sell-car/components/sell-page'
 
 // SellRoute is /sell (a new listing) and /sell/:listingId (a saved draft or rejected listing),
@@ -9,8 +9,9 @@ import { SellPage } from '@/features/sell-car/components/sell-page'
 // link and a fixed footer bar instead of the bottom nav.
 export function SellRoute() {
   const { listingId } = useParams()
+  const { account, hasUnread } = useHeaderParts()
   return (
-    <AppShell account={<AccountLink />} activeNav="sell" immersive>
+    <AppShell account={account} hasUnread={hasUnread} activeNav="sell" immersive>
       <SellPage listingId={listingId} />
     </AppShell>
   )

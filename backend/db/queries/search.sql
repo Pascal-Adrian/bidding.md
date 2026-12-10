@@ -42,6 +42,9 @@ SELECT card.id, card.type, card.title, card.currency, card.start_price_minor, ca
        card.region, card.sector, card.highlights,
        card.auction_id, card.starts_at, card.ends_at, card.high_bid_minor, card.status, card.price_eur,
        p.storage_key AS photo_key,
+       (sqlc.narg('viewer_id')::uuid IS NOT NULL AND EXISTS (
+           SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = sqlc.narg('viewer_id')
+       ))::boolean AS watched,
        count(*) OVER () AS total
 FROM card
 LEFT JOIN listing_photos p ON p.listing_id = card.id AND p.position = 0
@@ -58,6 +61,9 @@ WHERE (sqlc.narg('make')::text IS NULL OR lower(card.make) = lower(sqlc.narg('ma
   AND (cardinality(@regions::text[]) = 0 OR card.region = ANY(@regions::text[]))
   AND (sqlc.narg('sector')::text IS NULL OR card.sector = sqlc.narg('sector'))
   AND (NOT @no_reserve::boolean OR card.type <> 'reserve_auction')
+  -- My activity → Watching: only the viewer's watchlist.
+  AND (NOT @watched_only::boolean OR EXISTS (
+      SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = sqlc.narg('viewer_id')))
   -- The live tab includes the auctions ending today.
   AND (@status::text = '' OR card.status = @status::text
        OR (@status::text = 'live' AND card.status = 'ending_today'))
@@ -113,3 +119,59 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) hb ON true
 WHERE a.id = @id AND a.state <> 'cancelled';
+
+-- name: MyBids :many
+-- My activity → My bids: every auction the user has a standing (not retracted) bid on, with
+-- the user's highest bid, the auction's high bid and whether the user holds it, newest
+-- activity first: running auctions by end, then the ended ones, latest first. At most 200.
+WITH mine AS (
+    SELECT b.auction_id, max(b.amount_minor)::bigint AS my_bid_minor, max(b.placed_at)::timestamptz AS last_bid_at
+    FROM bids b
+    WHERE b.bidder_id = @user_id AND b.retracted_at IS NULL
+    GROUP BY b.auction_id
+)
+SELECT a.id AS auction_id, a.listing_id, a.state, a.starts_at, a.ends_at,
+       (a.buyer_id IS NOT NULL AND a.buyer_id = @user_id)::boolean AS is_buyer,
+       coalesce(a.price_minor, 0)::bigint AS price_minor,
+       l.title, l.currency, c.highlights,
+       m.my_bid_minor, m.last_bid_at,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor,
+       (hb.bidder_id IS NOT NULL AND hb.bidder_id = @user_id)::boolean AS leading,
+       coalesce(p.storage_key, '')::text AS photo_key
+FROM mine m
+JOIN auctions a ON a.id = m.auction_id
+JOIN listings l ON l.id = a.listing_id
+JOIN cars c ON c.listing_id = l.id
+LEFT JOIN LATERAL (
+    SELECT b.amount_minor, b.bidder_id FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+    ORDER BY b.amount_minor DESC, b.placed_at
+    LIMIT 1
+) hb ON true
+LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
+ORDER BY (a.state IN ('scheduled', 'active', 'extended')) DESC,
+         CASE WHEN a.state IN ('scheduled', 'active', 'extended') THEN a.ends_at END ASC,
+         a.ends_at DESC
+LIMIT 200;
+
+-- name: MyCars :many
+-- My activity → My cars: every listing of the seller, any status, with its auction (if one
+-- exists) and the auction's high bid and bid count; newest first. At most 200.
+SELECT l.id AS listing_id, l.status, l.rejection_reason, l.title, l.currency, l.start_price_minor,
+       l.created_at, c.highlights,
+       a.id AS auction_id, a.state AS auction_state, a.starts_at, a.ends_at,
+       coalesce(a.price_minor, 0)::bigint AS price_minor,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor,
+       coalesce(hb.bids, 0)::int AS bid_count,
+       coalesce(p.storage_key, '')::text AS photo_key
+FROM listings l
+JOIN cars c ON c.listing_id = l.id
+LEFT JOIN auctions a ON a.listing_id = l.id
+LEFT JOIN LATERAL (
+    SELECT max(b.amount_minor) AS amount_minor, count(*) AS bids FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+) hb ON true
+LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
+WHERE l.seller_id = @seller_id
+ORDER BY l.created_at DESC
+LIMIT 200;

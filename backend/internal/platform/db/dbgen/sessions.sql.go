@@ -12,18 +12,26 @@ import (
 )
 
 const createSession = `-- name: CreateSession :exec
-INSERT INTO sessions (token_hash, user_id, expires_at)
-VALUES ($1, $2, $3)
+INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip)
+VALUES ($1, $2, $3, $4, $5)
 `
 
 type CreateSessionParams struct {
 	TokenHash []byte
 	UserID    pgtype.UUID
 	ExpiresAt pgtype.Timestamptz
+	UserAgent string
+	Ip        string
 }
 
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) error {
-	_, err := q.db.Exec(ctx, createSession, arg.TokenHash, arg.UserID, arg.ExpiresAt)
+	_, err := q.db.Exec(ctx, createSession,
+		arg.TokenHash,
+		arg.UserID,
+		arg.ExpiresAt,
+		arg.UserAgent,
+		arg.Ip,
+	)
 	return err
 }
 
@@ -61,7 +69,7 @@ func (q *Queries) DeleteUserSessions(ctx context.Context, userID pgtype.UUID) er
 }
 
 const getUserBySession = `-- name: GetUserBySession :one
-SELECT users.id, users.email, users.password_hash, users.role, users.phone, users.email_verified_at, users.phone_verified_at, users.created_at, users.suspended_until
+SELECT users.id, users.email, users.password_hash, users.role, users.phone, users.email_verified_at, users.phone_verified_at, users.created_at, users.suspended_until, users.display_name, users.city, users.avatar_key, users.notify_outbid, users.notify_watched, users.notify_results, users.notify_news, users.deleted_at
 FROM sessions
 JOIN users ON users.id = sessions.user_id
 WHERE sessions.token_hash = $1 AND sessions.expires_at > $2
@@ -93,6 +101,32 @@ func (q *Queries) GetUserBySession(ctx context.Context, arg GetUserBySessionPara
 		&i.User.PhoneVerifiedAt,
 		&i.User.CreatedAt,
 		&i.User.SuspendedUntil,
+		&i.User.DisplayName,
+		&i.User.City,
+		&i.User.AvatarKey,
+		&i.User.NotifyOutbid,
+		&i.User.NotifyWatched,
+		&i.User.NotifyResults,
+		&i.User.NotifyNews,
+		&i.User.DeletedAt,
 	)
 	return i, err
+}
+
+const touchSession = `-- name: TouchSession :exec
+UPDATE sessions SET last_seen_at = $1
+WHERE token_hash = $2 AND last_seen_at < $3
+`
+
+type TouchSessionParams struct {
+	Now         pgtype.Timestamptz
+	TokenHash   []byte
+	StaleBefore pgtype.Timestamptz
+}
+
+// Records that the session was used (for "Signed-in devices"), only when the last record is
+// older than @stale_before, so most requests write nothing.
+func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) error {
+	_, err := q.db.Exec(ctx, touchSession, arg.Now, arg.TokenHash, arg.StaleBefore)
+	return err
 }

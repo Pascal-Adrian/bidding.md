@@ -28,6 +28,7 @@ import (
 type routerDeps struct {
 	DB            httpx.Pinger          // /api/health; the *pgxpool.Pool in production
 	Users         *user.Handler         // /api/auth/*; RequireAuth for the other protected routes
+	Account       *user.AccountHandler  // /api/me/* (profile, photo, switches, password, devices, watchlist writes)
 	Catalog       *catalog.Handler      // /api/categories, listing delete/submit/photos, /api/admin/listings
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
@@ -92,6 +93,13 @@ const (
 const (
 	messageLimit  = 30
 	messageWindow = time.Minute
+
+	// Password changes and account deletion check the current password: limited per user so a
+	// stolen session can't guess it. Profile photos are re-encoded (CPU), so limited too.
+	passwordUserLimit  = 5
+	passwordUserWindow = 15 * time.Minute
+	avatarUserLimit    = 20
+	avatarUserWindow   = time.Hour
 )
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -176,10 +184,10 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(apiTimeout))
 			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
-			r.Get("/categories", deps.Catalog.Categories)       // public, read-only
-			r.Get("/search", deps.Search.Search)                // public, read-only
-			r.Get("/auctions/{auctionID}", deps.Search.Auction) // public auction page, read-only
-			r.Get("/rates", deps.Rates.ServeHTTP)               // public: official exchange rates
+			r.Get("/categories", deps.Catalog.Categories)                      // public, read-only
+			r.With(deps.Users.OptionalAuth).Get("/search", deps.Search.Search) // public; marks the caller's watched cards
+			r.Get("/auctions/{auctionID}", deps.Search.Auction)                // public auction page, read-only
+			r.Get("/rates", deps.Rates.ServeHTTP)                              // public: official exchange rates
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)
@@ -189,6 +197,7 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			threadRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
+		meRoutes(r, deps)
 	})
 
 	// Live auction updates. Outside /api and its Timeout groups (see above). Public: anyone
@@ -257,6 +266,7 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 			r.With(jsonOnly).Put("/{listingID}", deps.Vehicles.Update)
 			r.Delete("/{listingID}", deps.Catalog.DeleteListing)
 			r.Post("/{listingID}/submit", deps.Catalog.SubmitListing)
+			r.Post("/{listingID}/relist", deps.Vehicles.Relist)
 			r.With(jsonOnly).Put("/{listingID}/photos/order", deps.Catalog.ReorderPhotos)
 			r.Delete("/{listingID}/photos/{photoID}", deps.Catalog.DeletePhoto)
 		})
@@ -266,6 +276,38 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 				middleware.AllowContentType("multipart/form-data"),
 				auth.LimitByUser(uploadUserLimit, uploadUserWindow),
 			).Post("/{listingID}/photos", deps.Catalog.UploadPhoto)
+		})
+	})
+}
+
+// meRoutes registers /api/me/*: the caller's account (Settings) and My activity.
+func meRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.Route("/me", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(apiTimeout))
+			r.Get("/", deps.Account.Get)
+			r.With(jsonOnly, auth.LimitByUser(passwordUserLimit, passwordUserWindow)).Delete("/", deps.Account.Delete)
+			r.With(jsonOnly).Patch("/profile", deps.Account.UpdateProfile)
+			r.Delete("/avatar", deps.Account.RemoveAvatar)
+			r.With(jsonOnly).Put("/notifications", deps.Account.UpdateNotifications)
+			r.With(jsonOnly, auth.LimitByUser(passwordUserLimit, passwordUserWindow)).Post("/password", deps.Account.ChangePassword)
+			r.Get("/sessions", deps.Account.Sessions)
+			r.Post("/sessions/sign-out-others", deps.Account.SignOutOthers)
+			r.Delete("/sessions/{sessionID}", deps.Account.SignOut)
+			r.Get("/bids", deps.Search.MyBids)
+			r.Get("/cars", deps.Search.MyCars)
+			r.Get("/watchlist", deps.Search.Watchlist)
+			r.Put("/watchlist/{listingID}", deps.Account.Watch)
+			r.Delete("/watchlist/{listingID}", deps.Account.Unwatch)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(catalog.UploadTimeout))
+			r.With(
+				middleware.AllowContentType("multipart/form-data"),
+				auth.LimitByUser(avatarUserLimit, avatarUserWindow),
+			).Put("/avatar", deps.Account.SetAvatar)
 		})
 	})
 }

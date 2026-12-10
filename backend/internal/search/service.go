@@ -49,6 +49,31 @@ func (s *Service) Auction(ctx context.Context, auctionID string) (AuctionView, e
 	return v, nil
 }
 
+// MyBids is My activity → My bids, with photo URLs.
+func (s *Service) MyBids(ctx context.Context, userID string) ([]MyBid, error) {
+	bids, err := s.repo.MyBids(ctx, userID)
+	for i := range bids {
+		bids[i].PhotoURL = s.url(bids[i].PhotoKey)
+	}
+	return bids, err
+}
+
+// MyCars is My activity → My cars, with photo URLs.
+func (s *Service) MyCars(ctx context.Context, sellerID string) ([]MyCar, error) {
+	cars, err := s.repo.MyCars(ctx, sellerID)
+	for i := range cars {
+		cars[i].PhotoURL = s.url(cars[i].PhotoKey)
+	}
+	return cars, err
+}
+
+func (s *Service) url(key string) string {
+	if key == "" {
+		return ""
+	}
+	return s.store.URL(key)
+}
+
 // MaskVIN keeps the first 11 characters of a VIN (manufacturer, model, year, plant) and hides
 // the 6-digit serial number: enough to check the car, not enough to copy its identity.
 func MaskVIN(vin string) string {

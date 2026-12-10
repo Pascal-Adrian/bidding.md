@@ -27,6 +27,7 @@ function card(n: number): SearchCard {
     priceEur: 900000,
     priceIsBid: false,
     noReserve: true,
+    watched: false,
   }
 }
 
@@ -74,5 +75,61 @@ describe('ListingGrid', () => {
     renderGrid()
     expect(await screen.findByRole('alert')).toHaveTextContent(en['list.error'])
     expect(screen.getByRole('button', { name: en['list.retry'] })).toBeInTheDocument()
+  })
+})
+
+describe('ListingGrid watch hearts', () => {
+  function serveOne(watched: boolean) {
+    const calls: string[] = []
+    server.use(
+      http.get('/api/search', () => HttpResponse.json<SearchPage>({ items: [{ ...card(1), watched }], page: 1, pageSize: 24, total: 1 })),
+      http.put('/api/me/watchlist/:id', ({ params }) => {
+        calls.push(`PUT ${String(params.id)}`)
+        return new HttpResponse(null, { status: 204 })
+      }),
+      http.delete('/api/me/watchlist/:id', ({ params }) => {
+        calls.push(`DELETE ${String(params.id)}`)
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    return calls
+  }
+
+  it('has no heart for a visitor without a session', async () => {
+    serveOne(false)
+    renderGrid()
+    expect(await screen.findByText('Car 1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: en['card.watch'] })).not.toBeInTheDocument()
+  })
+
+  it('watches and unwatches, the heart flipping at once', async () => {
+    const calls = serveOne(true)
+    const { user } = renderWithProviders(
+      <MemoryRouter>
+        <ListingGrid tab="upcoming" filters={emptyFilters} canWatch />
+      </MemoryRouter>,
+    )
+    const heart = await screen.findByRole('button', { name: en['card.watch'] })
+    expect(heart).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(heart)
+    expect(heart).toHaveAttribute('aria-pressed', 'false')
+    await user.click(heart)
+    expect(heart).toHaveAttribute('aria-pressed', 'true')
+    expect(calls).toEqual(['DELETE id-1', 'PUT id-1'])
+  })
+
+  it('puts the heart back when the API refuses', async () => {
+    serveOne(false)
+    server.use(http.put('/api/me/watchlist/:id', () => HttpResponse.json({ error: { code: 'not_found', message: 'gone' } }, { status: 404 })))
+    const { user } = renderWithProviders(
+      <MemoryRouter>
+        <ListingGrid tab="upcoming" filters={emptyFilters} canWatch />
+      </MemoryRouter>,
+    )
+    const heart = await screen.findByRole('button', { name: en['card.watch'] })
+    await user.click(heart)
+    await screen.findByRole('button', { name: en['card.watch'], pressed: false })
+    expect(heart).toHaveAttribute('aria-pressed', 'false')
   })
 })

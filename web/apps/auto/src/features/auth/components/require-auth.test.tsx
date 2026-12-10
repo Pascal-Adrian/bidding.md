@@ -14,6 +14,8 @@ const user: User = {
   emailVerified: true,
   phoneVerified: false,
   createdAt: '2026-12-01T10:00:00Z',
+  displayName: '',
+  city: '',
 }
 
 function LoginStub() {

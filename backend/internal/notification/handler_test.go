@@ -22,8 +22,18 @@ import (
 // fakeRepo is an in-memory Repository with the same semantics as the Postgres one
 // (repository_test.go tests that one).
 type fakeRepo struct {
-	mu sync.Mutex
-	ns []Notification // oldest first; UUIDv7 strings sort by time
+	mu    sync.Mutex
+	ns    []Notification   // oldest first; UUIDv7 strings sort by time
+	prefs map[string]Prefs // per user; missing = every switch on
+}
+
+func (f *fakeRepo) Prefs(_ context.Context, userID string) (Prefs, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.prefs[userID]; ok {
+		return p, nil
+	}
+	return Prefs{Outbid: true, Results: true}, nil
 }
 
 func (f *fakeRepo) Create(_ context.Context, n Notification) (Notification, error) {
@@ -215,4 +225,20 @@ func TestNotificationEndpoints(t *testing.T) {
 			t.Errorf("GET without identity = %d, want 401", rec.Code)
 		}
 	})
+}
+
+// TestNotifySkipsSwitchedOff: a user who switched outbid off gets none; others still do.
+func TestNotifySkipsSwitchedOff(t *testing.T) {
+	repo := &fakeRepo{prefs: map[string]Prefs{"u1": {Results: true}}}
+	s := NewService(repo, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	err := s.notify(context.Background(), []Notification{
+		{ID: "a", UserID: "u1", Kind: KindOutbid, Role: RoleBidder},
+		{ID: "b", UserID: "u2", Kind: KindOutbid, Role: RoleBidder},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.ns) != 1 || repo.ns[0].UserID != "u2" {
+		t.Errorf("stored %+v, want only u2's", repo.ns)
+	}
 }

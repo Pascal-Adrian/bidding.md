@@ -4,7 +4,7 @@ import { t } from '@/lib/i18n'
 
 // AccountLink is the header's right-most item (tablet/desktop): a 40 px dark avatar with
 // the user's initial linking to My account, or "Log in" when there is no session.
-// The API has no name yet, so the initial comes from the email.
+// The initial comes from the name set in My account, else from the email.
 export function AccountLink() {
   const { data: user, isLoading } = useGetMeQuery()
 
@@ -26,7 +26,7 @@ export function AccountLink() {
   return (
     <Link to="/account" aria-label={t('header.myAccount')} className="flex size-11 items-center justify-center rounded-full">
       <span className="flex size-10 items-center justify-center rounded-full bg-ink text-sm font-bold text-white" aria-hidden>
-        {user.email.charAt(0).toUpperCase()}
+        {(user.displayName.trim() || user.email).charAt(0).toUpperCase()}
       </span>
     </Link>
   )

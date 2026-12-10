@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@bidding/ui/components/tabs'
 import { AppShell } from '@/components/layout/app-shell'
-import { AccountLink } from '@/features/auth/components/account-link'
+import { useHeaderParts } from '@/app/hooks/use-header-parts'
 import { FilterDropdowns } from '@/features/search/components/filter-dropdowns'
 import { FilterSheet } from '@/features/search/components/filter-sheet'
 import { ListingGrid } from '@/features/search/components/listing-grid'
@@ -27,6 +27,7 @@ export function HomeRoute() {
   const tab = readTab(searchParams)
   const filters = readFilters(searchParams)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const { account, hasUnread, loggedIn } = useHeaderParts()
 
   // A new filter set is a new history entry, so Back undoes it; switching tabs is not.
   const applyFilters = (next: SearchFilters) => setSearchParams(writeFilters(searchParams, next))
@@ -39,7 +40,8 @@ export function HomeRoute() {
     >
       <AppShell
         activeNav="auctions"
-        account={<AccountLink />}
+        account={account}
+        hasUnread={hasUnread}
         onOpenFilters={() => setFiltersOpen(true)}
         filters={<FilterDropdowns filters={filters} onApply={applyFilters} />}
         tabs={
@@ -54,7 +56,7 @@ export function HomeRoute() {
       >
         <h1 className="sr-only">{t('home.title')}</h1>
         <TabsContent value={tab}>
-          <ListingGrid tab={tab} filters={filters} />
+          <ListingGrid tab={tab} filters={filters} canWatch={loggedIn} />
         </TabsContent>
       </AppShell>
 

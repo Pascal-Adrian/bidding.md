@@ -24,6 +24,21 @@ func NewPostgresRepository(db dbgen.DBTX) *PostgresRepository {
 	return &PostgresRepository{q: dbgen.New(db)}
 }
 
+func (r *PostgresRepository) Prefs(ctx context.Context, userID string) (Prefs, error) {
+	var id pgtype.UUID
+	if err := id.Scan(userID); err != nil {
+		return Prefs{}, ErrNotFound
+	}
+	row, err := r.q.GetNotificationPrefs(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Prefs{}, ErrNotFound
+	}
+	if err != nil {
+		return Prefs{}, fmt.Errorf("notification: prefs: %w", err)
+	}
+	return Prefs{Outbid: row.NotifyOutbid, Results: row.NotifyResults, Deleted: row.Deleted}, nil
+}
+
 // Compile-time check that PostgresRepository satisfies Repository.
 var _ Repository = (*PostgresRepository)(nil)
 

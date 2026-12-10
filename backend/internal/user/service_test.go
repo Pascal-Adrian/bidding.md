@@ -58,6 +58,8 @@ func (r *fakeRepo) CreateSession(_ context.Context, s Session) error {
 	return nil
 }
 
+func (r *fakeRepo) TouchSession(context.Context, []byte, time.Time, time.Time) error { return nil }
+
 func (r *fakeRepo) UserBySession(_ context.Context, tokenHash []byte, now time.Time) (User, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

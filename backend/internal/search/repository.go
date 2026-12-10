@@ -40,6 +40,8 @@ func (r *PostgresRepository) Search(ctx context.Context, f Filters) ([]Card, int
 		Sector:      optionalText(f.Sector),
 		NoReserve:   f.NoReserve,
 		Status:      string(f.Status), // "" = every tab
+		ViewerID:    optionalUUID(f.ViewerID),
+		WatchedOnly: f.WatchedOnly,
 		Sort:        string(f.Sort),
 		PageOffset:  int32((f.Page - 1) * f.PageSize), // bounded by MaxPage × MaxPageSize
 		PageSize:    int32(f.PageSize),
@@ -86,6 +88,7 @@ func toCard(row dbgen.SearchListingsRow) Card {
 		Currency:   string(row.Currency),
 		PriceEUR:   row.PriceEur,
 		NoReserve:  row.Type != dbgen.ListingTypeReserveAuction, // buy-it-now never has a reserve
+		Watched:    row.Watched,
 	}
 	if row.AuctionID.Valid {
 		c.AuctionID = row.AuctionID.String()
@@ -165,6 +168,104 @@ func phaseOf(s dbgen.AuctionState) Phase {
 // backslash is LIKE's default escape character.
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// optionalUUID is NULL for "" (or a malformed ID, which matches nothing either way).
+func optionalUUID(s string) pgtype.UUID {
+	var id pgtype.UUID
+	if s != "" {
+		_ = id.Scan(s)
+	}
+	return id
+}
+
+func (r *PostgresRepository) MyBids(ctx context.Context, userID string) ([]MyBid, error) {
+	rows, err := r.q.MyBids(ctx, optionalUUID(userID))
+	if err != nil {
+		return nil, fmt.Errorf("search: my bids: %w", err)
+	}
+	out := make([]MyBid, len(rows))
+	for i, row := range rows {
+		b := MyBid{
+			AuctionID: row.AuctionID.String(), ListingID: row.ListingID.String(),
+			Title: row.Title, Highlights: row.Highlights, PhotoKey: row.PhotoKey,
+			State: string(row.State), StartsAt: row.StartsAt.Time, EndsAt: row.EndsAt.Time,
+			Currency: string(row.Currency), MyBid: row.MyBidMinor, HighBid: row.HighBidMinor,
+			LastBidAt: row.LastBidAt.Time,
+		}
+		switch {
+		case running(row.State) && row.Leading:
+			b.Status = BidWinning
+		case running(row.State):
+			b.Status = BidOutbid
+		case row.IsBuyer:
+			b.Status, b.Price = BidWon, row.PriceMinor
+		default:
+			b.Status = BidLost
+		}
+		out[i] = b
+	}
+	return out, nil
+}
+
+func (r *PostgresRepository) MyCars(ctx context.Context, sellerID string) ([]MyCar, error) {
+	rows, err := r.q.MyCars(ctx, optionalUUID(sellerID))
+	if err != nil {
+		return nil, fmt.Errorf("search: my cars: %w", err)
+	}
+	out := make([]MyCar, len(rows))
+	for i, row := range rows {
+		c := MyCar{
+			ListingID: row.ListingID.String(), Title: row.Title, Highlights: row.Highlights,
+			PhotoKey: row.PhotoKey, RejectionReason: row.RejectionReason, Currency: string(row.Currency),
+			StartPrice: row.StartPriceMinor.Int64, HighBid: row.HighBidMinor, BidCount: int(row.BidCount),
+			Price: row.PriceMinor, CreatedAt: row.CreatedAt.Time,
+		}
+		if row.AuctionID.Valid {
+			c.AuctionID = row.AuctionID.String()
+			c.AuctionState = string(row.AuctionState.AuctionState)
+			starts, ends := row.StartsAt.Time, row.EndsAt.Time
+			c.StartsAt, c.EndsAt = &starts, &ends
+		}
+		c.Status = carStatus(row.Status, row.AuctionState)
+		out[i] = c
+	}
+	return out, nil
+}
+
+// running reports whether bidding is open or about to open.
+func running(s dbgen.AuctionState) bool {
+	return s == dbgen.AuctionStateScheduled || s == dbgen.AuctionStateActive || s == dbgen.AuctionStateExtended
+}
+
+// carStatus is a listing's My cars status: its review status until approval, then its auction's.
+func carStatus(status dbgen.ListingStatus, a dbgen.NullAuctionState) CarStatus {
+	switch status {
+	case dbgen.ListingStatusDraft:
+		return CarDraft
+	case dbgen.ListingStatusPendingReview:
+		return CarInReview
+	case dbgen.ListingStatusRejected:
+		return CarRejected
+	}
+	if !a.Valid {
+		return CarScheduled // approved a moment ago: the auction is being created
+	}
+	switch a.AuctionState {
+	case dbgen.AuctionStateScheduled:
+		return CarScheduled
+	case dbgen.AuctionStateActive, dbgen.AuctionStateExtended:
+		return CarLive
+	case dbgen.AuctionStateSold:
+		return CarSold
+	case dbgen.AuctionStateUnsold:
+		return CarUnsold
+	case dbgen.AuctionStateRelisted:
+		return CarRelisted
+	case dbgen.AuctionStateCancelled:
+		return CarCancelled
+	}
+	return CarDeal // ended, awaiting_completion, negotiation, buyer_backed_out, second_chance_offer
 }
 
 func optionalText(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }

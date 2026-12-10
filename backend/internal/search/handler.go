@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
 )
 
@@ -41,6 +42,7 @@ type cardResponse struct {
 	PriceEUR   int64      `json:"priceEur"`
 	PriceIsBid bool       `json:"priceIsBid"`
 	NoReserve  bool       `json:"noReserve"`
+	Watched    bool       `json:"watched"` // on the caller's watchlist; false when logged out
 }
 
 type searchResponse struct {
@@ -50,12 +52,33 @@ type searchResponse struct {
 	Total    int            `json:"total"`
 }
 
-// Search handles GET /api/search: public, filters in the query string (see ParseFilters).
+// Search handles GET /api/search: public (OptionalAuth), filters in the query string (see
+// ParseFilters). A logged-in caller also learns which cards are on their watchlist.
 func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
+	h.search(w, r, false)
+}
+
+// Watchlist handles GET /api/me/watchlist (RequireAuth): the caller's watched auctions as
+// search cards, with the same paging and filters as GET /api/search.
+func (h *Handler) Watchlist(w http.ResponseWriter, r *http.Request) {
+	h.search(w, r, true)
+}
+
+func (h *Handler) search(w http.ResponseWriter, r *http.Request, watchedOnly bool) {
 	f, err := ParseFilters(r.URL.Query())
 	if err != nil {
 		h.writeError(w, r, err)
 		return
+	}
+	if id, ok := auth.FromContext(r.Context()); ok {
+		f.ViewerID = id.UserID
+	}
+	if watchedOnly {
+		if f.ViewerID == "" {
+			httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
+			return
+		}
+		f.WatchedOnly = true
 	}
 	res, err := h.svc.Search(r.Context(), f)
 	if err != nil {
@@ -69,7 +92,7 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 			Region: c.Region, Sector: c.Sector, Status: c.Status,
 			StartsAt: c.StartsAt, EndsAt: c.EndsAt,
 			Price: c.Price, Currency: c.Currency, PriceEUR: c.PriceEUR,
-			PriceIsBid: c.PriceIsBid, NoReserve: c.NoReserve,
+			PriceIsBid: c.PriceIsBid, NoReserve: c.NoReserve, Watched: c.Watched,
 		}
 		if c.PhotoURL != "" {
 			items[i].PhotoURL = &c.PhotoURL

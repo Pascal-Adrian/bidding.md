@@ -54,6 +54,8 @@ func (r *PostgresRepository) CreateSession(ctx context.Context, s Session) error
 		TokenHash: s.TokenHash,
 		UserID:    userID,
 		ExpiresAt: pgtype.Timestamptz{Time: s.ExpiresAt, Valid: true},
+		UserAgent: s.Device.UserAgent,
+		Ip:        s.Device.IP,
 	})
 	if err != nil {
 		return fmt.Errorf("user: create session: %w", err)
@@ -70,6 +72,18 @@ func (r *PostgresRepository) UserBySession(ctx context.Context, tokenHash []byte
 		return User{}, notFound(err, "get user by session")
 	}
 	return toUser(row.User), nil
+}
+
+func (r *PostgresRepository) TouchSession(ctx context.Context, tokenHash []byte, now, staleBefore time.Time) error {
+	err := r.q.TouchSession(ctx, dbgen.TouchSessionParams{
+		TokenHash:   tokenHash,
+		Now:         pgtype.Timestamptz{Time: now, Valid: true},
+		StaleBefore: pgtype.Timestamptz{Time: staleBefore, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("user: touch session: %w", err)
+	}
+	return nil
 }
 
 func (r *PostgresRepository) SuspendUser(ctx context.Context, userID string, until time.Time) error {
@@ -232,6 +246,12 @@ func toUser(row dbgen.User) User {
 		PhoneVerifiedAt: timePtr(row.PhoneVerifiedAt),
 		SuspendedUntil:  timePtr(row.SuspendedUntil),
 		CreatedAt:       row.CreatedAt.Time,
+		DisplayName:     row.DisplayName,
+		City:            row.City,
+		AvatarKey:       row.AvatarKey,
+		Notify: NotificationPrefs{
+			Outbid: row.NotifyOutbid, Watched: row.NotifyWatched, Results: row.NotifyResults, News: row.NotifyNews,
+		},
 	}
 }
 

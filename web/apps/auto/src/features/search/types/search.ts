@@ -22,6 +22,7 @@ export type SearchCard = {
   priceEur: number
   priceIsBid: boolean
   noReserve: boolean
+  watched: boolean // on the caller's watchlist; false when logged out
 }
 
 export type SearchPage = {

@@ -128,6 +128,174 @@ func (q *Queries) GetAuctionView(ctx context.Context, id pgtype.UUID) (GetAuctio
 	return i, err
 }
 
+const myBids = `-- name: MyBids :many
+WITH mine AS (
+    SELECT b.auction_id, max(b.amount_minor)::bigint AS my_bid_minor, max(b.placed_at)::timestamptz AS last_bid_at
+    FROM bids b
+    WHERE b.bidder_id = $1 AND b.retracted_at IS NULL
+    GROUP BY b.auction_id
+)
+SELECT a.id AS auction_id, a.listing_id, a.state, a.starts_at, a.ends_at,
+       (a.buyer_id IS NOT NULL AND a.buyer_id = $1)::boolean AS is_buyer,
+       coalesce(a.price_minor, 0)::bigint AS price_minor,
+       l.title, l.currency, c.highlights,
+       m.my_bid_minor, m.last_bid_at,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor,
+       (hb.bidder_id IS NOT NULL AND hb.bidder_id = $1)::boolean AS leading,
+       coalesce(p.storage_key, '')::text AS photo_key
+FROM mine m
+JOIN auctions a ON a.id = m.auction_id
+JOIN listings l ON l.id = a.listing_id
+JOIN cars c ON c.listing_id = l.id
+LEFT JOIN LATERAL (
+    SELECT b.amount_minor, b.bidder_id FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+    ORDER BY b.amount_minor DESC, b.placed_at
+    LIMIT 1
+) hb ON true
+LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
+ORDER BY (a.state IN ('scheduled', 'active', 'extended')) DESC,
+         CASE WHEN a.state IN ('scheduled', 'active', 'extended') THEN a.ends_at END ASC,
+         a.ends_at DESC
+LIMIT 200
+`
+
+type MyBidsRow struct {
+	AuctionID    pgtype.UUID
+	ListingID    pgtype.UUID
+	State        AuctionState
+	StartsAt     pgtype.Timestamptz
+	EndsAt       pgtype.Timestamptz
+	IsBuyer      bool
+	PriceMinor   int64
+	Title        string
+	Currency     CurrencyCode
+	Highlights   string
+	MyBidMinor   int64
+	LastBidAt    pgtype.Timestamptz
+	HighBidMinor int64
+	Leading      bool
+	PhotoKey     string
+}
+
+// My activity → My bids: every auction the user has a standing (not retracted) bid on, with
+// the user's highest bid, the auction's high bid and whether the user holds it, newest
+// activity first: running auctions by end, then the ended ones, latest first. At most 200.
+func (q *Queries) MyBids(ctx context.Context, userID pgtype.UUID) ([]MyBidsRow, error) {
+	rows, err := q.db.Query(ctx, myBids, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MyBidsRow
+	for rows.Next() {
+		var i MyBidsRow
+		if err := rows.Scan(
+			&i.AuctionID,
+			&i.ListingID,
+			&i.State,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.IsBuyer,
+			&i.PriceMinor,
+			&i.Title,
+			&i.Currency,
+			&i.Highlights,
+			&i.MyBidMinor,
+			&i.LastBidAt,
+			&i.HighBidMinor,
+			&i.Leading,
+			&i.PhotoKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const myCars = `-- name: MyCars :many
+SELECT l.id AS listing_id, l.status, l.rejection_reason, l.title, l.currency, l.start_price_minor,
+       l.created_at, c.highlights,
+       a.id AS auction_id, a.state AS auction_state, a.starts_at, a.ends_at,
+       coalesce(a.price_minor, 0)::bigint AS price_minor,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor,
+       coalesce(hb.bids, 0)::int AS bid_count,
+       coalesce(p.storage_key, '')::text AS photo_key
+FROM listings l
+JOIN cars c ON c.listing_id = l.id
+LEFT JOIN auctions a ON a.listing_id = l.id
+LEFT JOIN LATERAL (
+    SELECT max(b.amount_minor) AS amount_minor, count(*) AS bids FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+) hb ON true
+LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
+WHERE l.seller_id = $1
+ORDER BY l.created_at DESC
+LIMIT 200
+`
+
+type MyCarsRow struct {
+	ListingID       pgtype.UUID
+	Status          ListingStatus
+	RejectionReason string
+	Title           string
+	Currency        CurrencyCode
+	StartPriceMinor pgtype.Int8
+	CreatedAt       pgtype.Timestamptz
+	Highlights      string
+	AuctionID       pgtype.UUID
+	AuctionState    NullAuctionState
+	StartsAt        pgtype.Timestamptz
+	EndsAt          pgtype.Timestamptz
+	PriceMinor      int64
+	HighBidMinor    int64
+	BidCount        int32
+	PhotoKey        string
+}
+
+// My activity → My cars: every listing of the seller, any status, with its auction (if one
+// exists) and the auction's high bid and bid count; newest first. At most 200.
+func (q *Queries) MyCars(ctx context.Context, sellerID pgtype.UUID) ([]MyCarsRow, error) {
+	rows, err := q.db.Query(ctx, myCars, sellerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MyCarsRow
+	for rows.Next() {
+		var i MyCarsRow
+		if err := rows.Scan(
+			&i.ListingID,
+			&i.Status,
+			&i.RejectionReason,
+			&i.Title,
+			&i.Currency,
+			&i.StartPriceMinor,
+			&i.CreatedAt,
+			&i.Highlights,
+			&i.AuctionID,
+			&i.AuctionState,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.PriceMinor,
+			&i.HighBidMinor,
+			&i.BidCount,
+			&i.PhotoKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchListings = `-- name: SearchListings :many
 WITH card AS (
     SELECT l.id, l.type, l.title, l.currency, l.start_price_minor, l.reviewed_at,
@@ -162,45 +330,52 @@ SELECT card.id, card.type, card.title, card.currency, card.start_price_minor, ca
        card.region, card.sector, card.highlights,
        card.auction_id, card.starts_at, card.ends_at, card.high_bid_minor, card.status, card.price_eur,
        p.storage_key AS photo_key,
+       ($1::uuid IS NOT NULL AND EXISTS (
+           SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = $1
+       ))::boolean AS watched,
        count(*) OVER () AS total
 FROM card
 LEFT JOIN listing_photos p ON p.listing_id = card.id AND p.position = 0
-WHERE ($1::text IS NULL OR lower(card.make) = lower($1))
-  AND ($2::text IS NULL OR lower(card.model) LIKE lower($2) || '%')
-  AND ($3::integer IS NULL OR card.year >= $3)
-  AND ($4::integer IS NULL OR card.year <= $4)
-  AND ($5::bigint IS NULL OR card.price_eur >= $5)
-  AND ($6::bigint IS NULL OR card.price_eur <= $6)
-  AND ($7::integer IS NULL OR card.mileage_km <= $7)
-  AND (cardinality($8::text[]) = 0 OR card.fuel::text = ANY($8::text[]))
-  AND (cardinality($9::text[]) = 0 OR card.gearbox::text = ANY($9::text[]))
-  AND (cardinality($10::text[]) = 0 OR card.drivetrain::text = ANY($10::text[]))
-  AND (cardinality($11::text[]) = 0 OR card.region = ANY($11::text[]))
-  AND ($12::text IS NULL OR card.sector = $12)
-  AND (NOT $13::boolean OR card.type <> 'reserve_auction')
+WHERE ($2::text IS NULL OR lower(card.make) = lower($2))
+  AND ($3::text IS NULL OR lower(card.model) LIKE lower($3) || '%')
+  AND ($4::integer IS NULL OR card.year >= $4)
+  AND ($5::integer IS NULL OR card.year <= $5)
+  AND ($6::bigint IS NULL OR card.price_eur >= $6)
+  AND ($7::bigint IS NULL OR card.price_eur <= $7)
+  AND ($8::integer IS NULL OR card.mileage_km <= $8)
+  AND (cardinality($9::text[]) = 0 OR card.fuel::text = ANY($9::text[]))
+  AND (cardinality($10::text[]) = 0 OR card.gearbox::text = ANY($10::text[]))
+  AND (cardinality($11::text[]) = 0 OR card.drivetrain::text = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0 OR card.region = ANY($12::text[]))
+  AND ($13::text IS NULL OR card.sector = $13)
+  AND (NOT $14::boolean OR card.type <> 'reserve_auction')
+  -- My activity → Watching: only the viewer's watchlist.
+  AND (NOT $15::boolean OR EXISTS (
+      SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = $1))
   -- The live tab includes the auctions ending today.
-  AND ($14::text = '' OR card.status = $14::text
-       OR ($14::text = 'live' AND card.status = 'ending_today'))
+  AND ($16::text = '' OR card.status = $16::text
+       OR ($16::text = 'live' AND card.status = 'ending_today'))
 ORDER BY
-  CASE WHEN $15::text = 'price_asc' THEN card.price_eur END ASC,
-  CASE WHEN $15::text = 'price_desc' THEN card.price_eur END DESC,
-  CASE WHEN $15::text = 'year_desc' THEN card.year END DESC,
-  CASE WHEN $15::text = 'mileage_asc' THEN card.mileage_km END ASC,
+  CASE WHEN $17::text = 'price_asc' THEN card.price_eur END ASC,
+  CASE WHEN $17::text = 'price_desc' THEN card.price_eur END DESC,
+  CASE WHEN $17::text = 'year_desc' THEN card.year END DESC,
+  CASE WHEN $17::text = 'mileage_asc' THEN card.mileage_km END ASC,
   -- ending_soonest: running auctions by end, then upcoming ones by start (approved first while
   -- there is no auction yet), then results, the latest ended first.
-  CASE WHEN $15::text = 'ending_soonest' THEN
+  CASE WHEN $17::text = 'ending_soonest' THEN
       CASE card.status WHEN 'results' THEN 2 WHEN 'upcoming' THEN 1 ELSE 0 END END ASC,
-  CASE WHEN $15::text = 'ending_soonest' AND card.status <> 'results' AND card.status <> 'upcoming'
+  CASE WHEN $17::text = 'ending_soonest' AND card.status <> 'results' AND card.status <> 'upcoming'
        THEN card.ends_at END ASC,
-  CASE WHEN $15::text = 'ending_soonest' AND card.status = 'upcoming' THEN card.starts_at END ASC NULLS LAST,
-  CASE WHEN $15::text = 'ending_soonest' AND card.status = 'results' THEN card.ends_at END DESC,
-  CASE WHEN $15::text = 'ending_soonest' THEN card.reviewed_at END ASC,
+  CASE WHEN $17::text = 'ending_soonest' AND card.status = 'upcoming' THEN card.starts_at END ASC NULLS LAST,
+  CASE WHEN $17::text = 'ending_soonest' AND card.status = 'results' THEN card.ends_at END DESC,
+  CASE WHEN $17::text = 'ending_soonest' THEN card.reviewed_at END ASC,
   card.reviewed_at DESC, -- newest, and the tie-breaker for every sort
   card.id
-LIMIT $17 OFFSET $16
+LIMIT $19 OFFSET $18
 `
 
 type SearchListingsParams struct {
+	ViewerID    pgtype.UUID
 	Make        pgtype.Text
 	ModelPrefix pgtype.Text
 	YearMin     pgtype.Int4
@@ -214,6 +389,7 @@ type SearchListingsParams struct {
 	Regions     []string
 	Sector      pgtype.Text
 	NoReserve   bool
+	WatchedOnly bool
 	Status      string
 	Sort        string
 	PageOffset  int32
@@ -237,6 +413,7 @@ type SearchListingsRow struct {
 	Status          string
 	PriceEur        int64
 	PhotoKey        pgtype.Text
+	Watched         bool
 	Total           int64
 }
 
@@ -253,6 +430,7 @@ type SearchListingsRow struct {
 //	          (price_eur_minor / start_price_minor): no rates needed in SQL.
 func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) ([]SearchListingsRow, error) {
 	rows, err := q.db.Query(ctx, searchListings,
+		arg.ViewerID,
 		arg.Make,
 		arg.ModelPrefix,
 		arg.YearMin,
@@ -266,6 +444,7 @@ func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) 
 		arg.Regions,
 		arg.Sector,
 		arg.NoReserve,
+		arg.WatchedOnly,
 		arg.Status,
 		arg.Sort,
 		arg.PageOffset,
@@ -295,6 +474,7 @@ func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) 
 			&i.Status,
 			&i.PriceEur,
 			&i.PhotoKey,
+			&i.Watched,
 			&i.Total,
 		); err != nil {
 			return nil, err

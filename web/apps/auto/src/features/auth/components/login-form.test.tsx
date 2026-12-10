@@ -16,6 +16,8 @@ const user: User = {
   phoneVerified: true,
   phone: '+37369123456',
   createdAt: '2026-12-01T10:00:00Z',
+  displayName: '',
+  city: '',
 }
 
 function renderLoginForm() {

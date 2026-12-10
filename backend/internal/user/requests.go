@@ -21,6 +21,7 @@ const (
 type RegisterRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	Device   Device `json:"-"` // set by the handler from the request, never from the body
 }
 
 // Validate checks the request without changing it; the service normalizes the email.
@@ -86,6 +87,7 @@ func (r ResetPasswordRequest) Validate() error {
 type LoginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	Device   Device `json:"-"` // set by the handler from the request, never from the body
 }
 
 func (r LoginRequest) Validate() error {

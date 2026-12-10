@@ -1,0 +1,74 @@
+@startuml prototype
+' Prototype pattern in bidding.md: backend/internal/catalog/listing.go.
+' Roles: Prototype = catalog.Listing (Clone), ConcretePrototype = *EnglishAuction,
+' *ReserveAuction, *BuyItNow; Client = vehicle.Service.Relist (via catalog.CloneForRelist).
+' Go → UML: struct → class, interface → «interface», func field → operation.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title Prototype — relisting an unsold car
+
+interface "catalog.Listing" as Listing <<Prototype>> {
+  +Type() ListingType
+  +Core() Core
+  +Prices() Prices
+  +Clone() Listing
+  -setCore(c Core)
+}
+
+class "EnglishAuction" as English <<ConcretePrototype>> {
+  -core Core
+  -start money.Money
+  +Clone() Listing
+}
+class "ReserveAuction" as Reserve <<ConcretePrototype>> {
+  -core Core
+  -start money.Money
+  -reserve money.Money
+  +Clone() Listing
+}
+class "BuyItNow" as BuyNow <<ConcretePrototype>> {
+  -core Core
+  -start money.Money
+  -buyNow money.Money
+  +Clone() Listing
+}
+
+class "catalog" as CatalogPkg <<package functions>> {
+  +CloneForRelist(l Listing) Listing
+}
+note right of CatalogPkg
+  c := l.Clone()
+  reset ID, CreatedAt, Status (draft),
+  RejectionReason, Schedule
+  c.setCore(core)
+end note
+
+class "vehicle.CarListing" as CarListing {
+  +Listing catalog.Listing
+  +Car Car
+  +CloneForRelist() CarListing
+}
+
+class "vehicle.Service" as VehicleService <<Client>> {
+  +Relist(ctx, listingID, sellerID) (CarListingView, error)
+}
+
+interface "vehicle.Auctions" as Auctions {
+  +Relist(ctx, listingID, sellerID) error
+}
+note bottom of Auctions
+  cmd/api adapts auction.Service:
+  Unsold → Relisted (AuctionRelisted)
+end note
+
+Listing <|.. English
+Listing <|.. Reserve
+Listing <|.. BuyNow
+CatalogPkg ..> Listing : Clone()
+CarListing *-- Listing
+CarListing ..> CatalogPkg : CloneForRelist
+VehicleService ..> CarListing : CloneForRelist()
+VehicleService --> Auctions
+@enduml

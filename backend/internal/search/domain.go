@@ -60,6 +60,11 @@ type Filters struct {
 	Sort        Sort
 	Page        int // from 1
 	PageSize    int
+
+	// Not from the query string: the logged-in caller (for Card.Watched; "" = anonymous) and
+	// My activity → Watching (only the caller's watchlist).
+	ViewerID    string
+	WatchedOnly bool
 }
 
 // Card is one result: what the ListingCard in docs/design.md shows.
@@ -81,6 +86,73 @@ type Card struct {
 	PriceEUR   int64 // Price in EUR minor units
 	PriceIsBid bool  // Price is the current bid rather than the start price
 	NoReserve  bool
+	Watched    bool // on the viewer's watchlist (false for anonymous callers)
+}
+
+// BidStatus is where the caller stands in an auction they bid on (My activity → My bids).
+type BidStatus string
+
+const (
+	BidWinning BidStatus = "winning" // running, the caller holds the high bid
+	BidOutbid  BidStatus = "outbid"  // running, someone bid more
+	BidWon     BidStatus = "won"     // ended and the caller is the buyer (deal or sale)
+	BidLost    BidStatus = "lost"    // ended without the caller winning
+)
+
+// MyBid is one auction of My bids.
+type MyBid struct {
+	AuctionID  string
+	ListingID  string
+	Title      string
+	Highlights string
+	PhotoKey   string
+	PhotoURL   string // filled by the service
+	State      string // the auction's state
+	Status     BidStatus
+	StartsAt   time.Time
+	EndsAt     time.Time
+	Currency   string
+	MyBid      int64 // the caller's highest standing bid, minor units
+	HighBid    int64 // the auction's high bid
+	Price      int64 // the agreed price once won (0 before)
+	LastBidAt  time.Time
+}
+
+// CarStatus is a listing's line in My activity → My cars, from its review status and auction.
+type CarStatus string
+
+const (
+	CarDraft     CarStatus = "draft"
+	CarInReview  CarStatus = "in_review"
+	CarRejected  CarStatus = "needs_changes"
+	CarScheduled CarStatus = "scheduled" // approved, the auction hasn't started (or doesn't exist yet)
+	CarLive      CarStatus = "live"
+	CarDeal      CarStatus = "deal" // bidding over, the deal is in progress (checkout, negotiation…)
+	CarSold      CarStatus = "sold"
+	CarUnsold    CarStatus = "unsold" // can be relisted
+	CarRelisted  CarStatus = "relisted"
+	CarCancelled CarStatus = "cancelled"
+)
+
+// MyCar is one listing of My cars.
+type MyCar struct {
+	ListingID       string
+	AuctionID       string // "" without an auction
+	Title           string
+	Highlights      string
+	PhotoKey        string
+	PhotoURL        string
+	Status          CarStatus
+	AuctionState    string // "" without an auction
+	RejectionReason string
+	StartsAt        *time.Time
+	EndsAt          *time.Time
+	Currency        string
+	StartPrice      int64
+	HighBid         int64
+	BidCount        int
+	Price           int64 // the agreed price once sold or in a deal
+	CreatedAt       time.Time
 }
 
 // Results is one page of cards and the number of matches over all pages.
@@ -158,6 +230,10 @@ type Repository interface {
 	Search(ctx context.Context, f Filters) ([]Card, int, error)
 	// Auction returns the public view of one auction, or ErrNotFound.
 	Auction(ctx context.Context, auctionID string) (AuctionView, error)
+	// MyBids returns the auctions userID has standing bids on (at most 200).
+	MyBids(ctx context.Context, userID string) ([]MyBid, error)
+	// MyCars returns sellerID's listings (at most 200), newest first.
+	MyCars(ctx context.Context, sellerID string) ([]MyCar, error)
 }
 
 // ValidationError maps query parameter names to problems.

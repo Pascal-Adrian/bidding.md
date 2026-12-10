@@ -32,7 +32,7 @@ type ListingCardProps = {
   // Without rates (still loading, or BNM unavailable) the price badge shows EUR only.
   rates?: Rates
   watched?: boolean
-  // The heart shows only with a handler: there is no watchlist API yet.
+  // The heart shows only with a handler (logged-in visitors; anonymous ones have no watchlist).
   onToggleWatch?: () => void
 }
 

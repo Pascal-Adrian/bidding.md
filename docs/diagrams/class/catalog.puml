@@ -124,6 +124,11 @@ package catalog {
     +Prices() Prices
     +BuyNowPrice() (money.Money, bool)
     +ReserveMet(highBid money.Money) (bool, error)
+    +Clone() Listing
+    -setCore(c Core)
+  }
+  class "CloneForRelist" as CloneForRelist <<func>> {
+    CloneForRelist(l Listing) Listing
   }
   class EnglishAuction
   class ReserveAuction
@@ -161,6 +166,7 @@ package catalog {
     +DeleteListing(ctx, id, sellerID) error
     +Submit(ctx, id, seller auth.Identity) (Listing, error)
     +AddPhoto() / DeletePhoto() / ReorderPhotos() / Photos() / PhotosByListings()
+    +CopyPhotos(ctx, from, to, sellerID) error
     +ReviewQueue(ctx, status) ([]Listing, error)
     +Approve(ctx, id, reviewerID, sched Schedule) (Listing, error)
     +Reject(ctx, id, reviewerID, reason) (Listing, error)
@@ -260,4 +266,5 @@ EnglishAuction --> Money
 ReserveAuction --> Money
 BuyItNow --> Money
 Money --> Currency
+CloneForRelist ..> Listing : Clone() (Prototype)
 @enduml

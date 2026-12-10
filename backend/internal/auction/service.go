@@ -353,6 +353,23 @@ func (s *Service) MarkUnsold(ctx context.Context, auctionID string) error {
 	})
 }
 
+// Relist records that the seller listed an unsold car again (vehicle's Relist, a Prototype
+// clone of the listing): Unsold → Relisted, which publishes AuctionRelisted. Only the seller;
+// anyone else gets ErrNotFound. ErrInvalidTransition unless the auction is unsold.
+func (s *Service) Relist(ctx context.Context, listingID, sellerID string) error {
+	a, err := s.repo.ByListing(ctx, listingID)
+	if err != nil {
+		return err
+	}
+	if a.Details().SellerID != sellerID {
+		return ErrNotFound
+	}
+	_, err = s.change(ctx, a.Details().ID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+		return a.Relist(s.now())
+	})
+	return err
+}
+
 // dealChange runs a party's deal operation and returns the deal as that party now sees it
 // (after accepting a second-chance offer or declining, still the same party).
 func (s *Service) dealChange(ctx context.Context, auctionID, userID string, op func(a *Auction, now time.Time) error) (Deal, error) {

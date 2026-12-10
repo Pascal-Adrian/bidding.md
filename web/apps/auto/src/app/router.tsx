@@ -22,6 +22,22 @@ export const router = createBrowserRouter([
         path: '/sell/:listingId?',
         lazy: async () => ({ Component: (await import('@/app/routes/sell')).SellRoute }),
       },
+      {
+        path: '/activity',
+        lazy: async () => ({ Component: (await import('@/app/routes/activity')).ActivityRoute }),
+      },
+      {
+        path: '/notifications',
+        lazy: async () => ({ Component: (await import('@/app/routes/notifications')).NotificationsRoute }),
+      },
+      {
+        path: '/deals/:auctionId',
+        lazy: async () => ({ Component: (await import('@/app/routes/deal')).DealRoute }),
+      },
+      {
+        path: '/account',
+        lazy: async () => ({ Component: (await import('@/app/routes/account')).AccountRoute }),
+      },
     ],
   },
   {

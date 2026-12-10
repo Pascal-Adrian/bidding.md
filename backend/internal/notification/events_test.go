@@ -295,3 +295,37 @@ func TestHandlerDoesNotWaitForTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Every switch on: these fakes test storing, not the switches (TestPrefsWants does).
+func (*memRepo) Prefs(context.Context, string) (Prefs, error)      { return allOn, nil }
+func (*flakyRepo) Prefs(context.Context, string) (Prefs, error)    { return allOn, nil }
+func (*blockingRepo) Prefs(context.Context, string) (Prefs, error) { return allOn, nil }
+
+var allOn = Prefs{Outbid: true, Results: true}
+
+func TestPrefsWants(t *testing.T) {
+	tests := []struct {
+		name  string
+		prefs Prefs
+		kind  Kind
+		role  Role
+		want  bool
+	}{
+		{"outbid on", allOn, KindOutbid, RoleBidder, true},
+		{"outbid off", Prefs{Results: true}, KindOutbid, RoleBidder, false},
+		{"seller results off: sold", Prefs{Outbid: true}, KindAuctionSold, RoleSeller, false},
+		{"seller results off: reserve not met", Prefs{Outbid: true}, KindReserveNotMet, RoleSeller, false},
+		{"seller results on", allOn, KindAuctionWon, RoleSeller, true},
+		{"buyer won can't be switched off", Prefs{}, KindAuctionWon, RoleBuyer, true},
+		{"second chance can't be switched off", Prefs{}, KindSecondChanceOffer, RoleBidder, true},
+		{"bidder below reserve can't be switched off", Prefs{}, KindReserveNotMet, RoleBidder, true},
+		{"deleted account gets nothing", Prefs{Outbid: true, Results: true, Deleted: true}, KindAuctionWon, RoleBuyer, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.prefs.Wants(Notification{Kind: tt.kind, Role: tt.role}); got != tt.want {
+				t.Errorf("Wants = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

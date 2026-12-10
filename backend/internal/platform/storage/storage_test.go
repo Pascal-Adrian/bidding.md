@@ -56,6 +56,31 @@ func TestLocalDiskPutDelete(t *testing.T) {
 	}
 }
 
+func TestLocalDiskCopy(t *testing.T) {
+	d, root := newDisk(t)
+	ctx := context.Background()
+	if err := d.Put(ctx, "listings/a/1.jpg", strings.NewReader("photo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Copy(ctx, "listings/a/1.jpg", "listings/b/2.jpg"); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	// The copy is its own file: deleting the original leaves it.
+	if err := d.Delete(ctx, "listings/a/1.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "listings", "b", "2.jpg"))
+	if err != nil || string(got) != "photo" {
+		t.Errorf("copy = %q, %v; want %q", got, err, "photo")
+	}
+	if err := d.Copy(ctx, "listings/missing.jpg", "listings/c.jpg"); err == nil {
+		t.Error("Copy of a missing file = nil, want an error")
+	}
+	if err := d.Copy(ctx, "../etc/passwd", "listings/c.jpg"); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("Copy from outside the root = %v, want ErrInvalidKey", err)
+	}
+}
+
 func TestLocalDiskInvalidKeys(t *testing.T) {
 	d, _ := newDisk(t)
 	for _, key := range []string{"", ".", "../escape.jpg", "/etc/passwd", "a/../../b", "a//b", `a\..\b`, "./a"} {

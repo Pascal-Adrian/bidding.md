@@ -77,7 +77,7 @@ func TestCheckImage(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || info.contentType != tt.wantType || info.width != tt.wantW {
+			if err != nil || info.ContentType != tt.wantType || info.Width != tt.wantW {
 				t.Errorf("checkImage = %+v, %v; want %s, width %d", info, err, tt.wantType, tt.wantW)
 			}
 		})
