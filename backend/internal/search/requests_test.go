@@ -9,12 +9,13 @@ import (
 )
 
 func TestParseFilters(t *testing.T) {
-	q, _ := url.ParseQuery("make=+BMW+&model=3+Series&yearMin=2015&yearMax=2020&priceMin=500000&priceMax=2000000" +
+	q, _ := url.ParseQuery("q=+VW++Passat%20B8+a+b+c+d&make=+BMW+&model=3+Series&yearMin=2015&yearMax=2020&priceMin=500000&priceMax=2000000" +
 		"&mileageMax=150000&fuel=diesel,Petrol&fuel=diesel&gearbox=automatic&drivetrain=awd&region=chisinau&sector=botanica" +
 		"&noReserve=true&status=upcoming&sort=price_asc&page=2&pageSize=12&utm_source=fb")
 	got, err := ParseFilters(q)
 	want := Filters{
-		Make: "BMW", Model: "3 Series", YearMin: 2015, YearMax: 2020, PriceMinEUR: 500000, PriceMaxEUR: 2000000,
+		Words: []string{"vw", "passat", "b8", "a", "b", "c"}, // lower-cased, at most 6
+		Make:  "BMW", Model: "3 Series", YearMin: 2015, YearMax: 2020, PriceMinEUR: 500000, PriceMaxEUR: 2000000,
 		MileageMax: 150000, Fuels: []string{"diesel", "petrol"}, Gearboxes: []string{"automatic"},
 		Drivetrains: []string{"awd"}, Regions: []string{"chisinau"}, Sector: "botanica",
 		NoReserve: true, Status: StatusUpcoming, Sort: SortPriceAsc, Page: 2, PageSize: 12,
@@ -51,6 +52,7 @@ func TestParseFiltersErrors(t *testing.T) {
 		{"page=501", "page"},
 		{"pageSize=100", "pageSize"},
 		{"make=" + strings.Repeat("x", 41), "make"},
+		{"q=" + strings.Repeat("x", 81), "q"},
 	}
 	for _, tt := range tests {
 		q, err := url.ParseQuery(tt.query)

@@ -206,6 +206,25 @@ func (q *Queries) ListBidCommands(ctx context.Context, auctionID pgtype.UUID) ([
 	return items, nil
 }
 
+const lockBidder = `-- name: LockBidder :one
+SELECT (u.deleted_at IS NULL)::boolean AS bidder_active
+FROM users u
+WHERE u.id = $1
+FOR SHARE
+`
+
+// Read-locks the bidder's users row for the bid's transaction and tells whether the account
+// still exists (not deleted; verification comes from the session). Account deletion locks the
+// same row FOR UPDATE and then counts leading bids, so the two are serialized: a bid either commits
+// first (and blocks the deletion) or waits and sees the deleted account (and is refused).
+// No row: false.
+func (q *Queries) LockBidder(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, lockBidder, id)
+	var bidder_active bool
+	err := row.Scan(&bidder_active)
+	return bidder_active, err
+}
+
 const retractBid = `-- name: RetractBid :execrows
 UPDATE bids SET retracted_at = $1 WHERE id = $2 AND retracted_at IS NULL
 `

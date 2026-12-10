@@ -239,6 +239,47 @@ func TestSearchFiltersAndSorts(t *testing.T) {
 	}
 }
 
+// TestSearchQuery: the header's search box (?q=) matches every word in the make, model, title
+// or VIN, case-insensitive; LIKE's wildcards are literal.
+func TestSearchQuery(t *testing.T) {
+	svc, ids, tx := fixtureTx(t)
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `UPDATE cars SET vin = 'WBA8E1C55JA765432' WHERE listing_id = $1`, ids["bmw"]); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		q    string
+		want []string
+	}{
+		{"volkswagen", []string{"golf", "passat"}},
+		{"toyota passat", nil}, // every word must match
+		{"Passat b8", []string{"passat"}},
+		{"rav", []string{"rav4"}},
+		{"wba8e1c55ja765432", []string{"bmw"}}, // a full VIN, any case
+		{"WBA8E1", []string{"bmw"}},            // or its start
+		{"golf_8", nil},                        // _ is literal
+		{"%", nil},
+		{"logan", nil}, // the draft is never shown
+	}
+	for _, tt := range tests {
+		f, err := ParseFilters(url.Values{"q": {tt.q}})
+		if err != nil {
+			t.Fatalf("%q: %v", tt.q, err)
+		}
+		res, err := svc.Search(ctx, f)
+		if err != nil {
+			t.Fatalf("%q: %v", tt.q, err)
+		}
+		got := keysOf(ids, res.Cards)
+		slices.Sort(got)
+		want := slices.Clone(tt.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) && !(len(got) == 0 && len(want) == 0) {
+			t.Errorf("q=%q: got %v, want %v", tt.q, got, want)
+		}
+	}
+}
+
 func TestSearchPaging(t *testing.T) {
 	svc, ids := fixture(t)
 	for _, tt := range []struct {

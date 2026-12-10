@@ -227,6 +227,20 @@ func (q *Queries) ListingWatchable(ctx context.Context, listingID pgtype.UUID) (
 	return column_1, err
 }
 
+const lockAccount = `-- name: LockAccount :one
+SELECT u.id FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL FOR UPDATE
+`
+
+// The first statement of the deletion transaction: locks the users row FOR UPDATE, so a bid
+// (LockBidder) or a listing submit (LockSeller) running at the same moment either commits first
+// and is counted by AccountObligations below, or waits and then sees the account deleted.
+func (q *Queries) LockAccount(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, lockAccount, id)
+	var id_2 pgtype.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const setAvatarKey = `-- name: SetAvatarKey :one
 UPDATE users SET avatar_key = $1
 FROM (SELECT u.avatar_key AS previous FROM users u WHERE u.id = $2 FOR UPDATE) old

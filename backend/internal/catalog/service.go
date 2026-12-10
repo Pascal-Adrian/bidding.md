@@ -14,7 +14,6 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
-	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/imageproc"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 )
 
@@ -30,9 +29,6 @@ type Service struct {
 	logger *slog.Logger
 	now    func() time.Time
 	fees   *FeeSchedule
-
-	// cleaning has one slot per photo being decoded and re-encoded (see cleanImage).
-	cleaning chan struct{}
 }
 
 // NewService returns the catalog service. store keeps photo files; bus receives
@@ -40,7 +36,6 @@ type Service struct {
 func NewService(repo Repository, store storage.Storage, bus eventbus.Publisher, logger *slog.Logger) *Service {
 	return &Service{
 		repo: repo, store: store, bus: bus, logger: logger, now: time.Now, fees: DefaultFeeSchedule(),
-		cleaning: make(chan struct{}, maxCleaning),
 	}
 }
 
@@ -169,7 +164,7 @@ func (s *Service) AddPhoto(ctx context.Context, listingID, sellerID string, data
 		return Photo{}, errTooManyPhotos()
 	}
 
-	data, info, err = s.clean(ctx, data, info)
+	data, info, err = cleanImage(ctx, data, info)
 	if err != nil {
 		return Photo{}, err
 	}
@@ -222,18 +217,6 @@ func (s *Service) CopyPhotos(ctx context.Context, fromListingID, toListingID, se
 
 func errTooManyPhotos() ValidationError {
 	return ValidationError{"photo": fmt.Sprintf("a listing can have at most %d photos", MaxPhotos)}
-}
-
-// clean strips the photo's metadata (cleanImage), waiting for a free slot so only
-// maxCleaning photos are decoded at once. It gives up if the request is cancelled meanwhile.
-func (s *Service) clean(ctx context.Context, data []byte, info imageproc.Info) ([]byte, imageproc.Info, error) {
-	select {
-	case s.cleaning <- struct{}{}:
-		defer func() { <-s.cleaning }()
-	case <-ctx.Done():
-		return nil, info, ctx.Err()
-	}
-	return cleanImage(data, info)
 }
 
 // DeletePhoto removes a photo from the seller's editable listing, and its file.

@@ -10,14 +10,16 @@ export const QUICK_ADDS_MINOR = [100_00, 250_00, 500_00]
 // The largest bid the API accepts (bidding.MaxBidMinor).
 export const MAX_BID_MINOR = 100_000_000_00
 
-// parseBid reads the bid input: whole currency units, spaces and thousands commas ignored.
-// Empty or anything else → undefined.
+// parseBid reads the bid input in currency units: spaces and commas are thousands separators,
+// "." is the decimal point (at most 2 decimals: "5200.50" is 5,200.50, never 520,050).
+// Returns minor units; empty or anything else → undefined.
 export function parseBid(text: string): number | undefined {
-  const digits = text.replace(/[\s,.]/g, '')
-  if (!/^\d{1,12}$/.test(digits)) {
+  const match = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(text.replace(/[\s,]/g, ''))
+  if (!match) {
     return undefined
   }
-  return Number(digits) * 100
+  const [, units, cents = ''] = match
+  return Number(units) * 100 + Number(cents.padEnd(2, '0'))
 }
 
 // The error codes of POST /api/auctions/{id}/bids (api/openapi.yaml) and what the bidder reads.

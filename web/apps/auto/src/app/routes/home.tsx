@@ -8,7 +8,7 @@ import { FilterSheet } from '@/features/search/components/filter-sheet'
 import { ListingGrid } from '@/features/search/components/listing-grid'
 import type { SearchFilters } from '@/features/search/types/filters'
 import { LIST_TABS, type ListTab } from '@/features/search/types/search'
-import { readFilters, readTab, writeFilters, writeTab } from '@/features/search/utils/search-params'
+import { readFilters, readQuery, readTab, writeFilters, writeTab } from '@/features/search/utils/search-params'
 import { t, type MessageKey } from '@/lib/i18n'
 
 const tabLabels: Record<ListTab, MessageKey> = {
@@ -26,6 +26,7 @@ export function HomeRoute() {
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = readTab(searchParams)
   const filters = readFilters(searchParams)
+  const q = readQuery(searchParams)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const { account, hasUnread, loggedIn } = useHeaderParts()
 
@@ -56,7 +57,7 @@ export function HomeRoute() {
       >
         <h1 className="sr-only">{t('home.title')}</h1>
         <TabsContent value={tab}>
-          <ListingGrid tab={tab} filters={filters} canWatch={loggedIn} />
+          <ListingGrid tab={tab} filters={filters} q={q} canWatch={loggedIn} />
         </TabsContent>
       </AppShell>
 

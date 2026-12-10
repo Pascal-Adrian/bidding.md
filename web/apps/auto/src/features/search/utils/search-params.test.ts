@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { emptyFilters } from '@/features/search/utils/filters'
-import { readFilters, readTab, toApiParams, writeFilters, writeTab } from '@/features/search/utils/search-params'
+import { readFilters, readQuery, readTab, toApiParams, writeFilters, writeTab } from '@/features/search/utils/search-params'
 
 describe('readTab', () => {
   it.each([
@@ -49,7 +49,23 @@ describe('writeTab', () => {
   })
 })
 
+describe('readQuery', () => {
+  it.each([
+    { url: '', want: '' },
+    { url: 'q=+Passat+B8+', want: 'Passat B8' },
+    { url: `q=${'x'.repeat(90)}`, want: 'x'.repeat(80) },
+  ])('"$url" → "$want"', ({ url, want }) => {
+    expect(readQuery(new URLSearchParams(url))).toBe(want)
+  })
+})
+
 describe('toApiParams', () => {
+  it('sends the search box text as q', () => {
+    expect(toApiParams(emptyFilters, 'live', 1, 24, 'passat b8').toString()).toBe(
+      'q=passat+b8&status=live&page=1&pageSize=24',
+    )
+  })
+
   it('sends the tab as status, euros as cents and lists as repeated parameters', () => {
     const filters = { ...emptyFilters, priceMin: 5000, priceMax: 20000, gearbox: ['automatic' as const] }
     expect(toApiParams(filters, 'ending_today', 2, 24).toString()).toBe(

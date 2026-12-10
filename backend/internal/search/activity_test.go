@@ -55,6 +55,37 @@ func TestMyBids(t *testing.T) {
 	if bids[0].Status != BidOutbid || bids[0].HighBid != 950_000 || bids[0].MyBid != 900_000 {
 		t.Errorf("golf after the rival's bid = %+v, want outbid", bids[0])
 	}
+	// The bidder bought the passat, then the deal went on or fell through: only an open deal
+	// or a sale is "won" (buyer_id stays set after Unsold, Relisted and BuyerBackedOut).
+	for _, tt := range []struct {
+		state string
+		want  BidStatus
+	}{
+		{"awaiting_completion", BidWon},
+		{"negotiation", BidWon},
+		{"second_chance_offer", BidWon},
+		{"sold", BidWon},
+		{"buyer_backed_out", BidLost},
+		{"unsold", BidLost},
+		{"relisted", BidLost},
+	} {
+		if _, err := tx.Exec(ctx, `UPDATE auctions SET state = $2, buyer_id = $3, price_minor = 1000000, reserve_met = true,
+				deadline_at = CASE WHEN $2::auction_state IN ('negotiation', 'second_chance_offer') THEN now() + interval '1 day' END
+			WHERE id = $1`,
+			ids["auction:passat"], tt.state, bidder); err != nil {
+			t.Fatalf("%s: %v", tt.state, err)
+		}
+		bids, err := svc.MyBids(ctx, bidder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range bids {
+			if b.ListingID == ids["passat"] && b.Status != tt.want {
+				t.Errorf("passat %s, bidder is buyer_id: status %s, want %s", tt.state, b.Status, tt.want)
+			}
+		}
+	}
+
 	if mine, _ := svc.MyBids(ctx, userID(t, tx, "seller@example.md")); len(mine) != 0 {
 		t.Errorf("seller's bids = %+v, want none", mine)
 	}

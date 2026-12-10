@@ -41,11 +41,10 @@ func (r *fakeAccountRepo) ChangePassword(_ context.Context, _, hash string, keep
 	return nil
 }
 
-func (r *fakeAccountRepo) Obligations(context.Context, string) (ObligationsError, error) {
-	return r.obligations, nil
-}
-
 func (r *fakeAccountRepo) DeleteAccount(context.Context, string, time.Time) (string, error) {
+	if o := r.obligations; o.Any() {
+		return "", &o
+	}
 	r.deleted = true
 	return r.avatar, nil
 }

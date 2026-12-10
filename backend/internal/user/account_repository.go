@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
@@ -130,26 +131,34 @@ func (r *PostgresRepository) DeleteOtherSessions(ctx context.Context, userID str
 	return n, nil
 }
 
-func (r *PostgresRepository) Obligations(ctx context.Context, userID string) (ObligationsError, error) {
-	uid, err := parseUUID(userID)
-	if err != nil {
-		return ObligationsError{}, err
-	}
-	row, err := r.q.AccountObligations(ctx, uid)
-	if err != nil {
-		return ObligationsError{}, fmt.Errorf("user: account obligations: %w", err)
-	}
-	return ObligationsError{Listings: int(row.Listings), LeadingBids: int(row.LeadingBids), Deals: int(row.Deals)}, nil
-}
-
+// DeleteAccount runs in one transaction: it locks the users row (LockAccount), counts what is
+// still running (AccountObligations) and only then anonymizes. Bids and listing submits lock the
+// same row (FOR SHARE), so none can slip in between the count and the deletion.
 func (r *PostgresRepository) DeleteAccount(ctx context.Context, id string, now time.Time) (string, error) {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return "", err
 	}
-	avatar, err := r.q.DeleteAccount(ctx, dbgen.DeleteAccountParams{ID: uid, Now: ts(now)})
+	var avatar string
+	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if _, err := q.LockAccount(ctx, uid); err != nil {
+			return notFound(err, "lock account")
+		}
+		row, err := q.AccountObligations(ctx, uid)
+		if err != nil {
+			return fmt.Errorf("user: account obligations: %w", err)
+		}
+		if o := (ObligationsError{Listings: int(row.Listings), LeadingBids: int(row.LeadingBids), Deals: int(row.Deals)}); o.Any() {
+			return &o
+		}
+		if avatar, err = q.DeleteAccount(ctx, dbgen.DeleteAccountParams{ID: uid, Now: ts(now)}); err != nil {
+			return notFound(err, "delete account")
+		}
+		return nil
+	})
 	if err != nil {
-		return "", notFound(err, "delete account")
+		return "", err
 	}
 	return avatar, nil
 }

@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import { Form, Link } from 'react-router'
+import type { FormEvent, ReactNode } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { Bell, Search, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@bidding/ui/components/button'
 import { cn } from '@bidding/ui/lib/utils'
@@ -25,6 +25,27 @@ export type HeaderProps = {
 //   tablet  — wordmark, search (flex-1), "Sell", bell, avatar in one 68 px row;
 //   desktop — adds the nav after the wordmark and says "Sell your car"; 72 px, max-width 1280.
 export function Header({ account, hasUnread = false, tabs, onOpenFilters, filters, className }: HeaderProps) {
+  const { pathname } = useLocation()
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const onAuctions = pathname === '/'
+  const q = onAuctions ? (searchParams.get('q') ?? '') : ''
+
+  // The search box searches the auctions page (?q=). There it keeps the tab and the filters
+  // (a plain GET form would replace the whole query string); elsewhere it opens the page.
+  const search = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const text = String(new FormData(event.currentTarget).get('q') ?? '').trim()
+    const next = new URLSearchParams(onAuctions ? searchParams : undefined)
+    if (text) {
+      next.set('q', text)
+    } else {
+      next.delete('q')
+    }
+    const query = next.toString()
+    void navigate(query ? `/?${query}` : '/')
+  }
+
   return (
     <header className={cn('sticky top-0 z-40 border-b border-line bg-bg md:border-b-0', className)}>
       <div className="md:border-b md:border-line">
@@ -42,9 +63,9 @@ export function Header({ account, hasUnread = false, tabs, onOpenFilters, filter
             </Link>
           </nav>
 
-          <Form
+          <form
             role="search"
-            action="/"
+            onSubmit={search}
             className="order-last flex h-11 basis-full items-center gap-2.5 rounded-xl bg-surface pr-1 pl-3.5 focus-within:ring-[3px] focus-within:ring-accent/40 md:order-none md:flex-1 md:basis-auto md:pr-3.5"
           >
             <Search className="size-4.5 flex-none text-muted" aria-hidden />
@@ -53,9 +74,13 @@ export function Header({ account, hasUnread = false, tabs, onOpenFilters, filter
             </label>
             {/* 16 px text, so iOS doesn't zoom in on focus. */}
             <input
+              // Remounted when the URL's ?q= changes (Back, a link), so it shows the current search.
+              key={q}
               id="site-search"
               name="q"
               type="search"
+              defaultValue={q}
+              maxLength={80}
               placeholder={t('search.placeholder')}
               className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted"
             />
@@ -69,7 +94,7 @@ export function Header({ account, hasUnread = false, tabs, onOpenFilters, filter
                 <SlidersHorizontal className="size-4.5" aria-hidden />
               </button>
             )}
-          </Form>
+          </form>
 
           <Button asChild className="hidden px-4.5 font-bold md:inline-flex">
             <Link to="/sell">

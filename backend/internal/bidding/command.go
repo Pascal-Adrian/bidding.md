@@ -141,6 +141,10 @@ type Execution struct {
 	CategoryPath []string
 	Book         *Book
 	Chain        BidHandler // the bid validation chain (PlaceBid)
+	// CheckBidder read-locks the bidder's account in the bid's transaction and tells whether it
+	// still exists (not deleted at the same moment), so a deleted account can't lead an auction.
+	// A deleted bidder is refused like an unverified one. Nil in tests that keep everything in memory.
+	CheckBidder func(ctx context.Context, bidderID string) (bool, error)
 }
 
 // PlaceBid places Amount on the auction for Bidder. It must pass the validation chain.
@@ -155,8 +159,16 @@ func (c PlaceBid) lock(a Auctions) lockFunc { return a.AcceptBid }
 
 func (c PlaceBid) Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error) {
 	previous, hadBids := ex.Book.High()
+	bidder := c.Bidder
+	if ex.CheckBidder != nil {
+		ok, err := ex.CheckBidder(ctx, bidder.ID)
+		if err != nil {
+			return Record{}, nil, err
+		}
+		bidder.Verified = bidder.Verified && ok
+	}
 	attempt := BidAttempt{
-		Bidder: c.Bidder,
+		Bidder: bidder,
 		Auction: AuctionSnapshot{
 			ID: ex.Auction.ID, SellerID: ex.Auction.SellerID, State: ex.Auction.State,
 			EndsAt: ex.Auction.EndsAt, Currency: ex.Auction.Currency, StartPrice: ex.StartPrice,

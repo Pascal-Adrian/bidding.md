@@ -40,6 +40,12 @@ DELETE FROM sessions WHERE user_id = @user_id AND id = @id;
 -- name: DeleteOtherSessions :execrows
 DELETE FROM sessions WHERE user_id = @user_id AND token_hash <> @keep_token_hash;
 
+-- name: LockAccount :one
+-- The first statement of the deletion transaction: locks the users row FOR UPDATE, so a bid
+-- (LockBidder) or a listing submit (LockSeller) running at the same moment either commits first
+-- and is counted by AccountObligations below, or waits and then sees the account deleted.
+SELECT u.id FROM users u WHERE u.id = @id AND u.deleted_at IS NULL FOR UPDATE;
+
 -- name: AccountObligations :one
 -- What stops an account from being deleted (read-only, over catalog's, auction's and bidding's
 -- tables): listings in review or with an auction that isn't over, high bids on running

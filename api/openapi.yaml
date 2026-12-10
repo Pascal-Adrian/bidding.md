@@ -116,6 +116,7 @@ paths:
       operationId: searchListings
       tags: [search]
       parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 80 }, description: "The header's search box. Split into words (at most 6 are used); each word must appear in the make, model, title or VIN, any case. % and _ are literal.", example: passat b8 }
         - { name: make, in: query, schema: { type: string, maxLength: 40 }, description: "Exact, any case", example: BMW }
         - { name: model, in: query, schema: { type: string, maxLength: 60 }, description: "Prefix, any case: Passat finds Passat B8 Variant" }
         - { name: yearMin, in: query, schema: { type: integer, minimum: 1900, maximum: 2100 } }

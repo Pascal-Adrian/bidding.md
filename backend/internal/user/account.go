@@ -40,6 +40,11 @@ type ObligationsError struct {
 	Listings, LeadingBids, Deals int
 }
 
+// Any reports whether anything still blocks the deletion.
+func (e *ObligationsError) Any() bool {
+	return e.Listings > 0 || e.LeadingBids > 0 || e.Deals > 0
+}
+
 func (e *ObligationsError) Error() string {
 	return fmt.Sprintf("user: account has %d listings, %d leading bids and %d deals in progress", e.Listings, e.LeadingBids, e.Deals)
 }
@@ -70,8 +75,10 @@ type AccountRepository interface {
 	// DeleteSessionByID signs one device out; ErrNotFound if it isn't the user's.
 	DeleteSessionByID(ctx context.Context, userID, sessionID string) error
 	DeleteOtherSessions(ctx context.Context, userID string, keepTokenHash []byte) (int64, error)
-	Obligations(ctx context.Context, userID string) (ObligationsError, error)
-	// DeleteAccount anonymizes the user and returns the profile photo key to delete.
+	// DeleteAccount anonymizes the user and returns the profile photo key to delete. In the same
+	// transaction it first locks the user and counts what is still running: anything there →
+	// *ObligationsError and nothing changes.
+
 	DeleteAccount(ctx context.Context, id string, now time.Time) (avatarKey string, err error)
 	// Watch adds an approved listing to the user's watchlist (ErrNotWatchable otherwise).
 	Watch(ctx context.Context, userID, listingID string) error
@@ -131,7 +138,8 @@ func (a *AccountService) UpdateProfile(ctx context.Context, userID string, req P
 func (a *AccountService) SetAvatar(ctx context.Context, userID string, data []byte) (User, error) {
 	info, err := imageproc.Check(data, avatarLimits)
 	if err == nil {
-		data, info, err = imageproc.Clean(data, info)
+		// The same process-wide slots as listing photos: only imageproc.MaxConcurrent decodes at once.
+		data, info, err = imageproc.CleanLimited(ctx, data, info)
 	}
 	var invalid *imageproc.InvalidError
 	if errors.As(err, &invalid) {
@@ -262,21 +270,14 @@ func (a *AccountService) SignOutOthers(ctx context.Context, userID, token string
 	return a.repo.DeleteOtherSessions(ctx, userID, hashToken(token))
 }
 
-// DeleteAccount checks the password and that nothing is running, then removes the account's
-// personal data and login. Listings, bids and finished deals stay, without a name on them.
+// DeleteAccount checks the password, then removes the account's personal data and login if
+// nothing is running (the repository checks that atomically: *ObligationsError otherwise). Listings, bids and finished deals stay, without a name on them.
 func (a *AccountService) DeleteAccount(ctx context.Context, u User, password string) error {
 	if password == "" {
 		return ValidationError{"password": "is required"}
 	}
 	if err := a.checkPassword(u, password); err != nil {
 		return err
-	}
-	o, err := a.repo.Obligations(ctx, u.ID)
-	if err != nil {
-		return err
-	}
-	if o.Listings > 0 || o.LeadingBids > 0 || o.Deals > 0 {
-		return &o
 	}
 	avatar, err := a.repo.DeleteAccount(ctx, u.ID, a.users.now())
 	if err != nil {

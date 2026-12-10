@@ -301,6 +301,8 @@ WITH card AS (
     SELECT l.id, l.type, l.title, l.currency, l.start_price_minor, l.reviewed_at,
            c.make, c.model, c.year, c.mileage_km, c.fuel, c.gearbox, c.drivetrain,
            c.region, c.sector, c.highlights,
+           -- What the header's search box ("Make, model or VIN") looks in, lower-cased.
+           lower(c.make || ' ' || c.model || ' ' || l.title || ' ' || c.vin) AS search_text,
            a.id AS auction_id, a.starts_at, a.ends_at,
            coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor, -- 0 = no standing bid
            (CASE
@@ -336,46 +338,52 @@ SELECT card.id, card.type, card.title, card.currency, card.start_price_minor, ca
        count(*) OVER () AS total
 FROM card
 LEFT JOIN listing_photos p ON p.listing_id = card.id AND p.position = 0
-WHERE ($2::text IS NULL OR lower(card.make) = lower($2))
-  AND ($3::text IS NULL OR lower(card.model) LIKE lower($3) || '%')
-  AND ($4::integer IS NULL OR card.year >= $4)
-  AND ($5::integer IS NULL OR card.year <= $5)
-  AND ($6::bigint IS NULL OR card.price_eur >= $6)
-  AND ($7::bigint IS NULL OR card.price_eur <= $7)
-  AND ($8::integer IS NULL OR card.mileage_km <= $8)
-  AND (cardinality($9::text[]) = 0 OR card.fuel::text = ANY($9::text[]))
-  AND (cardinality($10::text[]) = 0 OR card.gearbox::text = ANY($10::text[]))
-  AND (cardinality($11::text[]) = 0 OR card.drivetrain::text = ANY($11::text[]))
-  AND (cardinality($12::text[]) = 0 OR card.region = ANY($12::text[]))
-  AND ($13::text IS NULL OR card.sector = $13)
-  AND (NOT $14::boolean OR card.type <> 'reserve_auction')
+WHERE
+  -- The search box: every word (lower-cased, LIKE-escaped) appears in the make, model, title
+  -- or VIN. A sequential scan over approved listings, which is fine at MVP size (no pg_trgm).
+  NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS w(word)
+              WHERE card.search_text NOT LIKE '%' || w.word || '%')
+  AND ($3::text IS NULL OR lower(card.make) = lower($3))
+  AND ($4::text IS NULL OR lower(card.model) LIKE lower($4) || '%')
+  AND ($5::integer IS NULL OR card.year >= $5)
+  AND ($6::integer IS NULL OR card.year <= $6)
+  AND ($7::bigint IS NULL OR card.price_eur >= $7)
+  AND ($8::bigint IS NULL OR card.price_eur <= $8)
+  AND ($9::integer IS NULL OR card.mileage_km <= $9)
+  AND (cardinality($10::text[]) = 0 OR card.fuel::text = ANY($10::text[]))
+  AND (cardinality($11::text[]) = 0 OR card.gearbox::text = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0 OR card.drivetrain::text = ANY($12::text[]))
+  AND (cardinality($13::text[]) = 0 OR card.region = ANY($13::text[]))
+  AND ($14::text IS NULL OR card.sector = $14)
+  AND (NOT $15::boolean OR card.type <> 'reserve_auction')
   -- My activity → Watching: only the viewer's watchlist.
-  AND (NOT $15::boolean OR EXISTS (
+  AND (NOT $16::boolean OR EXISTS (
       SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = $1))
   -- The live tab includes the auctions ending today.
-  AND ($16::text = '' OR card.status = $16::text
-       OR ($16::text = 'live' AND card.status = 'ending_today'))
+  AND ($17::text = '' OR card.status = $17::text
+       OR ($17::text = 'live' AND card.status = 'ending_today'))
 ORDER BY
-  CASE WHEN $17::text = 'price_asc' THEN card.price_eur END ASC,
-  CASE WHEN $17::text = 'price_desc' THEN card.price_eur END DESC,
-  CASE WHEN $17::text = 'year_desc' THEN card.year END DESC,
-  CASE WHEN $17::text = 'mileage_asc' THEN card.mileage_km END ASC,
+  CASE WHEN $18::text = 'price_asc' THEN card.price_eur END ASC,
+  CASE WHEN $18::text = 'price_desc' THEN card.price_eur END DESC,
+  CASE WHEN $18::text = 'year_desc' THEN card.year END DESC,
+  CASE WHEN $18::text = 'mileage_asc' THEN card.mileage_km END ASC,
   -- ending_soonest: running auctions by end, then upcoming ones by start (approved first while
   -- there is no auction yet), then results, the latest ended first.
-  CASE WHEN $17::text = 'ending_soonest' THEN
+  CASE WHEN $18::text = 'ending_soonest' THEN
       CASE card.status WHEN 'results' THEN 2 WHEN 'upcoming' THEN 1 ELSE 0 END END ASC,
-  CASE WHEN $17::text = 'ending_soonest' AND card.status <> 'results' AND card.status <> 'upcoming'
+  CASE WHEN $18::text = 'ending_soonest' AND card.status <> 'results' AND card.status <> 'upcoming'
        THEN card.ends_at END ASC,
-  CASE WHEN $17::text = 'ending_soonest' AND card.status = 'upcoming' THEN card.starts_at END ASC NULLS LAST,
-  CASE WHEN $17::text = 'ending_soonest' AND card.status = 'results' THEN card.ends_at END DESC,
-  CASE WHEN $17::text = 'ending_soonest' THEN card.reviewed_at END ASC,
+  CASE WHEN $18::text = 'ending_soonest' AND card.status = 'upcoming' THEN card.starts_at END ASC NULLS LAST,
+  CASE WHEN $18::text = 'ending_soonest' AND card.status = 'results' THEN card.ends_at END DESC,
+  CASE WHEN $18::text = 'ending_soonest' THEN card.reviewed_at END ASC,
   card.reviewed_at DESC, -- newest, and the tie-breaker for every sort
   card.id
-LIMIT $19 OFFSET $18
+LIMIT $20 OFFSET $19
 `
 
 type SearchListingsParams struct {
 	ViewerID    pgtype.UUID
+	Words       []string
 	Make        pgtype.Text
 	ModelPrefix pgtype.Text
 	YearMin     pgtype.Int4
@@ -431,6 +439,7 @@ type SearchListingsRow struct {
 func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) ([]SearchListingsRow, error) {
 	rows, err := q.db.Query(ctx, searchListings,
 		arg.ViewerID,
+		arg.Words,
 		arg.Make,
 		arg.ModelPrefix,
 		arg.YearMin,

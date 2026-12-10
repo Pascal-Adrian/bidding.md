@@ -84,6 +84,7 @@ package bidding {
     +CategoryPath []string
     +Book *Book
     +Chain BidHandler
+    +CheckBidder func(ctx, bidderID string) (bool, error)
   }
   class Book {
     +AuctionID string

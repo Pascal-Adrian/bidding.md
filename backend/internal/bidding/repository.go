@@ -45,6 +45,23 @@ func (s *Store) context(ctx context.Context, q dbgen.DBTX, auctionID pgtype.UUID
 	}, nil
 }
 
+// lockBidder read-locks the bidder's users row in the transaction q (LockBidder in bids.sql)
+// and reports whether the account still exists (not deleted). An unknown bidder doesn't.
+func (s *Store) lockBidder(ctx context.Context, q dbgen.DBTX, bidderID string) (bool, error) {
+	id, err := parseUUIDs(bidderID)
+	if err != nil {
+		return false, nil
+	}
+	ok, err := dbgen.New(q).LockBidder(ctx, id[0])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("bidding: lock bidder: %w", err)
+	}
+	return ok, nil
+}
+
 // book loads every bid of the auction, retracted ones included, in the order placed.
 func (s *Store) book(ctx context.Context, q dbgen.DBTX, auctionID pgtype.UUID, cur money.Currency) (*Book, error) {
 	rows, err := dbgen.New(q).ListAuctionBids(ctx, auctionID)

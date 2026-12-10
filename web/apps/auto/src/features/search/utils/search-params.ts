@@ -29,6 +29,14 @@ function oneOf<T extends string>(values: string[], allowed: readonly T[]): T[] {
   return allowed.filter((a) => values.includes(a))
 }
 
+// The header's search box: ?q= (at most 80 characters, as the API accepts).
+export const MAX_QUERY_LENGTH = 80
+
+// readQuery returns the search box text from the URL, trimmed; "" when there is none.
+export function readQuery(params: URLSearchParams): string {
+  return (params.get('q') ?? '').trim().slice(0, MAX_QUERY_LENGTH)
+}
+
 // readFilters parses the filters from the page URL; anything malformed is left out.
 export function readFilters(params: URLSearchParams): SearchFilters {
   const filters: SearchFilters = {
@@ -95,8 +103,15 @@ export function writeTab(params: URLSearchParams, tab: ListTab): URLSearchParams
 // noReserve filter on every status (left out = every approved listing); the other tabs are the
 // API's status values. Euros become cents; empty lists are left out (an empty value would
 // match nothing).
-export function toApiParams(filters: SearchFilters, tab: ListTab, page: number, pageSize: number): URLSearchParams {
+export function toApiParams(
+  filters: SearchFilters,
+  tab: ListTab,
+  page: number,
+  pageSize: number,
+  q = '',
+): URLSearchParams {
   const api = new URLSearchParams()
+  if (q) api.set('q', q)
   if (tab !== 'no_reserve') {
     api.set('status', tab)
   }

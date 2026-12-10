@@ -1847,7 +1847,7 @@ Both lock the auction row with `SELECT … FOR UPDATE` before the command runs:
 func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
     _, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
         // … load the listing's context and the bid book in this transaction
-        ex := &Execution{Auction: l, StartPrice: …, CategoryPath: …, Book: book, Chain: s.chain}
+        ex := &Execution{Auction: l, StartPrice: …, CategoryPath: …, Book: book, Chain: s.chain, CheckBidder: …}
         if rec, event, err = cmd.Execute(ctx, ex); err != nil {
             return err // rolled back: nothing saved, nothing logged
         }

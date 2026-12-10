@@ -13,6 +13,8 @@ WITH card AS (
     SELECT l.id, l.type, l.title, l.currency, l.start_price_minor, l.reviewed_at,
            c.make, c.model, c.year, c.mileage_km, c.fuel, c.gearbox, c.drivetrain,
            c.region, c.sector, c.highlights,
+           -- What the header's search box ("Make, model or VIN") looks in, lower-cased.
+           lower(c.make || ' ' || c.model || ' ' || l.title || ' ' || c.vin) AS search_text,
            a.id AS auction_id, a.starts_at, a.ends_at,
            coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor, -- 0 = no standing bid
            (CASE
@@ -48,7 +50,12 @@ SELECT card.id, card.type, card.title, card.currency, card.start_price_minor, ca
        count(*) OVER () AS total
 FROM card
 LEFT JOIN listing_photos p ON p.listing_id = card.id AND p.position = 0
-WHERE (sqlc.narg('make')::text IS NULL OR lower(card.make) = lower(sqlc.narg('make')))
+WHERE
+  -- The search box: every word (lower-cased, LIKE-escaped) appears in the make, model, title
+  -- or VIN. A sequential scan over approved listings, which is fine at MVP size (no pg_trgm).
+  NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(word)
+              WHERE card.search_text NOT LIKE '%' || w.word || '%')
+  AND (sqlc.narg('make')::text IS NULL OR lower(card.make) = lower(sqlc.narg('make')))
   AND (sqlc.narg('model_prefix')::text IS NULL OR lower(card.model) LIKE lower(sqlc.narg('model_prefix')) || '%')
   AND (sqlc.narg('year_min')::integer IS NULL OR card.year >= sqlc.narg('year_min'))
   AND (sqlc.narg('year_max')::integer IS NULL OR card.year <= sqlc.narg('year_max'))

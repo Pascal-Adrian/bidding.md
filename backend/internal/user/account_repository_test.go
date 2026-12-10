@@ -136,12 +136,14 @@ func TestPostgresAccountWatchAndDelete(t *testing.T) {
 		}
 	}
 
-	// The seller has a listing in progress: obligations; the watcher has none.
-	if o, err := repo.Obligations(ctx, seller.ID); err != nil || o.Listings == 0 {
-		t.Errorf("seller obligations = %+v, %v; want listings", o, err)
+	// The seller has a listing in progress: refused, and nothing changed.
+	_, err = repo.DeleteAccount(ctx, seller.ID, time.Now())
+	var oerr *ObligationsError
+	if !errors.As(err, &oerr) || oerr.Listings == 0 {
+		t.Errorf("deleting the seller = %v, want *ObligationsError with listings", err)
 	}
-	if o, err := repo.Obligations(ctx, u.ID); err != nil || o != (ObligationsError{}) {
-		t.Errorf("watcher obligations = %+v, %v; want none", o, err)
+	if _, err := repo.UserByEmail(ctx, "seller-acc@example.md"); err != nil {
+		t.Errorf("the refused account was changed anyway: %v", err)
 	}
 
 	if _, err := repo.SetAvatarKey(ctx, u.ID, "avatars/v.jpg"); err != nil {

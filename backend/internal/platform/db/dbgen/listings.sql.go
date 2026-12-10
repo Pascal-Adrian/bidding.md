@@ -239,6 +239,23 @@ func (q *Queries) LockEditableListing(ctx context.Context, arg LockEditableListi
 	return id, err
 }
 
+const lockSeller = `-- name: LockSeller :one
+SELECT (u.deleted_at IS NULL)::boolean AS seller_active
+FROM users u
+WHERE u.id = $1
+FOR SHARE
+`
+
+// Read-locks the seller's users row in the submit transaction and tells whether the account
+// still exists (not deleted). Serialized with account deletion like LockBidder (bids.sql).
+// No row: false.
+func (q *Queries) LockSeller(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, lockSeller, id)
+	var seller_active bool
+	err := row.Scan(&seller_active)
+	return seller_active, err
+}
+
 const reviewListing = `-- name: ReviewListing :one
 UPDATE listings
 SET status = $1, rejection_reason = $2, reviewed_at = now(),

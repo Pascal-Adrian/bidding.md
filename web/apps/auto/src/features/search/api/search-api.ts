@@ -5,7 +5,9 @@ import { toApiParams } from '@/features/search/utils/search-params'
 
 export const PAGE_SIZE = 24
 
-export type SearchArg = { filters: SearchFilters; tab: ListTab }
+// q is the header's search box text ("" = none); kept apart from the filters, which the
+// filter sheet clears.
+export type SearchArg = { filters: SearchFilters; tab: ListTab; q?: string }
 
 // searchListings is an RTK Query infinite query: one cache entry per tab + filters, holding
 // every page loaded so far. fetchNextPage asks for the next page until all `total` are shown.
@@ -18,7 +20,7 @@ const searchApi = baseApi.injectEndpoints({
           lastPage.page * lastPage.pageSize < lastPage.total ? lastPageParam + 1 : undefined,
       },
       query: ({ queryArg, pageParam }) =>
-        `/search?${toApiParams(queryArg.filters, queryArg.tab, pageParam, PAGE_SIZE).toString()}`,
+        `/search?${toApiParams(queryArg.filters, queryArg.tab, pageParam, PAGE_SIZE, queryArg.q).toString()}`,
     }),
   }),
 })

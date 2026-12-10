@@ -26,7 +26,12 @@ func NewPostgresRepository(db dbgen.DBTX) *PostgresRepository {
 var _ Repository = (*PostgresRepository)(nil)
 
 func (r *PostgresRepository) Search(ctx context.Context, f Filters) ([]Card, int, error) {
+	words := make([]string, len(f.Words)) // LIKE patterns: % and _ typed in the box are literal
+	for i, w := range f.Words {
+		words[i] = escapeLike(w)
+	}
 	params := dbgen.SearchListingsParams{
+		Words:       words,
 		Make:        optionalText(f.Make),
 		ModelPrefix: optionalText(escapeLike(f.Model)),
 		YearMin:     optionalInt4(f.YearMin),
@@ -199,7 +204,7 @@ func (r *PostgresRepository) MyBids(ctx context.Context, userID string) ([]MyBid
 			b.Status = BidWinning
 		case running(row.State):
 			b.Status = BidOutbid
-		case row.IsBuyer:
+		case row.IsBuyer && dealOn(row.State):
 			b.Status, b.Price = BidWon, row.PriceMinor
 		default:
 			b.Status = BidLost
@@ -235,6 +240,18 @@ func (r *PostgresRepository) MyCars(ctx context.Context, sellerID string) ([]MyC
 }
 
 // running reports whether bidding is open or about to open.
+// dealOn reports whether the auction's buyer (buyer_id) still has a deal: being completed, sold,
+// or being negotiated. buyer_id is kept when a deal falls through (Unsold, Relisted,
+// BuyerBackedOut), so it alone doesn't mean "won".
+func dealOn(s dbgen.AuctionState) bool {
+	switch s {
+	case dbgen.AuctionStateAwaitingCompletion, dbgen.AuctionStateSold,
+		dbgen.AuctionStateNegotiation, dbgen.AuctionStateSecondChanceOffer:
+		return true
+	}
+	return false
+}
+
 func running(s dbgen.AuctionState) bool {
 	return s == dbgen.AuctionStateScheduled || s == dbgen.AuctionStateActive || s == dbgen.AuctionStateExtended
 }

@@ -60,3 +60,12 @@ LIMIT 200;
 SELECT id FROM listings
 WHERE id = @id AND seller_id = @seller_id AND status IN ('draft', 'rejected')
 FOR UPDATE;
+
+-- name: LockSeller :one
+-- Read-locks the seller's users row in the submit transaction and tells whether the account
+-- still exists (not deleted). Serialized with account deletion like LockBidder (bids.sql).
+-- No row: false.
+SELECT (u.deleted_at IS NULL)::boolean AS seller_active
+FROM users u
+WHERE u.id = @id
+FOR SHARE;

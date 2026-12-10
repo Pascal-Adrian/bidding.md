@@ -15,12 +15,20 @@ import (
 
 // PostgresRepository implements Repository with the sqlc queries in db/queries/{users,sessions}.sql.
 type PostgresRepository struct {
-	q *dbgen.Queries
+	db DB
+	q  *dbgen.Queries
 }
 
-// NewPostgresRepository works on a pool, a single connection or a transaction (all dbgen.DBTX).
-func NewPostgresRepository(db dbgen.DBTX) *PostgresRepository {
-	return &PostgresRepository{q: dbgen.New(db)}
+// DB is what the repository runs on: a pool, a connection or a transaction. Begin is for
+// account deletion, which needs its own transaction (on a transaction it opens a savepoint).
+type DB interface {
+	dbgen.DBTX
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// NewPostgresRepository works on a pool, a single connection or a transaction.
+func NewPostgresRepository(db DB) *PostgresRepository {
+	return &PostgresRepository{db: db, q: dbgen.New(db)}
 }
 
 // Compile-time check that PostgresRepository satisfies Repository.

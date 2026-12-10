@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 
@@ -14,11 +15,6 @@ const (
 	MaxPhotoBytes  = 10 << 20
 	minPhotoSide   = 480        // shorter side, in pixels
 	maxPhotoPixels = 30_000_000 // width × height
-
-	// maxCleaning is how many photos are decoded at the same time. A decoded photo takes at
-	// most maxDecodedBytes (90 MB), and turning a JPEG upright copies it once more, so this
-	// caps the memory uploads can use at about 360 MB.
-	maxCleaning = 2
 
 	// maxDecodedBytes bounds the memory one decoded photo takes while it is cleaned: a 30 MP
 	// JPEG (3 bytes per pixel at most), a 22 MP 8-bit RGBA PNG or an 11 MP 16-bit one. A small
@@ -51,9 +47,10 @@ func checkImage(data []byte) (imageproc.Info, error) {
 	return info, asPhotoError(err)
 }
 
-// cleanImage strips the photo's metadata (imageproc.Clean).
-func cleanImage(data []byte, info imageproc.Info) ([]byte, imageproc.Info, error) {
-	cleaned, info, err := imageproc.Clean(data, info)
+// cleanImage strips the photo's metadata (imageproc.Clean), in one of the process-wide decode
+// slots (imageproc.MaxConcurrent); it gives up if the request is cancelled while waiting.
+func cleanImage(ctx context.Context, data []byte, info imageproc.Info) ([]byte, imageproc.Info, error) {
+	cleaned, info, err := imageproc.CleanLimited(ctx, data, info)
 	return cleaned, info, asPhotoError(err)
 }
 

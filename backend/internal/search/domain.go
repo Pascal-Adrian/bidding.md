@@ -43,6 +43,9 @@ const (
 
 // Filters is a validated search request (see ParseFilters). Zero values don't filter.
 type Filters struct {
+	// Words of the header's search box (?q=), lower-cased: each must appear in the make,
+	// model, title or VIN. Empty = no text search.
+	Words       []string
 	Make        string
 	Model       string // prefix: "Passat" finds "Passat B8 Variant"
 	YearMin     int
@@ -95,7 +98,7 @@ type BidStatus string
 const (
 	BidWinning BidStatus = "winning" // running, the caller holds the high bid
 	BidOutbid  BidStatus = "outbid"  // running, someone bid more
-	BidWon     BidStatus = "won"     // ended and the caller is the buyer (deal or sale)
+	BidWon     BidStatus = "won"     // ended and the caller is the buyer of an open deal or a sale (not one that fell through)
 	BidLost    BidStatus = "lost"    // ended without the caller winning
 )
 
