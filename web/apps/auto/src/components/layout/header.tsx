@@ -12,8 +12,9 @@ export type HeaderProps = {
   // Text tabs of a list page: inside the header on phone, the row under it from tablet up.
   tabs?: ReactNode
   // Shows the filter buttons (phone: inside the search field; tablet: next to the tabs).
-  // Desktop uses inline dropdown filters instead, added with search.
   onOpenFilters?: () => void
+  // Desktop's inline dropdown filters, on the right of the tabs (they hide themselves below lg).
+  filters?: ReactNode
 }
 
 // Header (docs/design.md §4 Header). One row of elements that wraps differently:
@@ -21,7 +22,7 @@ export type HeaderProps = {
 //             then the tabs;
 //   tablet  — wordmark, search (flex-1), "Sell", bell, avatar in one 68 px row;
 //   desktop — adds the nav after the wordmark and says "Sell your car"; 72 px, max-width 1280.
-export function Header({ account, hasUnread = false, tabs, onOpenFilters }: HeaderProps) {
+export function Header({ account, hasUnread = false, tabs, onOpenFilters, filters }: HeaderProps) {
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-bg md:border-b-0">
       <div className="md:border-b md:border-line">
@@ -103,6 +104,7 @@ export function Header({ account, hasUnread = false, tabs, onOpenFilters }: Head
                 {t('search.filters')}
               </Button>
             )}
+            {filters}
           </div>
         </div>
       )}

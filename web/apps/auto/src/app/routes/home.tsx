@@ -3,58 +3,62 @@ import { useSearchParams } from 'react-router'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@bidding/ui/components/tabs'
 import { AppShell } from '@/components/layout/app-shell'
 import { AccountLink } from '@/features/auth/components/account-link'
-import { HealthStatus } from '@/features/health/components/health-status'
+import { FilterDropdowns } from '@/features/search/components/filter-dropdowns'
 import { FilterSheet } from '@/features/search/components/filter-sheet'
+import { ListingGrid } from '@/features/search/components/listing-grid'
 import type { SearchFilters } from '@/features/search/types/filters'
-import { emptyFilters } from '@/features/search/utils/filters'
+import { LIST_TABS, type ListTab } from '@/features/search/types/search'
+import { readFilters, readTab, writeFilters, writeTab } from '@/features/search/utils/search-params'
 import { t, type MessageKey } from '@/lib/i18n'
 
-// The list tabs, named after GET /api/search's status values; "No reserve" is the
-// noReserve filter as a shortcut.
-const listTabs: { value: string; label: MessageKey }[] = [
-  { value: 'live', label: 'tabs.live' },
-  { value: 'ending_today', label: 'tabs.endingToday' },
-  { value: 'no_reserve', label: 'tabs.noReserve' },
-  { value: 'upcoming', label: 'tabs.comingSoon' },
-  { value: 'results', label: 'tabs.results' },
-]
+const tabLabels: Record<ListTab, MessageKey> = {
+  live: 'tabs.live',
+  ending_today: 'tabs.endingToday',
+  no_reserve: 'tabs.noReserve',
+  upcoming: 'tabs.comingSoon',
+  results: 'tabs.results',
+}
 
-// HomeRoute composes the auctions page: app shell, list tabs (kept in ?tab= so a link or
-// reload keeps the tab) and the filter sheet. The listing grid comes with search.
+// HomeRoute composes the auctions page (docs/design.md §5 Auctions): app shell, list tabs,
+// filters (sheet on phone/tablet, dropdowns on desktop) and the listing grid. The tab and the
+// filters live in the URL (?tab=results&make=BMW&fuel=diesel), so a link or reload keeps them.
 export function HomeRoute() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const tab = listTabs.some((x) => x.value === searchParams.get('tab')) ? searchParams.get('tab')! : 'live'
+  const tab = readTab(searchParams)
+  const filters = readFilters(searchParams)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [filters, setFilters] = useState<SearchFilters>(emptyFilters)
+
+  // A new filter set is a new history entry, so Back undoes it; switching tabs is not.
+  const applyFilters = (next: SearchFilters) => setSearchParams(writeFilters(searchParams, next))
 
   return (
     <Tabs
       value={tab}
-      onValueChange={(value) => setSearchParams(value === 'live' ? {} : { tab: value }, { replace: true })}
+      onValueChange={(value) => setSearchParams(writeTab(searchParams, value as ListTab), { replace: true })}
       className="block"
     >
       <AppShell
         activeNav="auctions"
         account={<AccountLink />}
         onOpenFilters={() => setFiltersOpen(true)}
+        filters={<FilterDropdowns filters={filters} onApply={applyFilters} />}
         tabs={
           <TabsList variant="line" aria-label={t('tabs.label')} className="md:gap-5.5 lg:gap-7">
-            {listTabs.map((x) => (
-              <TabsTrigger key={x.value} value={x.value}>
-                {t(x.label)}
+            {LIST_TABS.map((value) => (
+              <TabsTrigger key={value} value={value}>
+                {t(tabLabels[value])}
               </TabsTrigger>
             ))}
           </TabsList>
         }
       >
+        <h1 className="sr-only">{t('home.title')}</h1>
         <TabsContent value={tab}>
-          <h1 className="text-2xl font-bold md:text-[28px] lg:text-[34px]">{t('home.title')}</h1>
-          <p className="mt-2 text-[15px] text-ink-2">{t('home.subtitle')}</p>
-          <HealthStatus />
+          <ListingGrid tab={tab} filters={filters} />
         </TabsContent>
       </AppShell>
 
-      <FilterSheet open={filtersOpen} onOpenChange={setFiltersOpen} filters={filters} onApply={setFilters} />
+      <FilterSheet open={filtersOpen} onOpenChange={setFiltersOpen} filters={filters} onApply={applyFilters} />
     </Tabs>
   )
 }

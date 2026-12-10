@@ -85,8 +85,8 @@ Frontend: `web/` (pnpm workspaces).
 
 | Package | Responsibility | Status |
 |---|---|---|
-| `apps/auto` | Car auctions SPA (Vite + React Compiler, Bulletproof React structure) | implemented (home page + health feature) |
-| `packages/ui` | shadcn/ui primitives restyled with the design tokens (`button`) | implemented |
+| `apps/auto` | Car auctions SPA (Vite + React Compiler, Bulletproof React structure) | implemented (auctions page: list tabs, ListingCard grid, URL filters; auth, legal pages) |
+| `packages/ui` | shadcn/ui primitives restyled with the design tokens (button, input, label, password-input, sheet, tabs, skeleton, switch, dialog, popover) | implemented |
 | `packages/api` | RTK Query base API (`base-api.ts`) | implemented |
 
 ## 4. Event catalog
@@ -258,6 +258,14 @@ Redux Toolkit + RTK Query (one base API, features add endpoints with `injectEndp
 Structure (Bulletproof React), enforced by ESLint (`web/eslint.config.js`): features never import
 each other or `app/`; shared folders and `packages/*` never import features or apps; kebab-case
 file names; no barrel files. Tests: Vitest + Testing Library + MSW, Playwright for e2e.
+
+Auctions page (`app/routes/home.tsx`): the list tab and filters are read from and written to the
+URL (`features/search/utils/search-params.ts`), so the URL is the only filter state. The search
+feature's `searchListings` is an RTK Query **infinite query** (one cache entry per tab + filters,
+pages of 24 appended by "Show more"). `GET /api/rates` is a shared endpoint in `src/lib/rates-api.ts`
+(every price needs it, so it isn't owned by a feature); prices show EUR from the API and the lei
+amount computed in the browser (ADR 0007). Region slugs and names are mirrored in
+`src/config/regions.ts` from `backend/internal/vehicle/regions.go`.
 
 ## 8. Cross-cutting concerns
 

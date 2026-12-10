@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { Button } from '@bidding/ui/components/button'
 import { Input } from '@bidding/ui/components/input'
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@bidding/ui/components/sheet'
 import { Switch } from '@bidding/ui/components/switch'
-import { cn } from '@bidding/ui/lib/utils'
+import { Chip, Chips, Group, Range, RegionSelect } from '@/features/search/components/filter-fields'
 import { DRIVETRAINS, FUELS, GEARBOXES, POPULAR_MAKES, type SearchFilters } from '@/features/search/types/filters'
 import { countFilters, emptyFilters, parseWhole, toggle } from '@/features/search/utils/filters'
 import { t } from '@/lib/i18n'
@@ -135,12 +135,7 @@ function FilterForm({ initial, onApply }: { initial: SearchFilters; onApply: (f:
         </Group>
 
         <Group title={t('filters.region')}>
-          <Input
-            aria-label={t('filters.regionLabel')}
-            placeholder={t('filters.regionPlaceholder')}
-            value={draft.region}
-            onChange={(e) => set('region', e.target.value)}
-          />
+          <RegionSelect value={draft.region} onChange={(region) => set('region', region)} />
         </Group>
 
         <div className="flex items-center justify-between gap-3">
@@ -164,57 +159,5 @@ function FilterForm({ initial, onApply }: { initial: SearchFilters; onApply: (f:
         </Button>
       </SheetFooter>
     </form>
-  )
-}
-
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <fieldset>
-      <legend className="mb-2 text-[15px] font-bold">{title}</legend>
-      {children}
-    </fieldset>
-  )
-}
-
-function Chips({ children }: { children: ReactNode }) {
-  return <div className="flex flex-wrap gap-2">{children}</div>
-}
-
-// Multi-select chip: selected = ink fill. 44 px tall (the screens draw 40; no touch target below 44).
-function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={on}
-      onClick={onClick}
-      className={cn(
-        'h-11 cursor-pointer rounded-full border px-3.5 text-sm font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-accent/40',
-        on ? 'border-ink bg-ink text-white' : 'border-line-strong bg-bg text-ink-2 hover:bg-surface',
-      )}
-    >
-      {children}
-    </button>
-  )
-}
-
-type Bound = { label: string; value: number | undefined; onChange: (value: number | undefined) => void }
-
-function Range({ min, max }: { min: Bound; max: Bound }) {
-  return (
-    <div className="grid grid-cols-2 gap-2.5">
-      {[
-        { bound: min, placeholder: t('filters.from') },
-        { bound: max, placeholder: t('filters.to') },
-      ].map(({ bound, placeholder }) => (
-        <Input
-          key={bound.label}
-          aria-label={bound.label}
-          inputMode="numeric"
-          placeholder={placeholder}
-          value={bound.value ?? ''}
-          onChange={(e) => bound.onChange(parseWhole(e.target.value))}
-        />
-      ))}
-    </div>
   )
 }
