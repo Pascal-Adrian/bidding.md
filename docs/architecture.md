@@ -361,7 +361,10 @@ _Stub._
 - **Time:** auction deadlines are UTC `timestamptz`; the default start hour is Chisinau local
   time (`time/tzdata` is embedded, so the distroless image needs no zoneinfo). The scheduler
   arms timers from the database, so a restart loses nothing.
-- **i18n:** all UI strings in `web/apps/auto/src/locales/en.json`, read through `t()`.
+- **i18n:** all UI strings in `web/apps/auto/src/locales/en.json`, read through `t()` from
+  `src/lib/i18n.ts` (i18next, set up synchronously; keys typed from `en.json` in
+  `src/types/i18next.d.ts`; `{{name}}` placeholders). Money and timer text: `src/lib/money.ts`,
+  `src/lib/timer.ts` (`Intl`, auction times in `Europe/Chisinau`).
 - **CI:** `.github/workflows/ci.yml` — go vet + go test -race (with Postgres), web lint + test.
 
 ## 9. Deployment

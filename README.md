@@ -174,6 +174,10 @@ Vitest reuses that file, so unit tests run through the compiler too.
   `server.use(...)`. A request without a handler fails the test.
 - **e2e tests** live in `apps/auto/e2e/` and mock `/api` with `page.route`, so no backend is
   needed. First time only: `pnpm --filter @bidding/auto exec playwright install chromium`.
+- **UI strings** live in `apps/auto/src/locales/en.json` and are read with `t('key')` from
+  `src/lib/i18n.ts` (i18next). A key that isn't in `en.json` fails `pnpm run typecheck`.
+  Placeholders use `{{name}}`: `t('timer.days', { count: 4 })`. Prices go through
+  `src/lib/money.ts` (`€14,600` + `≈ 284,700 MDL`), auction timers through `src/lib/timer.ts`.
 - **Lint rules:** features can't import each other or `app/`; shared folders (`components`,
   `config`, `hooks`, `lib`, `types`, `utils`) and `packages/*` can't import features, `app/` or
   apps; kebab-case file and folder names; no `index.ts` barrel files.

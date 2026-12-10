@@ -15,9 +15,12 @@
   "dependencies": {
     "@bidding/api": "workspace:*",
     "@bidding/ui": "workspace:*",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/onest": "5.3.2",
     "@hookform/resolvers": "^7.0.12",
     "@reduxjs/toolkit": "^2.16.0",
     "@tailwindcss/vite": "^4.3.5",
+    "i18next": "27.2.11",
     "lucide-react": "1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

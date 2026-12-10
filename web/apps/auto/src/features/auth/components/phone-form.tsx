@@ -77,7 +77,7 @@ export function PhoneForm({ eyebrow, defaultPhone = '', onSent }: PhoneFormProps
             type="tel"
             inputMode="tel"
             autoComplete="tel-national"
-            placeholder="69 123 456"
+            placeholder={t('phone.placeholder')}
             className="rounded-l-none"
             aria-invalid={errors.phone ? true : undefined}
             {...register('phone')}
