@@ -1,6 +1,6 @@
 import { Button } from '@bidding/ui/components/button'
 import { useSearchListingsInfiniteQuery, PAGE_SIZE, type SearchArg } from '@/features/search/api/search-api'
-import { ListingCard, ListingCardSkeleton } from '@/features/search/components/listing-card'
+import { ListingCard, ListingCardSkeleton } from '@/components/listing-card'
 import { useNow } from '@/hooks/use-now'
 import { t } from '@/lib/i18n'
 import { useGetRatesQuery } from '@/lib/rates-api'

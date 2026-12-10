@@ -199,6 +199,50 @@ paths:
                     items:
                       $ref: "#/components/schemas/CarListing"
         "401": { $ref: "#/components/responses/Unauthenticated" }
+  /listings/vin:
+    post:
+      summary: Decode a VIN (the sell form's Autofill)
+      description: |
+        Looks the VIN up with the VIN decoder (a mock adapter for now: it knows a few sample
+        VINs) and returns the car fields it knows; nothing is stored. `filled` lists their JSON
+        names (the CarListingRequest names); the other fields are left out. Mileage, colour,
+        steering and location never come from a VIN. 30 lookups per hour per user.
+      operationId: decodeVin
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vin]
+              properties:
+                vin: { type: string, description: Trimmed and upper-cased by the server, example: WVWZZZ3CZJE123456 }
+      responses:
+        "200":
+          description: What the decoder knew
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DecodedVin"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: The decoder doesn't know this VIN (code vin_not_found); the seller fills the fields in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502":
+          description: The decoder failed (code vin_decoder_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /listings/{listingID}:
     parameters:
       - $ref: "#/components/parameters/ListingID"
@@ -2284,6 +2328,24 @@ components:
           type: string
           format: date-time
           description: Proposed auction end, 1 to 14 days after startsAt (default 7 days)
+    DecodedVin:
+      type: object
+      required: [vin, filled]
+      properties:
+        vin: { type: string, example: WVWZZZ3CZJE123456 }
+        filled:
+          type: array
+          items: { type: string }
+          example: [make, model, year, fuel, gearbox, drivetrain, body, engineCc, powerHp]
+        make: { type: string }
+        model: { type: string }
+        year: { type: integer }
+        fuel: { type: string }
+        gearbox: { type: string }
+        drivetrain: { type: string }
+        body: { type: string, description: Body-type category slug }
+        engineCc: { type: integer }
+        powerHp: { type: integer }
     AuctionWindow:
       type: object
       description: When an auction runs. Both times or neither (neither = keep the proposal or use the default).

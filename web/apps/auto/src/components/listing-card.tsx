@@ -4,13 +4,29 @@ import { Car, Clock, Heart } from 'lucide-react'
 import { Skeleton } from '@bidding/ui/components/skeleton'
 import { cn } from '@bidding/ui/lib/utils'
 import { formatLocation } from '@/config/regions'
-import type { SearchCard } from '@/features/search/types/search'
 import { formatEur, formatMdlApprox, type Rates } from '@/lib/money'
 import { t, type MessageKey } from '@/lib/i18n'
 import { formatTimer, type TimerText } from '@/lib/timer'
 
+// ListingCardData is what the card shows: a search result (SearchCard in features/search fits it)
+// or the sell form's preview. Times are ISO strings; priceEur is EUR cents.
+export type ListingCardData = {
+  auctionId: string | null // the auction page; null = nothing to open (approved a moment ago, preview)
+  title: string
+  highlights: string
+  region: string
+  sector: string
+  photoUrl: string | null
+  status: 'live' | 'ending_today' | 'upcoming' | 'results'
+  startsAt: string | null
+  endsAt: string | null
+  priceEur: number
+  priceIsBid: boolean
+  noReserve: boolean
+}
+
 type ListingCardProps = {
-  card: SearchCard
+  card: ListingCardData
   // The list's clock (useNow), so every countdown ticks together.
   now: Date
   // Without rates (still loading, or BNM unavailable) the price badge shows EUR only.
@@ -23,7 +39,7 @@ type ListingCardProps = {
 // cardTimer picks the timer badge text (docs/design.md §3) and, for screen readers, what the
 // text means. Search returns no times for an approved listing whose auction isn't scheduled
 // yet: it shows "Soon".
-function cardTimer(card: SearchCard, now: Date): TimerText & { label?: MessageKey } {
+function cardTimer(card: ListingCardData, now: Date): TimerText & { label?: MessageKey } {
   if (card.status === 'results') {
     return { text: t('timer.ended'), tone: 'dark', clock: false }
   }
@@ -38,7 +54,7 @@ function cardTimer(card: SearchCard, now: Date): TimerText & { label?: MessageKe
 // The two photo badges share this look: 34 px, radius 8, dark glass.
 const badge = 'flex h-8.5 items-center rounded-lg px-2.5 leading-none text-white backdrop-blur-[10px]'
 
-// ListingCard (docs/design.md §4): photo with the timer, watch and price badges, then title
+// ListingCard (docs/design.md §4), shared by the auctions list and the sell form's preview: photo with the timer, watch and price badges, then title
 // (+ "No reserve" tag), seller highlights and location. Same component on every breakpoint;
 // the grid around it changes. Photo and text both link to the auction page (once it exists).
 export function ListingCard({ card, now, rates, watched = false, onToggleWatch }: ListingCardProps) {

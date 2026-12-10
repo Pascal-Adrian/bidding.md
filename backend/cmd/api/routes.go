@@ -65,6 +65,12 @@ const (
 	wsConnectWindow = time.Minute
 )
 
+// Per-user limit on VIN lookups: a real provider charges per lookup.
+const (
+	vinUserLimit  = 30
+	vinUserWindow = time.Hour
+)
+
 // Per-user limit on photo uploads, so a script can't fill the disk.
 const (
 	uploadUserLimit  = 100
@@ -245,6 +251,7 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(apiTimeout))
 			r.With(jsonOnly).Post("/", deps.Vehicles.Create)
+			r.With(jsonOnly, auth.LimitByUser(vinUserLimit, vinUserWindow)).Post("/vin", deps.Vehicles.DecodeVIN)
 			r.Get("/mine", deps.Vehicles.ListMine)
 			r.Get("/{listingID}", deps.Vehicles.Get)
 			r.With(jsonOnly).Put("/{listingID}", deps.Vehicles.Update)

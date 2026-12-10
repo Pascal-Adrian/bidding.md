@@ -91,6 +91,7 @@ package vehicle {
     -repo Repository
     -catalog Catalog
     +PrefillFromVIN(ctx, b, vin) ([]string, error)
+    +DecodeVIN(ctx, vin) (Car, []string, error)
     +Create(ctx, sellerID, req) (CarListingView, error)
     +Update(ctx, id, sellerID, req) (CarListingView, error)
     +Get(ctx, id, caller auth.Identity) (CarListingView, error)
@@ -113,7 +114,7 @@ package vehicle {
   }
   class Handler {
     -svc *Service
-    +Create() / ListMine() / Get() / Update()
+    +Create() / ListMine() / Get() / Update() / DecodeVIN()
   }
   class ValidationError <<map[string]string>>
   interface Repository <<interface>> {

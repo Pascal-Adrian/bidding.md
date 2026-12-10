@@ -14,6 +14,17 @@ export const router = createBrowserRouter([
     ErrorBoundary: MainErrorFallback,
   },
   {
+    // Pages that need a session: RequireAuth sends visitors to /login and back.
+    lazy: async () => ({ Component: (await import('@/features/auth/components/require-auth')).RequireAuth }),
+    ErrorBoundary: MainErrorFallback,
+    children: [
+      {
+        path: '/sell/:listingId?',
+        lazy: async () => ({ Component: (await import('@/app/routes/sell')).SellRoute }),
+      },
+    ],
+  },
+  {
     path: '/login',
     lazy: async () => ({ Component: (await import('@/app/routes/auth/login')).LoginRoute }),
     ErrorBoundary: MainErrorFallback,

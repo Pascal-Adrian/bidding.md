@@ -3,6 +3,7 @@ package vehicle
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -146,5 +147,34 @@ func TestCreateCarListingErrors(t *testing.T) {
 	}
 	if rec := call(t, h, &seller, http.MethodGet, "/listings/not-a-uuid", ""); rec.Code != http.StatusNotFound {
 		t.Errorf("GET malformed id: %d, want 404", rec.Code)
+	}
+}
+
+func TestDecodeVINHandler(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	passat := DecodedVIN{Make: "Volkswagen", Model: "Passat B8 Variant", Year: 2018, Fuel: FuelDiesel, Body: "wagon"}
+	tests := []struct {
+		name     string
+		decoder  stubDecoder
+		body     string
+		wantCode int
+		want     string // a substring of the body
+	}{
+		{"known VIN", stubDecoder{decoded: passat}, `{"vin":" wvwzzz3czje123456 "}`, http.StatusOK,
+			`{"vin":"WVWZZZ3CZJE123456","filled":["make","model","year","fuel","body"],"make":"Volkswagen","model":"Passat B8 Variant","year":2018,"fuel":"diesel","body":"wagon"}`},
+		{"nothing known", stubDecoder{}, `{"vin":"WVWZZZ3CZJE123456"}`, http.StatusOK, `"filled":[]`},
+		{"malformed", stubDecoder{}, `{"vin":"WVWZZZ3CZJE12345O"}`, http.StatusUnprocessableEntity, `"vin"`},
+		{"unknown", stubDecoder{err: ErrVINNotFound}, `{"vin":"WVWZZZ3CZJE123456"}`, http.StatusNotFound, `vin_not_found`},
+		{"provider down", stubDecoder{err: fmt.Errorf("timeout: %w", ErrDecoder)}, `{"vin":"WVWZZZ3CZJE123456"}`, http.StatusBadGateway, `vin_decoder_failed`},
+		{"bad JSON", stubDecoder{}, `{"vin":`, http.StatusBadRequest, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHandler(NewService(&tt.decoder, nil, nil), logger)
+			rec := call(t, http.HandlerFunc(h.DecodeVIN), nil, http.MethodPost, "/listings/vin", tt.body)
+			if rec.Code != tt.wantCode || !strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("got %d %s, want %d containing %s", rec.Code, rec.Body, tt.wantCode, tt.want)
+			}
+		})
 	}
 }

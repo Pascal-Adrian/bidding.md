@@ -53,6 +53,18 @@ func (s *Service) PrefillFromVIN(ctx context.Context, b *CarListingBuilder, vin 
 	return b.Prefill(decoded), nil
 }
 
+// DecodeVIN is the sell form's "Autofill" before a listing exists: it runs PrefillFromVIN on an
+// empty builder and returns the car fields the decoder knew, with their JSON names. Nothing is
+// stored; the form copies the values into its fields.
+func (s *Service) DecodeVIN(ctx context.Context, vin string) (Car, []string, error) {
+	b := NewCarListingBuilder(nil)
+	filled, err := s.PrefillFromVIN(ctx, b, vin)
+	if err != nil {
+		return Car{}, nil, err
+	}
+	return b.car, filled, nil
+}
+
 // newBuilder returns a builder on the current Cars category.
 func (s *Service) newBuilder(ctx context.Context) (*CarListingBuilder, error) {
 	root, err := s.catalog.Categories(ctx)

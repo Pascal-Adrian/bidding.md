@@ -459,7 +459,10 @@ wrapped in `vehicle.ErrDecoder`, so the form can say "fill it in by hand" or "tr
 The module uses the port in `Service.PrefillFromVIN`. It normalizes the VIN (a malformed one is
 a `ValidationError` and never reaches the provider), calls `Decode`, and hands the result to
 `CarListingBuilder.Prefill`, which sets the known fields and returns their names for the form.
-The Builder still validates everything at `Build`.
+The Builder still validates everything at `Build`. Before a listing exists, the form calls
+`POST /api/listings/vin`: `Service.DecodeVIN` runs `PrefillFromVIN` on an empty builder and returns
+the filled fields; the handler maps `ErrVINNotFound` to 404 `vin_not_found` and `ErrDecoder` to
+502 `vin_decoder_failed` (`TestDecodeVINHandler` in `backend/internal/vehicle/handler_test.go`).
 
 **Diagram:** `docs/diagrams/patterns/adapter.puml`
 

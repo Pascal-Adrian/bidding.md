@@ -3,16 +3,13 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import en from '@/locales/en.json'
-import { ListingCard } from '@/features/search/components/listing-card'
-import type { SearchCard } from '@/features/search/types/search'
+import { ListingCard, type ListingCardData } from '@/components/listing-card'
 
 const now = new Date('2026-12-10T12:00:00Z') // a Thursday
 const rates = { mdlPerEur: 19.5, mdlPerUsd: 17.9 }
 
-const live: SearchCard = {
-  id: 'a1b2',
+const live: ListingCardData = {
   auctionId: 'c3d4',
-  type: 'reserve_auction',
   title: '2018 Volkswagen Passat B8 Variant',
   highlights: '2.0 TDI, DSG, full service history, one owner',
   region: 'chisinau',
@@ -21,14 +18,12 @@ const live: SearchCard = {
   status: 'live',
   startsAt: '2026-12-07T16:00:00Z',
   endsAt: '2026-12-13T16:00:00Z', // 3 days 4 h left
-  price: 1460000,
-  currency: 'EUR',
   priceEur: 1460000,
   priceIsBid: true,
   noReserve: false,
 }
 
-const variants: { name: string; card: SearchCard; timer: string; tone: 'urgent' | 'dark'; price: string }[] = [
+const variants: { name: string; card: ListingCardData; timer: string; tone: 'urgent' | 'dark'; price: string }[] = [
   { name: 'live, days left', card: live, timer: '3 days', tone: 'dark', price: '€14,600' },
   {
     name: 'ending soon',
@@ -84,7 +79,7 @@ describe('ListingCard', () => {
   })
 
   it('tags no-reserve auctions only', () => {
-    renderCard({ card: { ...live, type: 'english_auction', noReserve: true } })
+    renderCard({ card: { ...live, noReserve: true } })
     expect(screen.getByText(en['card.noReserve'])).toBeInTheDocument()
   })
 
