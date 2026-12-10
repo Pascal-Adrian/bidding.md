@@ -33,6 +33,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money/bnm"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/sms"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/spa"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/ws"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/search"
@@ -78,9 +79,14 @@ func run(ctx context.Context) error {
 
 	mailer := mail.NewSMTPSender(cfg.SMTPAddr, cfg.MailFrom)
 	// No SMS provider yet: the mock logs each message (and its code) instead of sending it.
-	smsSender := sms.NewLogSender(logger)
+	// In development the outbox also keeps the last message per number for GET /api/dev/sms/latest.
+	var smsSender sms.Sender = sms.NewLogSender(logger)
+	var smsOutbox *sms.Outbox
 	if cfg.IsProduction() {
 		logger.Warn("SMS sender is the logging mock: phone codes are written to the log, not sent")
+	} else {
+		smsOutbox = sms.NewOutbox(smsSender)
+		smsSender = smsOutbox
 	}
 	users := user.NewService(user.NewPostgresRepository(pool), bus, mailer, smsSender, logger)
 	if err := users.SubscribeVerification(bus); err != nil {
@@ -213,13 +219,28 @@ func run(ctx context.Context) error {
 	defer stopScheduler()
 
 	usersHandler := user.NewHandler(users, logger, cfg.IsProduction())
+	searchSvc := search.NewService(search.NewPostgresRepository(pool), media)
+	var dev *devHandler
+	if !cfg.IsProduction() {
+		dev = &devHandler{sms: smsOutbox, users: users, auctions: auctions, logger: logger}
+	}
+	// The built SPA, when WEB_DIR is set (production; the stack e2e tests). Without it, Vite
+	// serves the app in development and only /api, /ws, /media and the SEO files are here.
+	var web http.Handler
+	if cfg.WebDir != "" {
+		app, err := spa.New(cfg.WebDir, cfg.PublicURL, siteMeta, pageMeta(searchSvc, cfg.PublicURL), logger)
+		if err != nil {
+			return err
+		}
+		web = app
+	}
 	deps := routerDeps{
 		DB:            pool,
 		Users:         usersHandler,
 		Account:       user.NewAccountHandler(accounts, usersHandler),
 		Catalog:       catalog.NewHandler(catalogSvc, logger),
 		Vehicles:      vehicle.NewHandler(vehicles, logger),
-		Search:        search.NewHandler(search.NewService(search.NewPostgresRepository(pool), media), logger),
+		Search:        search.NewHandler(searchSvc, logger),
 		Bidding:       bidding.NewHandler(bids, logger),
 		Notifications: notification.NewHandler(notifications, logger),
 		Media:         media.Handler(),
@@ -229,6 +250,10 @@ func run(ctx context.Context) error {
 		Auctions:      auction.NewHandler(auctions, logger),
 		Messaging:     messaging.NewHandler(messages, logger),
 		DevPayments:   devPaymentsHandler,
+		Dev:           dev,
+		Sitemap:       sitemap(searchSvc, cfg.PublicURL, logger),
+		Robots:        robots(cfg.PublicURL),
+		Web:           web,
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

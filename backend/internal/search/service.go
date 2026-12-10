@@ -18,6 +18,11 @@ func NewService(repo Repository, store storage.Storage) *Service {
 	return &Service{repo: repo, store: store}
 }
 
+// PublicAuctions lists the auction pages for sitemap.xml (at most limit).
+func (s *Service) PublicAuctions(ctx context.Context, limit int) ([]PublicAuction, error) {
+	return s.repo.PublicAuctions(ctx, limit)
+}
+
 // Search returns one page of approved listings matching f. The tab of each listing comes from
 // its auction (db/queries/search.sql); a listing approved a moment ago, whose auction isn't
 // created yet, is upcoming without times.

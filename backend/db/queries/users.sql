@@ -11,6 +11,10 @@ RETURNING *;
 SELECT * FROM users
 WHERE email = $1 AND deleted_at IS NULL;
 
+-- name: SetUserRole :execrows
+-- Development only (POST /api/dev/users/admin): there is no admin screen for roles yet.
+UPDATE users SET role = @role WHERE email = @email AND deleted_at IS NULL;
+
 -- name: SuspendUser :execrows
 -- Suspends the user until @until, or keeps a running suspension that lasts longer: a shorter
 -- suspension never cuts a longer one.

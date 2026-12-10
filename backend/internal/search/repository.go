@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -281,4 +282,16 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+func (r *PostgresRepository) PublicAuctions(ctx context.Context, limit int) ([]PublicAuction, error) {
+	rows, err := r.q.SitemapAuctions(ctx, int32(min(limit, math.MaxInt32)))
+	if err != nil {
+		return nil, fmt.Errorf("search: public auctions: %w", err)
+	}
+	out := make([]PublicAuction, len(rows))
+	for i, row := range rows {
+		out[i] = PublicAuction{ID: row.ID.String(), UpdatedAt: row.UpdatedAt.Time}
+	}
+	return out, nil
 }

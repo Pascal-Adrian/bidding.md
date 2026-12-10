@@ -86,6 +86,17 @@ func (r *PostgresRepository) TouchSession(ctx context.Context, tokenHash []byte,
 	return nil
 }
 
+func (r *PostgresRepository) SetRole(ctx context.Context, email string, role Role) error {
+	n, err := r.q.SetUserRole(ctx, dbgen.SetUserRoleParams{Email: email, Role: dbgen.UserRole(role)})
+	if err != nil {
+		return fmt.Errorf("user: set role: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *PostgresRepository) SuspendUser(ctx context.Context, userID string, until time.Time) error {
 	var id pgtype.UUID
 	if err := id.Scan(userID); err != nil {

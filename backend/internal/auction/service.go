@@ -113,6 +113,34 @@ func (s *Service) Advance(ctx context.Context, auctionID string) (time.Time, err
 	return next, nil
 }
 
+// FastForward moves the auction's next deadline to now and advances it: a Scheduled auction
+// starts, an Active or Extended one ends and is settled (the same transitions and events as on
+// time). Development only, through POST /api/dev/auctions/{id}/fast-forward: end-to-end tests
+// and demos can't wait a day. It returns the new state; ErrInvalidTransition in any other
+// state, ErrNotFound for no such auction.
+func (s *Service) FastForward(ctx context.Context, auctionID string) (StateName, error) {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+		now := s.now()
+		switch a.State() {
+		case StateScheduled:
+			a.details.StartsAt = now
+		case StateActive, StateExtended:
+			a.details.EndsAt = now
+		default:
+			return ErrInvalidTransition
+		}
+		_, err := advance(a, now, func() (Outcome, error) {
+			return s.outcomes.HighBid(ctx, q, a.details.ID)
+		})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	s.publish(ctx, a.TakeEvents())
+	return a.State(), nil
+}
+
 // advance is Advance's decision on an auction that is already locked; the Scheduler's tests
 // use it too, on auctions kept in memory. highBid is only called when bidding ends.
 func advance(a *Auction, now time.Time, highBid func() (Outcome, error)) (time.Time, error) {

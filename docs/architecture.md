@@ -52,7 +52,8 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
 | `internal/platform/auth` | Caller identity in the request context (`Identity`: user ID, role, `Verified` = email and phone verified; `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
 | `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown; `Retry` for subscribers whose work must not be lost to a passing error (delivery is at most once) | implemented |
-| `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen | implemented (mock only) |
+| `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen; `Outbox` (development only) wraps a `Sender` and keeps the last message per number for `GET /api/dev/sms/latest` | implemented (mock only) |
+| `internal/platform/spa` | Serves the built SPA from this binary (`WEB_DIR`): its files (hashed `/assets/*` cached for a year), 404 for a missing file, and `index.html` for every page URL with the page's `<title>`, description, canonical link and Open Graph tags written into `<head>` (`html/template` escaping) from a `MetaFunc`; `ErrNotFound` → 404 + `noindex`. `WriteSitemap` (`encoding/xml`). `cmd/api/seo.go` adapts the search read side to it (auction pages, `/sitemap.xml`, `/robots.txt`); [ADR 0013](adr/0013-spa-served-by-go-with-meta.md) | implemented |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
 | `internal/platform/money` | `Money` value type: `int64` minor units + `Currency` (`EUR` default, `USD`, `MDL`); `ParseCurrency`, `Cmp` (refuses mixed currencies), `String`. Shared by catalog, and later bidding and auction; `Rates` interface (`ToEUR`) with `FixedRates` / `PlaceholderRates` (1 USD = 0.92 EUR, 1 EUR = 19.50 MDL), still used by catalog and bidding. Exchange rates (`exchange.go`, `cache.go`, `handler.go`): `RateProvider` port (`Latest` → `ExchangeRates`: BNM's date + lei per unit of EUR, USD, MDL as exact fractions); `ExchangeRates.Convert` (any currency to any, through MDL, `math/big`, half away from zero) and `Display` (EUR to the cent + lei rounded half up to 100 lei); `Converter` (the helper over a `RateProvider`, implements `Rates`; `Convert` used by checkout); `CachedRates`, the caching Proxy (TTL from `RATES_TTL`, one fetch for concurrent misses, `ErrRatesUnavailable` when nothing usable, stale rates up to 72 h while the provider fails, retry at most once a minute); `RatesHandler` serves `GET /api/rates` (public, decimal strings, `Cache-Control: public, max-age=300`, 503 `rates_unavailable` when nothing usable is cached). `money/bnm`: the BNM Adapter ([ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md)) | implemented |
 | `internal/platform/storage` | Uploaded files behind the `Storage` interface (`Put`, `Delete`, `URL`); `LocalDisk` writes under `MEDIA_DIR` (temp file + rename, keys can't leave the root) and serves files at `/media/*` (no directory listings, cached for a year). S3 later, same interface | implemented |
@@ -62,7 +63,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `catalog` | **Generic core**, nothing car-specific: listings, categories, promotions, fees. Done: `categories` table seeded with Vehicles → Cars → body types, category tree (Composite: `Category`, `Leaf`, `Group`, `BuildTree`), `Repository` + `PostgresRepository`, `Service.Categories`, `Handler` (`GET /api/categories`, public). Listings, generic core: `listings` table, listing types (Factory Method: `Listing`, `ListingFactory`, `EnglishAuction`, `ReserveAuction`, `BuyItNow`, `NewListing`; all three are auctions with a start price: no reserve, a hidden reserve, or a public buy-now price available until the first bid, never both a reserve and a buy-now price, migration 00013), `CreateListing` / `ListingByID` (loaded rows are rebuilt through the factories). Review and photos: `listings.status` (draft → pending_review → approved / rejected; a plain column that stays in catalog, the auction lifecycle starts after approval: [ADR 0002](adr/0002-auction-starts-at-scheduled.md)), `listing_photos`; auction window (`schedule.go`, migration 00012): `Core.Schedule` (`StartsAt`, `EndsAt`), proposed by the seller (the factories check its shape: both or neither, 1–14 days; the builder checks the start is in the future, ≤ 30 days ahead), confirmed on approval (admin's window, else the seller's, else `DefaultSchedule`: 18:00 Chisinau time the next day, 7 days; `time/tzdata` embedded); `Service` (delete, submit: verified seller and ≥ 5 photos; photos: upload with image checks, delete, reorder; admin review queue, approve with the window, reject) publishing `ListingApproved` / `ListingRejected`; `Handler`: `DELETE /api/listings/{id}`, `POST …/submit`, `…/photos` (upload, delete, reorder), `/api/admin/listings` (queue, approve, reject). Promotions (Decorator, `promotion.go`): `ListingCard` wrapped by `Featured` / `Highlighted` / `Urgent`, each adding badges, ranking boost and its fee; buying and storing them comes with payments. Sale fee (Strategy, `fee.go`): `FeeSchedule` picks `PercentFee` (cars: 3 %, €50–€500) or `FlatFee` (fallback €25) by category, inherited down the tree; `Service.SaleFee`. Amounts are placeholders | in progress |
 | `vehicle` | What makes a listing a car, on top of catalog's generic core. Done: `Car` (make, model, year, mileage, fuel, gearbox, drivetrain, body, engine cc + hp, colour, VIN, steering, location = region + sector, highlights; **no customs field**), the enums, Moldova's regions and Chișinău's sectors (`regions.go`), `CarListingBuilder` (Builder: validation in `Build()`, title derived from the car, body → Cars category leaf, listing made by catalog's Factory Method). Storage: `cars` table, `Repository` + `PostgresRepository` (`CreateCarListing` writes the `listings` row through the `ListingStore` port and the `cars` row in one transaction; `CarListingByID`). VIN autofill: `VINDecoder` port (Adapter Target), `vinmock` adapter around a fake provider, `Service.PrefillFromVIN` → `CarListingBuilder.Prefill`. Seller endpoints: `Service` (create, update, get, list mine; owner or admin only) and `Handler` (`POST /api/listings`, `GET /api/listings/mine`, `GET`/`PUT /api/listings/{id}`, `POST /api/listings/vin`: the sell form's Autofill through `Service.DecodeVIN` → `PrefillFromVIN`, nothing stored, 30 lookups per hour per user), built with `CarListingBuilder`; photos come from catalog through the `vehicle.Catalog` interface (one query for all of a seller's listings, `PhotosByListings`); `CarListingRequest.Validate` runs the builder's checks without the category tree before the service. `vinmock` is wired in `cmd/api`. Relist (Prototype): `POST /api/listings/{id}/relist` clones an unsold car listing into a new draft (`CarListing.CloneForRelist` → `catalog.CloneForRelist`), copies its photos (catalog `CopyPhotos`, `Storage.Copy`) and moves the old auction Unsold → Relisted through the `vehicle.Auctions` port (`cmd/api/relist.go` adapts `auction.Service.Relist`); the draft is deleted again if the auction refuses | in progress |
 | `search` | **Read side** for browsing ([ADR 0001](adr/0001-search-read-side.md)): read-only sqlc queries over catalog's `listings` + `listing_photos`, vehicle's `cars`, auction's `auctions`, bidding's `bids` and user's `users` (verification only); writes nothing, imports no module. `ParseFilters` (query string → `Filters`, all problems at once), `Service.Search`: each card's tab from its auction (`upcoming` scheduled or not created yet · `live` · `ending_today` live and ending before midnight in Chișinău · `results` after the end; cancelled ones never listed), the card price is the standing high bid (scaled to EUR by the listing's stored rate) else the start price, `auctionId` for the link; `Service.Auction`: the public auction page (`AuctionView`: car, photos, seller verification, phase, times, high bid, bid/bidder counts, `reserveMet` without ever sending the reserve; VIN masked by `MaskVIN`). `Handler`: `GET /api/search` (public): filters make, model prefix, year, price in EUR, mileage, fuel, gearbox, drivetrain, region + sector, no reserve (English and buy-it-now), status tab; sorts ending soonest (default: running by end, then upcoming by start, then results), newest, price, year, mileage; page / pageSize, total. `GET /api/auctions/{auctionID}` (public; 404 `auction_not_found` for unknown or cancelled). `/api/search` runs behind `OptionalAuth`: a logged-in caller's cards carry `watched` (user's `watchlist` table). My activity (`activity_handler.go`, `RequireAuth`): `GET /api/me/bids` (auctions with the caller's standing bids: winning / outbid / won / lost), `GET /api/me/cars` (the caller's listings with a status from review + auction: draft, in review, needs changes, scheduled, live, deal, sold, unsold, relisted, cancelled), `GET /api/me/watchlist` (search cards filtered to the watchlist) | implemented |
-| `auction` | Selling lifecycle of an approved listing (review stays in catalog, [ADR 0002](adr/0002-auction-starts-at-scheduled.md)). Done: `auctions` table (migration 00011, one per listing); State pattern (`state.go`): `Auction` (Context) delegates `Start`, `OnBid` (anti-sniping: a bid with ≤ 2 min left adds 2 min), `End` (with the `Outcome` from bidding; evaluates the hidden reserve, `Details.Reserve`, which never leaves the module), `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MakeOffer`, `Accept`, `Decline`, `Expire`, `MarkUnsold`, `Relist`, `Cancel` to one type per state (12, Scheduled → … → Sold / Unsold / Relisted / Cancelled); every transition records an event (`events.go`), taken with `TakeEvents`. `Repository` + `PostgresRepository` (`Change`: every change under the auction's row lock, `SELECT … FOR UPDATE`; `Restore` rebuilds the state); `Service`: `SubscribeListingApproved` (creates the scheduled auction with the confirmed window), `Advance` (start at `StartsAt`, end + settle at `EndsAt`; returns the next deadline), `AcceptBid` (the entry point for bidding: anti-sniping and the bid in one locked transaction; every bid sets `HasBids`), `AcceptRetraction` (bid retractions: the row lock, then `OnBidsWithdrawn` when no bid stands, so buy-now reopens); the three hand a `Locked` view (details, state, time after the lock) to the caller's `PlaceFunc`; `BuyNow` (before the first bid: Active → Ended → AwaitingCompletion at the buy-now price, under the same lock), publishing events after commit; `Scheduler` (`scheduler.go`): `time.Ticker` sweep every 30 s + one `time.AfterFunc` per due auction ([ADR 0003](adr/0003-auction-scheduler.md)); it also lapses deals past their deadline. Deals after bidding ([ADR 0009](adr/0009-deals-after-bidding.md), migration 00017): a negotiation (reserve not met, 72 h) with one standing offer that the seller or the high bidder can replace, accept or decline; accepting a negotiation or a second-chance offer goes to AwaitingCompletion with `AuctionWon`, so checkout runs for it; `BackOut` by a moderator or `BuyerBackOut` by the buyer through checkout (recorded in `auction_backouts`); `OfferSecondChance` by a moderator to the best standing bid of someone who hasn't backed out (48 h; below the hidden reserve the seller must accept it too, migration 00022, `SecondChanceAccepted` for the first acceptance); from a deal's deadline on the parties' moves are refused (`ErrDealExpired`, 409 `deal_expired`) even before the scheduler lapses it; `ExtendNegotiation` (a moderator moves the deadline later, from the later of the deadline and now, ≤ 7 days at a time, `NegotiationExtended`); `MarkUnsold` by a moderator, also from AwaitingCompletion (a sale that fell through). The moderator's operations return only an error and are called by messaging's moderator actions (the `messaging.Deals` port). HTTP (`handler.go`): `GET /api/auctions/{id}/deal` (seller or current buyer; the reserve is never sent), `POST …/deal/offer`, `…/deal/accept`, `…/deal/decline`. `Outcomes` port for the high bid and the next bid: implemented by `bidding.Store` (standing bids; `NoBids` remains for tests) | in progress |
+| `auction` | Selling lifecycle of an approved listing (review stays in catalog, [ADR 0002](adr/0002-auction-starts-at-scheduled.md)). Done: `auctions` table (migration 00011, one per listing); State pattern (`state.go`): `Auction` (Context) delegates `Start`, `OnBid` (anti-sniping: a bid with ≤ 2 min left adds 2 min), `End` (with the `Outcome` from bidding; evaluates the hidden reserve, `Details.Reserve`, which never leaves the module), `Settle`, `Sell`, `BackOut`, `OfferSecondChance`, `MakeOffer`, `Accept`, `Decline`, `Expire`, `MarkUnsold`, `Relist`, `Cancel` to one type per state (12, Scheduled → … → Sold / Unsold / Relisted / Cancelled); every transition records an event (`events.go`), taken with `TakeEvents`. `Repository` + `PostgresRepository` (`Change`: every change under the auction's row lock, `SELECT … FOR UPDATE`; `Restore` rebuilds the state); `Service`: `SubscribeListingApproved` (creates the scheduled auction with the confirmed window), `Advance` (start at `StartsAt`, end + settle at `EndsAt`; returns the next deadline), `AcceptBid` (the entry point for bidding: anti-sniping and the bid in one locked transaction; every bid sets `HasBids`), `AcceptRetraction` (bid retractions: the row lock, then `OnBidsWithdrawn` when no bid stands, so buy-now reopens); `FastForward` (development hook `POST /api/dev/auctions/{id}/fast-forward` only: moves the next deadline to now and advances, the same transitions and events as on time); the three hand a `Locked` view (details, state, time after the lock) to the caller's `PlaceFunc`; `BuyNow` (before the first bid: Active → Ended → AwaitingCompletion at the buy-now price, under the same lock), publishing events after commit; `Scheduler` (`scheduler.go`): `time.Ticker` sweep every 30 s + one `time.AfterFunc` per due auction ([ADR 0003](adr/0003-auction-scheduler.md)); it also lapses deals past their deadline. Deals after bidding ([ADR 0009](adr/0009-deals-after-bidding.md), migration 00017): a negotiation (reserve not met, 72 h) with one standing offer that the seller or the high bidder can replace, accept or decline; accepting a negotiation or a second-chance offer goes to AwaitingCompletion with `AuctionWon`, so checkout runs for it; `BackOut` by a moderator or `BuyerBackOut` by the buyer through checkout (recorded in `auction_backouts`); `OfferSecondChance` by a moderator to the best standing bid of someone who hasn't backed out (48 h; below the hidden reserve the seller must accept it too, migration 00022, `SecondChanceAccepted` for the first acceptance); from a deal's deadline on the parties' moves are refused (`ErrDealExpired`, 409 `deal_expired`) even before the scheduler lapses it; `ExtendNegotiation` (a moderator moves the deadline later, from the later of the deadline and now, ≤ 7 days at a time, `NegotiationExtended`); `MarkUnsold` by a moderator, also from AwaitingCompletion (a sale that fell through). The moderator's operations return only an error and are called by messaging's moderator actions (the `messaging.Deals` port). HTTP (`handler.go`): `GET /api/auctions/{id}/deal` (seller or current buyer; the reserve is never sent), `POST …/deal/offer`, `…/deal/accept`, `…/deal/decline`. `Outcomes` port for the high bid and the next bid: implemented by `bidding.Store` (standing bids; `NoBids` remains for tests) | in progress |
 | `bidding` | Bids. Done: bid increments (Strategy, `increment.go`): `IncrementStrategy` with `TieredIncrement` (per-currency tier tables) and `FixedIncrement`, `IncrementSchedule` per category slug path (cars €100 below €50,000, €250 from €50,000, €500 from €100,000; fallback €10; placeholders), `MinimumBid`. Bid validation (Chain of Responsibility, `chain.go`): `DefaultChain` = `BidderVerified` → `NotSeller` → `AuctionOpen` → `MinimumIncrement` → `BidLimit` (new accounts ≤ €100,000 until the first completed purchase; placeholder, high because deals aren't stored yet and every bidder counts as new). Bid commands (Command, `command.go`, `service.go`): `PlaceBid`, `RetractBid` (own standing bid, until `RetractCutoff` = 1 h before the end), run by `Service.Execute` under the auction's row lock (`auction.Service.AcceptBid` / `AcceptRetraction` through the `Auctions` port), bids and the `bid_commands` log written in one transaction, `BidPlaced` / `BidRetracted` published after commit; `Service.Replay` rebuilds the bids from the log. `Store` (`repository.go`) also implements `auction.Outcomes` (the high bid when an auction ends). HTTP (`handler.go`): `GET /api/auctions/{auctionID}/bids` (public, `OptionalAuth`: history newest first, bidders by number, `mine` only for a logged-in caller, high bid, `minimumBid` via `Service.History`), `POST` (place; 20 per minute per user, `auth.LimitByUser`; amount ≤ 100,000,000.00), `DELETE …/bids/{bidID}` (retract; 5 per minute per user; the bid ID is normalised to lower case); errors mapped in `Handler.writeError`. Imports `auction` | in progress |
 | `notification` | Tells users what happened in their auctions (Observer subscriber, `events.go`): on `BidPlaced` (outbid), `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` stores one in-app notification per recipient (`notifications` table, migration 00015: kind + role + listing title + amount, not rendered text, so the web app translates it). Pure mappings event → `[]Notification`; `Service.notify` stores them (one failing doesn't stop the others; off the bus goroutine: the handler hands each event to a background goroutine, at most 32 at once, and returns, so a slow database never fills the bus queue and holds up `Publish`; `Service.Wait` lets them finish on shutdown, after the bus drains; a failed insert is retried after 0.2 s, 1 s and 3 s with the same ID, within a 10 s timeout per recipient, except when the listing is gone — the bus delivers once, so this is what covers a short database outage; a duplicate ID on retry means an earlier attempt was stored, `ErrAlreadyStored`, and counts as success); `Repository` + `PostgresRepository` (create, list newest first with a cursor, count unread, mark read / all read). Reads `listings.title` read-only, like search ([ADR 0001](adr/0001-search-read-side.md)), and the recipient's switches from `users` (`Prefs.Wants`: `outbid` gates outbid, `results` gates a seller's results; what a buyer must act on is always stored; nothing for a deleted account). HTTP (`handler.go`, the caller's own only): `GET /api/notifications` (`before` cursor = a UUIDv7 id, `limit` ≤ 50, `unreadCount`, `nextBefore`), `POST /api/notifications/{id}/read` (idempotent), `POST /api/notifications/read-all`. Next: email | in progress |
 | `messaging` | Buyer–seller deal threads ([ADR 0010](adr/0010-deal-messaging.md), migration 00021): one thread per auction and buyer, opened from `ReserveNotMet` and `AuctionWon` (an accepted negotiation keeps it; a second-chance buyer gets their own), closed (read-only for the parties) on `BuyerBackedOut` for that buyer and on `AuctionUnsold`, flagged on checkout's `DealOverdue`; all five on one subscription (`eventbus.OnAny`) with `eventbus.Retry` (`events.go`). `Service` (`service.go`): read and post for the buyer, the seller and moderators (admins), 403 for anyone else; a party reports the other side's message once; moderator actions (`Act`): warn, suspend (the `Accounts` port, `*user.Service`), back out, second chance, extend negotiation, close (the `Deals` port, `*auction.Service`: the State machine decides), each recorded in `moderator_actions`, posted as a Moderator note and published as `ModeratorActionTaken`; an admin who is the thread's buyer or seller can't act on it (422 `request_refused`). `Push` sends `MessageSent` to the WebSocket topic `thread:<id>`; `AllowTopic` allows it to the same people who may read the thread, with the caller's session checked again (`auth.Recheck`). A thread shows its newest 500 messages. HTTP (`handler.go`): `GET /api/threads`, `GET /api/threads/{id}`, `POST /api/threads/{id}/messages` (30 per minute per user), `POST /api/threads/{id}/messages/{messageID}/report`, `GET /api/admin/threads`, `POST /api/admin/threads/{id}/actions`. Not yet: notifications for new messages, the admin screens | implemented |
@@ -253,12 +254,109 @@ Money is stored as integer minor units plus an ISO currency code (`EUR` default,
 
 ## 7. Frontend
 
-_Stub._ React 19 + Vite + React Compiler + TypeScript, Tailwind CSS v4, React Router,
-Redux Toolkit + RTK Query (one base API, features add endpoints with `injectEndpoints`).
+Diagram: [`diagrams/architecture/frontend-architecture.puml`](diagrams/architecture/frontend-architecture.puml).
 
-Structure (Bulletproof React), enforced by ESLint (`web/eslint.config.js`): features never import
-each other or `app/`; shared folders and `packages/*` never import features or apps; kebab-case
-file names; no barrel files. Tests: Vitest + Testing Library + MSW, Playwright for e2e.
+### 7.1 Stack and build
+
+One SPA, `web/apps/auto` (`@bidding/auto`), in a plain pnpm workspace with two shared packages
+(ADR 0011 keeps room for `apps/market` later). React 19 with **React Compiler** (Babel preset in
+`vite.config.ts`, so components carry no `useMemo`/`useCallback` for speed), Vite 8, TypeScript,
+Tailwind CSS v4 (tokens in `src/index.css`, from `docs/design.md`), React Router (routes in
+`app/router.tsx`, every page `lazy`-loaded so each route is its own chunk), Redux Toolkit +
+RTK Query, react-hook-form + zod, i18next. `pnpm run build` writes `dist/` (`index.html` plus
+content-hashed `assets/*`). Mobile first: base classes are the 390 px phone, `md:` tablet,
+`lg:` desktop.
+
+### 7.2 Structure (Bulletproof React)
+
+```
+src/app/        router, routes/ (pages compose features), provider.tsx, store.ts, hooks/
+src/features/   auth · search · auction · sell-car · activity · notifications · deals · account · legal · health
+                each: api/ components/ hooks/ types/ utils/
+src/components/ src/hooks/ src/lib/ src/config/ src/locales/ …   shared
+web/packages/api   @bidding/api — the base createApi
+web/packages/ui    @bidding/ui  — shadcn/ui primitives copied by hand onto radix-ui
+```
+
+ESLint (`web/eslint.config.js`) enforces the direction **shared → features → app**: a feature
+never imports another feature or `app/`, shared code and `packages/*` never import features; no
+barrel files; kebab-case names. When a page needs two features, `app/` composes them: e.g.
+`app/hooks/use-header-parts.tsx` joins the account link (auth) and the unread dot
+(notifications) for every route. Endpoints that several features need live in shared `lib/`
+(`rates-api.ts`, `watchlist-api.ts`), as does the live socket.
+
+### 7.3 Server state: RTK Query
+
+There is no hand-written client store for server data. `@bidding/api` defines one `createApi`
+(`fetchBaseQuery`, `baseUrl: '/api'`, `credentials: 'include'` for the session cookie, the shared
+`tagTypes`); each feature adds its endpoints with `injectEndpoints` in `features/<f>/api/`, with
+its own hand-written TypeScript types (mirrors of `api/openapi.yaml`, no codegen) and cache tags.
+Patterns used:
+- **Tags** for refetching after writes (e.g. `placeBid` invalidates the auction and its bids,
+  `submitListing` the listing).
+- **Infinite queries** for paged lists (search results and the watchlist by page number,
+  notifications by a `before` cursor), one cache entry per filter set.
+- **Optimistic updates** in `onQueryStarted` with `updateQueryData` and `patch.undo()` on
+  failure: checklist steps, notification switches, watch hearts.
+- **The URL as state** where a page must be linkable: the auctions tab and filters
+  (`features/search/utils/search-params.ts`), the activity tab (`?tab=`).
+- Logout and account deletion call `resetApiState()`: the cache belonged to that user.
+
+Forms keep their own state in react-hook-form with zod schemas that repeat the server's rules
+(the server still validates; its `fields` errors are mapped back onto the inputs).
+
+### 7.4 Real time
+
+`src/lib/live-socket.ts` keeps **one** `/ws` connection per tab (partysocket: reconnects with a
+growing, jittered delay; subscriptions are sent again after every reconnect) and routes frames
+by topic: `auction:<id>` and `thread:<id>` (ADR 0006). A query that needs live data subscribes
+in its `onCacheEntryAdded` and folds each frame into its own cache entry with
+`updateCachedData`: `getAuction` takes `bid_placed` / `auction_extended` / `auction_ended`
+(the countdown is computed from `endsAt`, so an anti-sniping extension shows at once),
+`getThread` appends messages (skipping ones already there). The subscription ends when the
+cache entry is removed, i.e. when no component uses the query any more. Notifications are not
+pushed yet: the header polls the unread count once a minute.
+
+### 7.5 UI, copy and formatting
+
+Primitives (`Button`, `Input`, `Sheet`, `Tabs`, `Dialog`, `Switch`, …) are shadcn/ui source copied
+into `@bidding/ui` and restyled with the project tokens; app-specific pieces (`ListingCard`,
+`BidSheet`, `BidPanel`, …) are built from them inside the owning feature or `src/components`.
+All copy is in `src/locales/en.json`, read with `t()` (i18next; keys are typed from the file, so a
+missing key fails the type check). Money and time use `Intl` (`src/lib/money.ts`: EUR + ≈ MDL
+from BNM rates, ADR 0007; `src/lib/timer.ts`), with no date or number library.
+
+### 7.6 Serving, routing on the server and SEO
+
+Same origin everywhere, so the browser never makes a cross-origin call. In development the Vite
+dev server serves the app and proxies `/api`, `/ws` and `/media` to the backend. In production
+the Go binary serves the built app itself (`WEB_DIR`, `internal/platform/spa`;
+[ADR 0013](adr/0013-spa-served-by-go-with-meta.md)): files from `dist/`, and `index.html` for every
+other URL so client-side routes survive a reload. Without SSR, link previews and crawlers still
+see each auction: for `/auctions/{id}` the handler writes the car's title, a one-line
+description, the canonical URL and Open Graph tags (`og:image` = the main photo) into `<head>`
+before sending `index.html` (an unknown auction is a 404 with `noindex`). `/sitemap.xml` lists the
+static pages and every public auction; `/robots.txt` points at it and keeps crawlers out of
+private pages. Absolute URLs come from `PUBLIC_URL`.
+
+### 7.7 Testing
+
+- **Unit and component tests** (Vitest, Testing Library, jsdom) next to the code; the API is
+  mocked with MSW (`src/testing/mocks`), including the WebSocket (`ws.link`, `live.broadcast`).
+- **Smoke e2e** (`e2e/`, Playwright, phone + desktop projects): the Vite dev server with `/api`
+  mocked by `page.route`.
+- **Full-stack e2e** (`e2e/stack/`, `playwright.stack.config.ts`, `make test-e2e-stack`): the
+  built app served by the real backend (`WEB_DIR`) on Postgres (`bidding_e2e`) and Mailpit,
+  at both viewports. One test walks the MVP loop: a seller signs up (codes from Mailpit's API and
+  `GET /api/dev/sms/latest`), lists a car with VIN autofill and five generated photos, an admin
+  (made with `POST /api/dev/users/admin`) approves it, `POST /api/dev/auctions/{id}/fast-forward`
+  starts it, a buyer signs up and bids (BidSheet on the phone, BidPanel on the desktop), the next
+  fast-forward ends it, and the buyer sees "Won" and the deal page while the seller sees "sold".
+  It also checks the injected Open Graph tags. The `/api/dev/*` hooks are registered only outside
+  production. Each simulated user sends its own `X-Forwarded-For` (believed from loopback,
+  `TRUSTED_PROXIES`), so per-IP rate limits apply per user as they would in reality.
+
+### 7.8 Pages
 
 Auctions page (`app/routes/home.tsx`): the list tab and filters are read from and written to the
 URL (`features/search/utils/search-params.ts`), so the URL is the only filter state. The search
@@ -411,8 +509,12 @@ _Stub._
 
 ## 9. Deployment
 
-_Stub._ Development: `docker-compose.yml` (Postgres, Mailpit, backend). Production: Caddy as
-reverse proxy in front of the backend, which serves the built SPA (planned).
+_Stub._ Development: `docker-compose.yml` (Postgres, Mailpit, Adminer, backend, and the Vite dev
+server for the app). Production: Caddy as reverse proxy (TLS) in front of one backend
+container, which serves the built SPA from `WEB_DIR` (§7.6) along with `/api`, `/ws` and `/media`,
+so Caddy forwards every path to it. Production config needs `PUBLIC_URL` (absolute links in
+meta tags, sitemap and robots.txt; startup fails without it). The development hooks under
+`/api/dev/*` are never registered with `APP_ENV=production`.
 
 Uploaded photos live on the backend's disk (`MEDIA_DIR`; in docker-compose the named volume
 `media` mounted at `/data/media`, owned by the image's non-root user) and are served by the

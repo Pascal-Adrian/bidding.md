@@ -486,3 +486,38 @@ func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) 
 	}
 	return items, nil
 }
+
+const sitemapAuctions = `-- name: SitemapAuctions :many
+SELECT a.id, a.updated_at
+FROM auctions a
+WHERE a.state <> 'cancelled'
+ORDER BY a.updated_at DESC
+LIMIT $1
+`
+
+type SitemapAuctionsRow struct {
+	ID        pgtype.UUID
+	UpdatedAt pgtype.Timestamptz
+}
+
+// sitemap.xml: every public auction page (the same rule as GetAuctionView: not cancelled),
+// most recently changed first, at most @max_rows.
+func (q *Queries) SitemapAuctions(ctx context.Context, maxRows int32) ([]SitemapAuctionsRow, error) {
+	rows, err := q.db.Query(ctx, sitemapAuctions, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SitemapAuctionsRow
+	for rows.Next() {
+		var i SitemapAuctionsRow
+		if err := rows.Scan(&i.ID, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

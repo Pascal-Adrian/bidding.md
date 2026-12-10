@@ -32,7 +32,7 @@ WHERE auctions.listing_id = @listing_id;
 
 -- name: UpdateAuction :exec
 UPDATE auctions
-SET state = @state, ends_at = @ends_at, buyer_id = @buyer_id, price_minor = @price_minor,
+SET state = @state, starts_at = @starts_at, ends_at = @ends_at, buyer_id = @buyer_id, price_minor = @price_minor,
     reserve_met = @reserve_met, has_bids = @has_bids, offer_minor = @offer_minor,
     offer_by = @offer_by, deadline_at = @deadline_at, updated_at = now()
 WHERE id = @id;

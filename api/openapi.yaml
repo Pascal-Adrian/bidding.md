@@ -4,6 +4,10 @@ openapi: 3.1.0
 info:
   title: bidding.md API
   version: 0.1.0
+  description: |
+    The JSON API under /api. Outside it the same binary serves /ws (live updates), /media
+    (uploaded photos), /sitemap.xml and /robots.txt, and, when WEB_DIR is set, the built web
+    app for every other URL (index.html with the page's title and Open Graph tags).
 servers:
   - url: /api
     description: Every path below is served under /api (same origin as the web app)
@@ -1068,6 +1072,89 @@ paths:
           description: Unknown provider (code unknown_provider)
         "409":
           description: The mock provider has no pending charge with this ID (code payment_not_pending)
+  /dev/sms/latest:
+    get:
+      summary: "Development only: the last SMS sent to a number"
+      description: |
+        Not registered when APP_ENV=production. There is no SMS provider yet: the mock writes
+        each message to the log, and in development also keeps the last one per number, so the
+        end-to-end tests can read a phone verification code.
+      operationId: devLatestSMS
+      tags: [dev]
+      parameters:
+        - name: phone
+          in: query
+          required: true
+          description: The number in E.164 form, as the API stores it (send "+" as %2B)
+          schema: { type: string, example: "+37369123456" }
+      responses:
+        "200":
+          description: The last message
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [to, text]
+                properties:
+                  to: { type: string }
+                  text: { type: string }
+              example: { to: "+37369123456", text: "bidding.md code: 123456. Valid 15 min." }
+        "404":
+          description: No SMS was sent to this number since the backend started (code not_found)
+  /dev/users/admin:
+    post:
+      summary: "Development only: make a user an admin"
+      description: |
+        Not registered when APP_ENV=production. There is no screen for roles yet. Sessions read
+        the role on every request, so the user's next request is an admin's.
+      operationId: devMakeAdmin
+      tags: [dev]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "204":
+          description: The user is an admin
+        "400":
+          description: "Body is not {\"email\": \"…\"} (code bad_request)"
+        "404":
+          description: No user with this email (code not_found)
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /dev/auctions/{auctionID}/fast-forward:
+    parameters:
+      - name: auctionID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: "Development only: move the auction's next deadline to now"
+      description: |
+        Not registered when APP_ENV=production. A scheduled auction starts now; an active or
+        extended one ends now and is settled, with the same transitions and events as on time
+        (so an auction with a winning bid goes to awaiting_completion and its order is created).
+      operationId: devFastForwardAuction
+      tags: [dev]
+      responses:
+        "200":
+          description: The auction's new state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: { type: string }
+              example: { state: active }
+        "404":
+          description: No such auction (code not_found)
+        "409":
+          description: The auction is neither scheduled nor running (code invalid_state)
   /threads:
     get:
       summary: The caller's deal threads (as buyer or seller)

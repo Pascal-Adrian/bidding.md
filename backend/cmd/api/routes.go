@@ -43,6 +43,14 @@ type routerDeps struct {
 	// DevPayments plays the customer at the mock payment providers
 	// (POST /api/dev/payments/{provider}/{ref}/complete). Nil in production: not registered.
 	DevPayments http.Handler
+	// Dev is the development-only test hooks under /api/dev (latest SMS, make admin, move an
+	// auction's deadline to now). Nil in production: not registered.
+	Dev *devHandler
+	// SEO: GET /sitemap.xml and GET /robots.txt (always), and the built SPA (WEB_DIR) for every
+	// other URL, with the page's meta tags. Web is nil when WEB_DIR is empty (Vite serves the app).
+	Sitemap http.Handler
+	Robots  http.Handler
+	Web     http.Handler
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
@@ -198,6 +206,9 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 		})
 		listingRoutes(r, deps)
 		meRoutes(r, deps)
+		if deps.Dev != nil {
+			devRoutes(r, deps.Dev)
+		}
 	})
 
 	// Live auction updates. Outside /api and its Timeout groups (see above). Public: anyone
@@ -207,6 +218,17 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 
 	// Uploaded photos. Outside /api: static files, cached by browsers, no API timeout.
 	r.Handle(mediaURLPrefix+"/*", http.StripPrefix(mediaURLPrefix, deps.Media))
+
+	// Search engines and link previews. The SPA catch-all comes last: chi tries /api, /ws and
+	// /media first (more specific), so an unknown /api/… path stays a JSON-less 404 of the API.
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.Timeout(apiTimeout))
+		r.Get("/sitemap.xml", deps.Sitemap.ServeHTTP)
+		r.Get("/robots.txt", deps.Robots.ServeHTTP)
+		if deps.Web != nil {
+			r.Handle("/*", deps.Web)
+		}
+	})
 
 	return r
 }

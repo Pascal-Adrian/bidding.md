@@ -570,6 +570,7 @@
   "complete.contact.buyer": "Buyer",
   "complete.contact.note": "Contact details are visible only to the two of you.",
   "complete.fee.title": "Platform fee: {{amount}}",
+  "complete.fee.titleNoAmount": "Platform fee",
   "complete.fee.body": "Pay the buyer fee to see each other’s phone and email. The money for the car goes to the seller directly.",
   "complete.fee.continue": "Continue to payment",
   "complete.fee.failed": "The payment didn’t go through. Try again or choose another provider.",

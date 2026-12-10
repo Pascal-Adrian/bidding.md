@@ -234,6 +234,15 @@ type Repository interface {
 	MyBids(ctx context.Context, userID string) ([]MyBid, error)
 	// MyCars returns sellerID's listings (at most 200), newest first.
 	MyCars(ctx context.Context, sellerID string) ([]MyCar, error)
+	// PublicAuctions returns the auctions with a public page (at most limit), most recently
+	// changed first, for sitemap.xml.
+	PublicAuctions(ctx context.Context, limit int) ([]PublicAuction, error)
+}
+
+// PublicAuction is one auction page in sitemap.xml.
+type PublicAuction struct {
+	ID        string
+	UpdatedAt time.Time
 }
 
 // ValidationError maps query parameter names to problems.

@@ -253,14 +253,15 @@ func (q *Queries) ListAuctionsDue(ctx context.Context, before pgtype.Timestamptz
 
 const updateAuction = `-- name: UpdateAuction :exec
 UPDATE auctions
-SET state = $1, ends_at = $2, buyer_id = $3, price_minor = $4,
-    reserve_met = $5, has_bids = $6, offer_minor = $7,
-    offer_by = $8, deadline_at = $9, updated_at = now()
-WHERE id = $10
+SET state = $1, starts_at = $2, ends_at = $3, buyer_id = $4, price_minor = $5,
+    reserve_met = $6, has_bids = $7, offer_minor = $8,
+    offer_by = $9, deadline_at = $10, updated_at = now()
+WHERE id = $11
 `
 
 type UpdateAuctionParams struct {
 	State      AuctionState
+	StartsAt   pgtype.Timestamptz
 	EndsAt     pgtype.Timestamptz
 	BuyerID    pgtype.UUID
 	PriceMinor pgtype.Int8
@@ -275,6 +276,7 @@ type UpdateAuctionParams struct {
 func (q *Queries) UpdateAuction(ctx context.Context, arg UpdateAuctionParams) error {
 	_, err := q.db.Exec(ctx, updateAuction,
 		arg.State,
+		arg.StartsAt,
 		arg.EndsAt,
 		arg.BuyerID,
 		arg.PriceMinor,

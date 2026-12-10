@@ -26,6 +26,9 @@ import { t, type MessageKey } from '@/lib/i18n'
 // saved draft or rejected listing (/sell/<id>). It loads the listing, then hands it to the form.
 export function SellPage({ listingId }: { listingId?: string }) {
   const { data, error, isLoading } = useGetListingQuery(listingId ?? skipToken)
+  // Set by a successful submit. It lives here, not in SellForm: the submit refetches the
+  // listing, now pending_review, and the guard below then replaces the form.
+  const [submitted, setSubmitted] = useState(false)
 
   let blocked: MessageKey | undefined
   if (listingId && isLoading) blocked = 'sell.loading'
@@ -38,14 +41,18 @@ export function SellPage({ listingId }: { listingId?: string }) {
           <ArrowLeft className="size-5.5" aria-hidden />
         </Link>
         <h1 className="text-[28px] leading-tight font-extrabold tracking-[-0.03em]">{t('sell.title')}</h1>
-        {blocked ? (
+        {submitted ? (
+          <div className="mt-6">
+            <SellDone />
+          </div>
+        ) : blocked ? (
           <p role={blocked === 'sell.loading' ? 'status' : 'alert'} className="mt-6 text-ink-2">
             {t(blocked)}
           </p>
         ) : (
           // The same element before and after the first save (/sell → /sell/<id>), so the form
           // keeps its step and values when the URL changes.
-          <SellForm initial={data} />
+          <SellForm initial={data} onSubmitted={() => setSubmitted(true)} />
         )}
     </div>
   )
@@ -101,7 +108,7 @@ function firstStep(l: CarListing | undefined): StepIndex {
 // SellForm runs the four steps. Each step is its own react-hook-form + zod form; this keeps the
 // values between steps and does the saving. A draft is stored from the price step on (the API
 // needs a price), photos upload to it as they are picked, and every later Continue saves again.
-function SellForm({ initial }: { initial?: CarListing }) {
+function SellForm({ initial, onSubmitted }: { initial?: CarListing; onSubmitted: () => void }) {
   const navigate = useNavigate()
   const [now] = useState(() => new Date())
   const [step, setStep] = useState<StepIndex>(() => firstStep(initial))
@@ -110,7 +117,6 @@ function SellForm({ initial }: { initial?: CarListing }) {
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<string>()
   const [error, setError] = useState<string>()
-  const [done, setDone] = useState(false)
 
   const { data: listing } = useGetListingQuery(id ?? skipToken)
   const { data: rates } = useGetRatesQuery()
@@ -162,21 +168,13 @@ function SellForm({ initial }: { initial?: CarListing }) {
     setError(undefined)
     try {
       await submitListing(id).unwrap()
-      setDone(true)
+      onSubmitted()
       window.scrollTo({ top: 0 })
     } catch (e) {
       setError(errorText(e))
     } finally {
       setBusy(false)
     }
-  }
-
-  if (done) {
-    return (
-      <div className="mt-6">
-        <SellDone />
-      </div>
-    )
   }
 
   const shared = { busy, status, error }

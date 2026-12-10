@@ -88,6 +88,13 @@ package search {
   interface Repository <<interface>> {
     +Search(ctx, f Filters) ([]Card, int, error)
     +Auction(ctx, auctionID string) (AuctionView, error)
+    +MyBids(ctx, userID string) ([]MyBid, error)
+    +MyCars(ctx, sellerID string) ([]MyCar, error)
+    +PublicAuctions(ctx, limit int) ([]PublicAuction, error)
+  }
+  class PublicAuction {
+    +ID string
+    +UpdatedAt time.Time
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -97,6 +104,9 @@ package search {
     -store storage.Storage
     +Search(ctx, f Filters) (Results, error)
     +Auction(ctx, auctionID string) (AuctionView, error)
+    +MyBids(ctx, userID string) ([]MyBid, error)
+    +MyCars(ctx, sellerID string) ([]MyCar, error)
+    +PublicAuctions(ctx, limit int) ([]PublicAuction, error)
   }
   class Handler {
     -svc *Service

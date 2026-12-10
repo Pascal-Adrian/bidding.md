@@ -53,6 +53,7 @@ package user {
     +DeleteSession(ctx, tokenHash []byte) error
     +DeleteUserSessions(ctx, userID string) error
     +SuspendUser(ctx, userID string, until time.Time) error
+    +SetRole(ctx, email string, role Role) error
     +DeleteExpiredSessions(ctx, now time.Time) (int64, error)
     +SaveVerificationCode(ctx, c VerificationCode) error
     +UseVerificationAttempt(ctx, userID string, ch Channel, maxAttempts int, now time.Time) (VerificationCode, error)
@@ -78,6 +79,7 @@ package user {
     -hashParams argonParams
     +NewService(repo, events, mailer, smsSender, logger) *Service
     +Register(ctx, req RegisterRequest) (Login, error)
+    +GrantAdmin(ctx, email string) error
     +Login(ctx, req LoginRequest) (Login, error)
     +Logout(ctx, token string) error
     +Authenticate(ctx, token string) (User, error)

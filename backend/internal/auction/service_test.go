@@ -235,6 +235,66 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 }
 
+// TestFastForward: the development hook starts a scheduled auction now, then ends a running one
+// now (settled like on time: the reserve is met, so AwaitingCompletion), storing both times;
+// any later state refuses.
+func TestFastForward(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	s := seed(t, tx)
+	repo := NewPostgresRepository(tx)
+	bus := &recordingBus{}
+	bid := Outcome{HighBidderID: s.bidderID, HighBid: money.Money{Amount: seededReserve, Currency: money.EUR}}
+	svc := NewService(repo, fixedBid{o: bid}, bus, discardLogger())
+
+	starts := time.Date(2027, 1, 10, 16, 0, 0, 0, time.UTC)
+	if _, err := repo.Create(ctx, s.listingID, starts, starts.Add(7*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	a, err := repo.ByListing(ctx, s.listingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.Details().ID
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+
+	steps := []struct {
+		name       string
+		wantState  StateName
+		wantEvents []string
+		wantErr    error
+	}{
+		{"start now", StateActive, []string{"auction.started"}, nil},
+		{"end now", StateAwaitingCompletion, []string{"auction.ended", "auction.won"}, nil},
+		{"nothing left to skip", "", nil, ErrInvalidTransition},
+	}
+	for _, st := range steps {
+		now = now.Add(time.Minute)
+		got, err := svc.FastForward(ctx, id)
+		if !errors.Is(err, st.wantErr) {
+			t.Fatalf("%s: err %v, want %v", st.name, err, st.wantErr)
+		}
+		if got != st.wantState {
+			t.Errorf("%s: state %s, want %s", st.name, got, st.wantState)
+		}
+		if names := bus.take(); !slices.Equal(names, st.wantEvents) {
+			t.Errorf("%s: events %v, want %v", st.name, names, st.wantEvents)
+		}
+	}
+	d, err := repo.ByListing(ctx, s.listingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := now.Add(-2*time.Minute), now.Add(-time.Minute)
+	if dd := d.Details(); !dd.StartsAt.Equal(start) || !dd.EndsAt.Equal(end) {
+		t.Errorf("stored window %s – %s, want %s – %s", dd.StartsAt, dd.EndsAt, start, end)
+	}
+	if _, err := svc.FastForward(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("FastForward(unknown): %v, want ErrNotFound", err)
+	}
+}
+
 // TestServiceBuyNow: an early bid is saved even though it records no event (HasBids), and then
 // buy-now is refused; on a fresh auction buy-now sells at once and the end timer does nothing.
 func TestServiceBuyNow(t *testing.T) {

@@ -111,6 +111,9 @@ type Repository interface {
 	// SuspendUser suspends the user until until, keeping a running suspension that ends later;
 	// ErrNotFound for an unknown user.
 	SuspendUser(ctx context.Context, userID string, until time.Time) error
+	// SetRole gives the user with this (normalized) email the role; ErrNotFound for no such
+	// user (or a deleted one).
+	SetRole(ctx context.Context, email string, role Role) error
 	// DeleteExpiredSessions removes sessions that expired at or before now; returns how many.
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error)
 

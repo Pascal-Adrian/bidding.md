@@ -175,3 +175,12 @@ LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
 WHERE l.seller_id = @seller_id
 ORDER BY l.created_at DESC
 LIMIT 200;
+
+-- name: SitemapAuctions :many
+-- sitemap.xml: every public auction page (the same rule as GetAuctionView: not cancelled),
+-- most recently changed first, at most @max_rows.
+SELECT a.id, a.updated_at
+FROM auctions a
+WHERE a.state <> 'cancelled'
+ORDER BY a.updated_at DESC
+LIMIT @max_rows;

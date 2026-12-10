@@ -19,10 +19,13 @@ export type Order = {
   completedAt?: string
   cancelledAt?: string
   overdueAt?: string
+  // The seller gets only the status. The buyer gets amount + currency once a charge exists
+  // (pending, paid…) and quoteEur (EUR minor units) while unpaid or failed.
   fee: {
     status: 'unpaid' | 'pending' | 'paid' | 'failed' | 'refunded'
-    amount: number
-    currency: Currency
+    amount?: number
+    currency?: Currency
+    quoteEur?: number
     provider?: FeeProvider
     redirectUrl?: string
   }

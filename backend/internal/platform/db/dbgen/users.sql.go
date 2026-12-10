@@ -81,6 +81,24 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 	return i, err
 }
 
+const setUserRole = `-- name: SetUserRole :execrows
+UPDATE users SET role = $1 WHERE email = $2 AND deleted_at IS NULL
+`
+
+type SetUserRoleParams struct {
+	Role  UserRole
+	Email string
+}
+
+// Development only (POST /api/dev/users/admin): there is no admin screen for roles yet.
+func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setUserRole, arg.Role, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const suspendUser = `-- name: SuspendUser :execrows
 UPDATE users SET suspended_until = GREATEST(suspended_until, $1::timestamptz) WHERE id = $2
 `

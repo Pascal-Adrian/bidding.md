@@ -64,6 +64,10 @@ func (emptyCatalogRepo) ListCategories(context.Context) ([]catalog.CategoryRecor
 // emptySearchRepo finds nothing: no listing matches, no auction exists.
 type emptySearchRepo struct{}
 
+func (emptySearchRepo) PublicAuctions(context.Context, int) ([]search.PublicAuction, error) {
+	return nil, nil
+}
+
 func (emptySearchRepo) Search(context.Context, search.Filters) ([]search.Card, int, error) {
 	return nil, 0, nil
 }
@@ -81,13 +85,16 @@ func testDeps() routerDeps {
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
 	catalogSvc := catalog.NewService(emptyCatalogRepo{}, nil, nil, discard)
 	usersHandler := user.NewHandler(svc, discard, true)
+	searchSvc := search.NewService(emptySearchRepo{}, nil)
 	return routerDeps{
 		DB:            okPinger{},
 		Users:         usersHandler,
 		Account:       user.NewAccountHandler(user.NewAccountService(svc, nil, nil), usersHandler),
 		Catalog:       catalog.NewHandler(catalogSvc, discard),
 		Vehicles:      vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
-		Search:        search.NewHandler(search.NewService(emptySearchRepo{}, nil), discard),
+		Search:        search.NewHandler(searchSvc, discard),
+		Sitemap:       sitemap(searchSvc, "https://auto.bidding.md", discard),
+		Robots:        robots("https://auto.bidding.md"),
 		Bidding:       bidding.NewHandler(nil, discard),
 		Notifications: notification.NewHandler(nil, discard),
 		Media:         http.NotFoundHandler(),
@@ -175,6 +182,12 @@ func TestRoutes(t *testing.T) {
 		{name: "POST confirm without session", method: http.MethodPost, path: "/api/orders/abc/confirm", wantStatus: http.StatusUnauthorized},
 		{name: "payment webhook is public (verification answers)", method: http.MethodPost, path: "/api/payments/visa/webhook", wantStatus: http.StatusBadRequest},
 		{name: "dev payments not registered without a handler", method: http.MethodPost, path: "/api/dev/payments/maib/x/complete", wantStatus: http.StatusNotFound},
+		{name: "dev SMS hook not registered without a handler", method: http.MethodGet, path: "/api/dev/sms/latest?phone=%2B37369123456", wantStatus: http.StatusNotFound},
+		{name: "dev admin hook not registered without a handler", method: http.MethodPost, path: "/api/dev/users/admin", wantStatus: http.StatusNotFound},
+		{name: "dev fast-forward not registered without a handler", method: http.MethodPost, path: "/api/dev/auctions/x/fast-forward", wantStatus: http.StatusNotFound},
+		{name: "GET /sitemap.xml", method: http.MethodGet, path: "/sitemap.xml", wantStatus: http.StatusOK},
+		{name: "GET /robots.txt", method: http.MethodGet, path: "/robots.txt", wantStatus: http.StatusOK},
+		{name: "no SPA without WEB_DIR", method: http.MethodGet, path: "/auctions/abc", wantStatus: http.StatusNotFound},
 		{name: "GET /ws without upgrade", method: http.MethodGet, path: "/ws", wantStatus: http.StatusUpgradeRequired},
 		{name: "ws only outside /api", method: http.MethodGet, path: "/api/ws", wantStatus: http.StatusNotFound},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},

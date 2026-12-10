@@ -168,11 +168,16 @@ function FeeBlock({ order }: { order: Order }) {
   if (fee.status === 'paid' || order.status === 'cancelled' || order.status === 'completed') {
     return null
   }
-  const amount = formatAmount({ amountMinor: fee.amount, currency: fee.currency })
-
   if (order.role === 'seller') {
     return <p className="text-sm text-ink-2">{t('complete.fee.sellerWaits')}</p>
   }
+  // The charged amount once there is a charge, else the EUR quote (absent without rates).
+  const amount =
+    fee.amount !== undefined && fee.currency
+      ? formatAmount({ amountMinor: fee.amount, currency: fee.currency })
+      : fee.quoteEur !== undefined
+        ? formatAmount({ amountMinor: fee.quoteEur, currency: 'EUR' })
+        : undefined
 
   const pay = async (provider: FeeProvider) => {
     try {
@@ -187,7 +192,7 @@ function FeeBlock({ order }: { order: Order }) {
 
   return (
     <div className="space-y-2.5">
-      <p className="font-bold">{t('complete.fee.title', { amount })}</p>
+      <p className="font-bold">{amount ? t('complete.fee.title', { amount }) : t('complete.fee.titleNoAmount')}</p>
       <p className="text-sm text-muted">{t('complete.fee.body')}</p>
       {fee.status === 'pending' && fee.redirectUrl ? (
         <Button asChild className="w-full">

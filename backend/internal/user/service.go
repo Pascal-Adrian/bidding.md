@@ -68,6 +68,13 @@ type Login struct {
 	ExpiresAt time.Time
 }
 
+// GrantAdmin makes the user with this email an admin (a moderator). Only the development hook
+// POST /api/dev/users/admin calls it: there is no screen for roles yet. ErrNotFound for no such
+// user. Sessions read the role on every request, so it applies at once.
+func (s *Service) GrantAdmin(ctx context.Context, email string) error {
+	return s.repo.SetRole(ctx, normalizeEmail(email), RoleAdmin)
+}
+
 // Register creates an account with role "user", logs it in and publishes UserRegistered.
 // Errors: ValidationError, ErrEmailTaken.
 func (s *Service) Register(ctx context.Context, req RegisterRequest) (Login, error) {

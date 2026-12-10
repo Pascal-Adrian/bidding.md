@@ -75,6 +75,8 @@ function fakeBackend(fake: Fake, submitError?: { status: number; code: string })
         return HttpResponse.json({ error: { code: submitError.code, message: 'refused' } }, { status: submitError.status })
       }
       fake.submitted = true
+      // Like the API: the listing is in review now, and the refetch after the submit says so.
+      fake.listing = { ...fake.listing!, status: 'pending_review' }
       return HttpResponse.json({ id: 'l1', status: 'pending_review' })
     }),
   )

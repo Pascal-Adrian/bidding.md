@@ -79,11 +79,20 @@ describe('DealPage', () => {
   })
 
   it('asks the buyer to pay the fee before the contacts show', async () => {
-    serve(order({ status: 'awaiting_fee', fee: { status: 'unpaid', amount: 43_800, currency: 'EUR' }, contact: null }))
+    // As the API sends it: no charge yet, so only the EUR quote.
+    serve(order({ status: 'awaiting_fee', fee: { status: 'unpaid', quoteEur: 43_800 }, contact: null }))
     renderPage()
     expect(await screen.findByText('Platform fee: €438')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: en['complete.fee.provider.maib'] })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: en['complete.call'] })).not.toBeInTheDocument()
+  })
+
+  it('shows the seller a waiting note while the buyer fee is unpaid', async () => {
+    // The seller's order carries only the fee's status.
+    serve(order({ role: 'seller', status: 'awaiting_fee', fee: { status: 'unpaid' }, contact: null }))
+    renderPage()
+    expect(await screen.findByRole('heading', { name: en['complete.soldTitle'] })).toBeInTheDocument()
+    expect(screen.getByText(en['complete.fee.sellerWaits'])).toBeInTheDocument()
   })
 
   it('sends a message, reports the other side’s, and shows a live one', async () => {

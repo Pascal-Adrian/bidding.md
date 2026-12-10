@@ -13,7 +13,8 @@ Go 1.27+, Node 26 LTS + pnpm 10 (pinned for Volta in `web/package.json`), Docker
 make dev       # postgres + mailpit + adminer, apply migrations, run backend + web (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
 make test      # go test -race ./... + web unit tests (Vitest)
-make test-e2e  # Playwright smoke tests (web)
+make test-e2e  # Playwright smoke tests (web, /api mocked)
+make test-e2e-stack  # Playwright full stack: register → list → approve → bid → win (phone + desktop)
 make lint      # go vet + ESLint
 make gen       # regenerate sqlc code (backend/db/queries -> internal/platform/db/dbgen)
 make migrate   # apply goose migrations to $(DATABASE_URL)
@@ -132,8 +133,16 @@ s.onmessage = (e) => console.log(JSON.parse(e.data))
 s.onopen = () => s.send(JSON.stringify({ type: 'subscribe', topic: 'auction:<auctionId>' }))
 ```
 
-Make a user an admin (no endpoint does this yet):
-`docker compose exec postgres psql -U bidding -d bidding -c "UPDATE users SET role = 'admin' WHERE email = 'ana@example.md';"`
+Development hooks (`/api/dev/*`, never registered with `APP_ENV=production`; see
+`api/openapi.yaml`), for demos and the full-stack e2e tests:
+- `GET /api/dev/sms/latest?phone=%2B37369123456` — the last SMS (phone code) sent to a number.
+- `POST /api/dev/users/admin` `{"email":"ana@example.md"}` — make a user an admin.
+- `POST /api/dev/auctions/{id}/fast-forward` — a scheduled auction starts now; a running one ends now.
+- `POST /api/dev/payments/{provider}/{ref}/complete` `{"paid":true}` — play the customer at a mock payment provider.
+
+Serving the built app from the backend (as in production): `cd web && pnpm run build`, then run
+the backend with `WEB_DIR=../web/apps/auto/dist`. Auction pages then carry their title,
+description and Open Graph tags in the HTML; `/sitemap.xml` and `/robots.txt` are always served.
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request: `go vet` +
 `go test -race` (with a Postgres 16 service, `DATABASE_URL` set) and `pnpm run lint` + `pnpm run test`.
@@ -174,6 +183,11 @@ Vitest reuses that file, so unit tests run through the compiler too.
   `server.use(...)`. A request without a handler fails the test.
 - **e2e tests** live in `apps/auto/e2e/` and mock `/api` with `page.route`, so no backend is
   needed. First time only: `pnpm --filter @bidding/auto exec playwright install chromium`.
+- **Full-stack e2e tests** live in `apps/auto/e2e/stack/` (`playwright.stack.config.ts`):
+  `make test-e2e-stack` starts Postgres and Mailpit, creates and migrates a separate
+  `bidding_e2e` database, builds the app and runs the Go backend on port 8090 serving it
+  (`WEB_DIR`). Codes come from Mailpit's API and the dev SMS hook; every simulated user sends its
+  own `X-Forwarded-For`, so per-IP rate limits apply per user.
 - **UI strings** live in `apps/auto/src/locales/en.json` and are read with `t('key')` from
   `src/lib/i18n.ts` (i18next). A key that isn't in `en.json` fails `pnpm run typecheck`.
   Placeholders use `{{name}}`: `t('timer.days', { count: 4 })`. Prices go through
@@ -222,3 +236,5 @@ every report and slide target).
 | `MEDIA_DIR` | `./data/media` | directory for uploaded listing photos (created if missing; `/data/media` volume in docker-compose), served at `/media/*` |
 | `BNM_URL` | `https://www.bnm.md/en/official_exchange_rates` | BNM's official exchange-rate XML endpoint (the backend adds `?get_xml=1&date=DD.MM.YYYY`); point it at a local server to work offline |
 | `RATES_TTL` | `1h` | Go duration; how long fetched exchange rates are reused before BNM is asked again |
+| `WEB_DIR` | _(empty)_ | the built SPA (`web/apps/auto/dist`); when set the backend serves it, with each auction page's meta tags in `index.html`. Empty: not served (Vite serves the app in development) |
+| `PUBLIC_URL` | `http://localhost:8080` in development; **required** in production | the site's address without a trailing slash (`https://auto.bidding.md`), for absolute links in Open Graph tags, `sitemap.xml` and `robots.txt` |
