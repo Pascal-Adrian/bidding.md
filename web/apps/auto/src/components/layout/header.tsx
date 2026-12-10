@@ -37,9 +37,6 @@ export function Header({ account, hasUnread = false, tabs, onOpenFilters, filter
             <Link to="/" className="font-bold text-ink">
               {t('nav.auctions')}
             </Link>
-            <Link to="/results" className="hover:text-accent">
-              {t('nav.results')}
-            </Link>
             <Link to="/how-it-works" className="hover:text-accent">
               {t('nav.howItWorks')}
             </Link>

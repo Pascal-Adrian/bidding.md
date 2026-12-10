@@ -65,4 +65,15 @@ export const router = createBrowserRouter([
     lazy: async () => ({ Component: (await import('@/app/routes/legal')).PrivacyRoute }),
     ErrorBoundary: MainErrorFallback,
   },
+  {
+    path: '/how-it-works',
+    lazy: async () => ({ Component: (await import('@/app/routes/how-it-works')).HowItWorksRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    // Any other URL: a "Page not found" page, not the error boundary.
+    path: '*',
+    lazy: async () => ({ Component: (await import('@/app/routes/not-found')).NotFoundRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
 ])

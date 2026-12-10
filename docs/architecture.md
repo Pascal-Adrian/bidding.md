@@ -271,7 +271,7 @@ content-hashed `assets/*`). Mobile first: base classes are the 390 px phone, `md
 
 ```
 src/app/        router, routes/ (pages compose features), provider.tsx, store.ts, hooks/
-src/features/   auth · search · auction · sell-car · activity · notifications · deals · account · legal · health
+src/features/   auth · search · auction · sell-car · activity · notifications · deals · account · legal · how-it-works · health
                 each: api/ components/ hooks/ types/ utils/
 src/components/ src/hooks/ src/lib/ src/config/ src/locales/ …   shared
 web/packages/api   @bidding/api — the base createApi
@@ -357,6 +357,10 @@ private pages. Absolute URLs come from `PUBLIC_URL`.
   `TRUSTED_PROXIES`), so per-IP rate limits apply per user as they would in reality.
 
 ### 7.8 Pages
+
+Header links: Auctions (`/`; results are its Results tab, not a separate link), How it works
+(`/how-it-works`, `features/how-it-works`: short numbered steps for buyers and sellers). Any other
+URL gets `app/routes/not-found.tsx` ("Page not found", route `*`) instead of the error boundary.
 
 Auctions page (`app/routes/home.tsx`): the list tab and filters are read from and written to the
 URL (`features/search/utils/search-params.ts`), so the URL is the only filter state. The search
