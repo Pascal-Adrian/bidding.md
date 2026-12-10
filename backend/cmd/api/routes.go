@@ -170,9 +170,10 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(apiTimeout))
 			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
-			r.Get("/categories", deps.Catalog.Categories) // public, read-only
-			r.Get("/search", deps.Search.Search)          // public, read-only
-			r.Get("/rates", deps.Rates.ServeHTTP)         // public: official exchange rates
+			r.Get("/categories", deps.Catalog.Categories)       // public, read-only
+			r.Get("/search", deps.Search.Search)                // public, read-only
+			r.Get("/auctions/{auctionID}", deps.Search.Auction) // public auction page, read-only
+			r.Get("/rates", deps.Rates.ServeHTTP)               // public: official exchange rates
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)
@@ -262,17 +263,20 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 	})
 }
 
-// bidRoutes registers /api/auctions/{auctionID}/bids (logged-in users). Placing and retracting
-// are limited per user ID; the limits run after RequireAuth, which puts the ID in the context.
+// bidRoutes registers /api/auctions/{auctionID}/bids. The history is public (OptionalAuth: a
+// logged-in caller's own bids are marked); placing and retracting need RequireAuth and are
+// limited per user ID (the limits run after RequireAuth, which puts the ID in the context).
 func bidRoutes(r chi.Router, deps routerDeps) {
 	r.Route("/auctions/{auctionID}/bids", func(r chi.Router) {
-		r.Use(deps.Users.RequireAuth)
-		r.Get("/", deps.Bidding.History)
-		r.With(
-			middleware.AllowContentType("application/json"),
-			auth.LimitByUser(bidUserLimit, bidUserWindow),
-		).Post("/", deps.Bidding.PlaceBid)
-		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
+		r.With(deps.Users.OptionalAuth).Get("/", deps.Bidding.History)
+		r.Group(func(r chi.Router) {
+			r.Use(deps.Users.RequireAuth)
+			r.With(
+				middleware.AllowContentType("application/json"),
+				auth.LimitByUser(bidUserLimit, bidUserWindow),
+			).Post("/", deps.Bidding.PlaceBid)
+			r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
+		})
 	})
 }
 

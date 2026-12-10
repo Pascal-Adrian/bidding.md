@@ -9,6 +9,11 @@ export const router = createBrowserRouter([
     ErrorBoundary: MainErrorFallback,
   },
   {
+    path: '/auctions/:auctionId',
+    lazy: async () => ({ Component: (await import('@/app/routes/auction')).AuctionRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
     path: '/login',
     lazy: async () => ({ Component: (await import('@/app/routes/auth/login')).LoginRoute }),
     ErrorBoundary: MainErrorFallback,

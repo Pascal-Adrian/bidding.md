@@ -6,7 +6,8 @@ export type SearchStatus = 'live' | 'ending_today' | 'upcoming' | 'results'
 // SearchCard is one listing of GET /api/search (api/openapi.yaml SearchCard):
 // what the ListingCard shows. Times are ISO strings; amounts are minor units.
 export type SearchCard = {
-  id: string
+  id: string // the listing
+  auctionId: string | null // the auction page; null for a moment after approval
   type: 'english_auction' | 'reserve_auction' | 'buy_it_now'
   title: string
   highlights: string

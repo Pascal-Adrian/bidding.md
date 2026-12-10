@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react'
 import { Link } from 'react-router'
 import { Car, Clock, Heart } from 'lucide-react'
 import { Skeleton } from '@bidding/ui/components/skeleton'
@@ -39,15 +40,16 @@ const badge = 'flex h-8.5 items-center rounded-lg px-2.5 leading-none text-white
 
 // ListingCard (docs/design.md §4): photo with the timer, watch and price badges, then title
 // (+ "No reserve" tag), seller highlights and location. Same component on every breakpoint;
-// the grid around it changes. Photo and text both link to the auction page.
+// the grid around it changes. Photo and text both link to the auction page (once it exists).
 export function ListingCard({ card, now, rates, watched = false, onToggleWatch }: ListingCardProps) {
-  const href = `/auctions/${card.id}`
+  // A listing approved a moment ago has no auction yet: nothing to open.
+  const href = card.auctionId ? `/auctions/${card.auctionId}` : undefined
   const timer = cardTimer(card, now)
 
   return (
     <article>
       <div className="relative">
-        <Link
+        <MaybeLink
           to={href}
           aria-label={card.title}
           tabIndex={-1}
@@ -58,7 +60,7 @@ export function ListingCard({ card, now, rates, watched = false, onToggleWatch }
           ) : (
             <Car className="size-11 text-muted/60" strokeWidth={1.4} aria-hidden />
           )}
-        </Link>
+        </MaybeLink>
 
         <span
           data-tone={timer.tone}
@@ -94,7 +96,7 @@ export function ListingCard({ card, now, rates, watched = false, onToggleWatch }
         </span>
       </div>
 
-      <Link to={href} className="flex flex-col gap-0.5 pt-2.5 hover:text-inherit">
+      <MaybeLink to={href} className="flex flex-col gap-0.5 pt-2.5 hover:text-inherit">
         <span className="flex flex-wrap items-center gap-2">
           <span className="text-[17px] font-bold tracking-[-0.01em] lg:text-base">{card.title}</span>
           {card.noReserve && (
@@ -105,9 +107,21 @@ export function ListingCard({ card, now, rates, watched = false, onToggleWatch }
         </span>
         {card.highlights && <span className="text-[15px] text-ink-2">{card.highlights}</span>}
         <span className="text-[13px] text-muted">{formatLocation(card.region, card.sector)}</span>
-      </Link>
+      </MaybeLink>
     </article>
   )
+}
+
+// MaybeLink is a Link when there is somewhere to go, else a plain block with the same look.
+function MaybeLink({ to, children, ...props }: Omit<ComponentProps<typeof Link>, 'to'> & { to?: string }) {
+  if (to) {
+    return (
+      <Link to={to} {...props}>
+        {children}
+      </Link>
+    )
+  }
+  return <div className={props.className}>{children}</div>
 }
 
 // ListingCardSkeleton has the card's shape while the list loads.

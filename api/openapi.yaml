@@ -96,14 +96,18 @@ paths:
       description: |
         Filters, sort and paging in the query string; a filter left out doesn't filter. List
         filters take repeated or comma-separated values (`fuel=diesel&fuel=lpg` or
-        `fuel=diesel,lpg`); unknown values match nothing. Prices are compared in EUR: USD
-        and MDL listings are converted (placeholder rates until the BNM exchange-rate adapter
-        exists). Unknown query parameters are ignored.
+        `fuel=diesel,lpg`); unknown values match nothing. Unknown query parameters are ignored.
 
-        **Until the auction module exists:** every approved listing is `upcoming`; `live`,
-        `ending_today` and `results` return no items; `ending_soonest` orders by approval time
-        (approved first = auctioned first); `startsAt` / `endsAt` are null and `price` is the
-        start price.
+        Prices are compared in EUR on the card price: the standing high bid, else the start
+        price. USD and MDL listings are converted at the rate stored with the listing (its EUR
+        start price; placeholder rates for now), and a bid is scaled by the same rate.
+
+        Each listing's tab comes from its auction: `upcoming` (scheduled, or approved a moment
+        ago and its auction not created yet: then `auctionId`, `startsAt` and `endsAt` are
+        null), `live` (running; includes `ending_today`: running and ending before the next
+        midnight in Europe/Chisinau) and `results` (every state after the end). Cancelled
+        auctions are never listed. `ending_soonest` orders running auctions by end, then
+        upcoming ones by start, then results, the latest ended first.
       operationId: searchListings
       tags: [search]
       parameters:
@@ -123,7 +127,7 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [live, ending_today, upcoming, results] }
-          description: List tab; left out = every approved listing
+          description: List tab (live includes ending_today); left out = every approved listing
         - name: sort
           in: query
           schema: { type: string, enum: [ending_soonest, newest, price_asc, price_desc, year_desc, mileage_asc], default: ending_soonest }
@@ -488,6 +492,28 @@ paths:
         "404": { $ref: "#/components/responses/ListingNotFound" }
         "409": { $ref: "#/components/responses/NotPendingReview" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+  /auctions/{auctionID}:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    get:
+      summary: The public auction page (read side)
+      description: |
+        Public. The auction with its car, photos and the bids in short, read by the search
+        read side (ADR 0001). The hidden reserve is never sent: only whether there is one
+        (`noReserve`) and whether the standing high bid reaches it (`reserveMet`; after the end,
+        the auction's recorded result). The VIN is masked after its 11th character. Bids
+        themselves (bidder numbers, minimum next bid) come from `GET /auctions/{auctionID}/bids`;
+        live changes from `/ws` (topic `auction:<id>`). Cancelled auctions answer 404.
+      operationId: getAuction
+      tags: [auctions]
+      responses:
+        "200":
+          description: The auction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuctionView"
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
   /auctions/{auctionID}/bids:
     parameters:
       - $ref: "#/components/parameters/AuctionID"
@@ -499,9 +525,11 @@ paths:
         caller's own bids. `minimumBid` is the smallest bid the auction accepts now: the start
         price before the first standing bid, then the high bid plus the category's increment
         (cars: €100 below €50,000). Read without the auction's lock, so it can be a moment old.
+        Public: without a session (or with an invalid one) every bid has `mine: false`.
       operationId: getBidHistory
       tags: [bidding]
       security:
+        - {}
         - sessionCookie: []
       responses:
         "200":
@@ -510,7 +538,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BidHistory"
-        "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/AuctionNotFound" }
     post:
       summary: Place a bid (PlaceBid command); publishes BidPlaced
@@ -2333,24 +2360,87 @@ components:
         createdAt: { type: string, format: date-time }
         startsAt: { type: string, format: date-time, description: "Auction window: the seller's proposal, the confirmed one once approved; absent if none" }
         endsAt: { type: string, format: date-time }
+    AuctionView:
+      type: object
+      description: The public auction page (docs/design.md §4 Auction page). Amounts are minor units of `currency`.
+      required: [id, listingId, phase, startsAt, endsAt, type, title, description, currency, startPrice, buyNowPrice, car, photos, seller, highBid, noReserve, reserveMet, bidCount, bidderCount]
+      properties:
+        id: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        phase:
+          type: string
+          enum: [upcoming, live, ended]
+          description: "upcoming = scheduled; live = active or extended (anti-sniping); ended = every state after the end"
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: Moves later with each anti-sniping extension }
+        type: { $ref: "#/components/schemas/ListingType" }
+        title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
+        description: { type: string }
+        currency: { $ref: "#/components/schemas/Currency" }
+        startPrice: { type: integer, format: int64 }
+        buyNowPrice: { type: [integer, "null"], format: int64 }
+        car:
+          type: object
+          required: [make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, steering, vin, region, sector, highlights]
+          properties:
+            make: { type: string }
+            model: { type: string }
+            year: { type: integer }
+            mileageKm: { type: integer }
+            fuel: { type: string, enum: [petrol, diesel, lpg, hybrid, plug_in_hybrid, electric] }
+            gearbox: { type: string, enum: [manual, automatic] }
+            drivetrain: { type: string, enum: [fwd, rwd, awd] }
+            body: { type: string, description: "The listing's category name", example: Sedan }
+            engineCc: { type: integer, description: 0 for electric }
+            powerHp: { type: integer }
+            color: { type: string }
+            steering: { type: string, enum: [left, right] }
+            vin: { type: string, example: "WVWZZZ3CZJE••••••", description: First 11 characters, the rest masked }
+            region: { type: string, example: chisinau }
+            sector: { type: string, example: botanica }
+            highlights: { type: string }
+        photos:
+          type: array
+          description: In order; the first is the main photo
+          items:
+            type: object
+            required: [url, width, height]
+            properties:
+              url: { type: string }
+              width: { type: integer }
+              height: { type: integer }
+        seller:
+          type: object
+          description: Users have no public name; the page shows the seller's verification
+          required: [emailVerified, phoneVerified, memberSince]
+          properties:
+            emailVerified: { type: boolean }
+            phoneVerified: { type: boolean }
+            memberSince: { type: string, format: date-time }
+        highBid: { type: [integer, "null"], format: int64, description: The standing high bid; null without one }
+        noReserve: { type: boolean }
+        reserveMet: { type: boolean, description: "The high bid reaches the hidden reserve; false when there is no reserve" }
+        bidCount: { type: integer, description: Standing (not retracted) bids }
+        bidderCount: { type: integer, description: Distinct bidders with a standing bid }
     SearchCard:
       type: object
       description: What the ListingCard (docs/design.md) shows.
-      required: [id, type, title, highlights, region, sector, photoUrl, status, startsAt, endsAt, price, currency, priceEur, priceIsBid, noReserve]
+      required: [id, auctionId, type, title, highlights, region, sector, photoUrl, status, startsAt, endsAt, price, currency, priceEur, priceIsBid, noReserve]
       properties:
-        id: { type: string, format: uuid }
+        id: { type: string, format: uuid, description: The listing }
+        auctionId: { type: string, format: uuid, nullable: true, description: "The auction page is /auctions/{auctionId}; null for a moment after approval" }
         type: { $ref: "#/components/schemas/ListingType" }
         title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
         highlights: { type: string, example: "2.0 TDI, DSG, full service history, one owner" }
         region: { type: string, example: chisinau }
         sector: { type: string, example: botanica }
         photoUrl: { type: string, nullable: true, description: Main photo (position 0) }
-        status: { type: string, enum: [live, ending_today, upcoming, results] }
+        status: { type: string, enum: [live, ending_today, upcoming, results], description: "The listing's tab; ending_today when it is live and ends today" }
         startsAt: { type: string, format: date-time, nullable: true }
         endsAt: { type: string, format: date-time, nullable: true }
         price: { type: integer, format: int64, description: "Minor units of currency: the current bid, else the start price, else the buy-now price" }
         currency: { $ref: "#/components/schemas/Currency" }
-        priceEur: { type: integer, format: int64, description: price in EUR minor units }
+        priceEur: { type: integer, format: int64, description: "price in EUR minor units, at the listing's stored rate" }
         priceIsBid: { type: boolean, description: price is the current bid }
         noReserve: { type: boolean }
     ErrorResponse:

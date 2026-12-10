@@ -11,6 +11,7 @@ const rates = { mdlPerEur: 19.5, mdlPerUsd: 17.9 }
 
 const live: SearchCard = {
   id: 'a1b2',
+  auctionId: 'c3d4',
   type: 'reserve_auction',
   title: '2018 Volkswagen Passat B8 Variant',
   highlights: '2.0 TDI, DSG, full service history, one owner',
@@ -95,10 +96,16 @@ describe('ListingCard', () => {
   it('links photo and text to the auction and shows highlights and location', () => {
     renderCard()
     for (const link of screen.getAllByRole('link', { hidden: true })) {
-      expect(link).toHaveAttribute('href', '/auctions/a1b2')
+      expect(link).toHaveAttribute('href', '/auctions/c3d4')
     }
     expect(screen.getByText(live.highlights)).toBeInTheDocument()
     expect(screen.getByText('Chișinău, Botanica')).toBeInTheDocument()
+  })
+
+  it('has no links while the auction does not exist yet', () => {
+    renderCard({ card: { ...live, auctionId: null } })
+    expect(screen.queryAllByRole('link', { hidden: true })).toHaveLength(0)
+    expect(screen.getByText(live.title)).toBeInTheDocument()
   })
 
   it('hides the watch button without a handler', () => {

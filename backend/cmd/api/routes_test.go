@@ -61,6 +61,17 @@ func (emptyCatalogRepo) ListCategories(context.Context) ([]catalog.CategoryRecor
 	return nil, nil
 }
 
+// emptySearchRepo finds nothing: no listing matches, no auction exists.
+type emptySearchRepo struct{}
+
+func (emptySearchRepo) Search(context.Context, search.Filters) ([]search.Card, int, error) {
+	return nil, 0, nil
+}
+
+func (emptySearchRepo) Auction(context.Context, string) (search.AuctionView, error) {
+	return search.AuctionView{}, search.ErrNotFound
+}
+
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
@@ -70,7 +81,7 @@ func testDeps() routerDeps {
 		Users:         user.NewHandler(svc, discard, true),
 		Catalog:       catalog.NewHandler(catalogSvc, discard),
 		Vehicles:      vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
-		Search:        search.NewHandler(search.NewService(nil, nil), discard),
+		Search:        search.NewHandler(search.NewService(emptySearchRepo{}, nil), discard),
 		Bidding:       bidding.NewHandler(nil, discard),
 		Notifications: notification.NewHandler(nil, discard),
 		Media:         http.NotFoundHandler(),
@@ -145,7 +156,8 @@ func TestRoutes(t *testing.T) {
 		{name: "POST deal accept without session", method: http.MethodPost, path: "/api/auctions/abc/deal/accept", wantStatus: http.StatusUnauthorized},
 		{name: "POST deal decline without session", method: http.MethodPost, path: "/api/auctions/abc/deal/decline", wantStatus: http.StatusUnauthorized},
 		{name: "POST order back-out without session", method: http.MethodPost, path: "/api/orders/abc/back-out", wantStatus: http.StatusUnauthorized},
-		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "GET bids is public", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusNotFound}, // reaches the handler: no such auction
+		{name: "GET /api/auctions/{id} is public", method: http.MethodGet, path: "/api/auctions/abc", wantStatus: http.StatusNotFound},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
 		{name: "GET notifications without session", method: http.MethodGet, path: "/api/notifications", wantStatus: http.StatusUnauthorized},

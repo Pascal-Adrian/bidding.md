@@ -2,9 +2,11 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
@@ -37,6 +39,7 @@ func (r *PostgresRepository) Search(ctx context.Context, f Filters) ([]Card, int
 		Regions:     nonNil(f.Regions),
 		Sector:      optionalText(f.Sector),
 		NoReserve:   f.NoReserve,
+		Status:      string(f.Status), // "" = every tab
 		Sort:        string(f.Sort),
 		PageOffset:  int32((f.Page - 1) * f.PageSize), // bounded by MaxPage × MaxPageSize
 		PageSize:    int32(f.PageSize),
@@ -70,19 +73,91 @@ func (r *PostgresRepository) Search(ctx context.Context, f Filters) ([]Card, int
 }
 
 func toCard(row dbgen.SearchListingsRow) Card {
-	return Card{
+	c := Card{
 		ID:         row.ID.String(),
 		Type:       string(row.Type),
 		Title:      row.Title,
 		Highlights: row.Highlights,
 		Region:     row.Region,
 		Sector:     row.Sector,
-		PhotoKey:   row.PhotoKey.String,       // "" when the listing has no photo (NULL)
-		Status:     StatusUpcoming,            // until auctions exist: approved, waiting for its auction
+		PhotoKey:   row.PhotoKey.String, // "" when the listing has no photo (NULL)
+		Status:     Status(row.Status),
 		Price:      row.StartPriceMinor.Int64, // every listing type is an auction with a start price
 		Currency:   string(row.Currency),
-		PriceEUR:   row.PriceEurMinor,
+		PriceEUR:   row.PriceEur,
 		NoReserve:  row.Type != dbgen.ListingTypeReserveAuction, // buy-it-now never has a reserve
+	}
+	if row.AuctionID.Valid {
+		c.AuctionID = row.AuctionID.String()
+		starts, ends := row.StartsAt.Time, row.EndsAt.Time
+		c.StartsAt, c.EndsAt = &starts, &ends
+	}
+	if row.HighBidMinor > 0 {
+		c.Price, c.PriceIsBid = row.HighBidMinor, true
+	}
+	return c
+}
+
+func (r *PostgresRepository) Auction(ctx context.Context, auctionID string) (AuctionView, error) {
+	var id pgtype.UUID
+	if err := id.Scan(auctionID); err != nil {
+		return AuctionView{}, ErrNotFound // not a UUID: can't be an auction
+	}
+	row, err := r.q.GetAuctionView(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AuctionView{}, ErrNotFound
+	}
+	if err != nil {
+		return AuctionView{}, fmt.Errorf("search: auction: %w", err)
+	}
+	photos, err := r.q.ListPhotos(ctx, row.ListingID)
+	if err != nil {
+		return AuctionView{}, fmt.Errorf("search: auction photos: %w", err)
+	}
+
+	v := AuctionView{
+		ID:          row.ID.String(),
+		ListingID:   row.ListingID.String(),
+		Phase:       phaseOf(row.State),
+		StartsAt:    row.StartsAt.Time,
+		EndsAt:      row.EndsAt.Time,
+		Type:        string(row.Type),
+		Title:       row.Title,
+		Description: row.Description,
+		Currency:    string(row.Currency),
+		StartPrice:  row.StartPriceMinor.Int64,
+		BuyNowPrice: row.BuyNowMinor.Int64, // 0 when NULL
+		Car: CarSpecs{
+			Make: row.Make, Model: row.Model, Year: int(row.Year), MileageKm: int(row.MileageKm),
+			Fuel: string(row.Fuel), Gearbox: string(row.Gearbox), Drivetrain: string(row.Drivetrain),
+			Body: row.Body, Color: string(row.Color), EngineCC: int(row.EngineCc), PowerHP: int(row.PowerHp),
+			Steering: string(row.Steering), VIN: row.Vin, Region: row.Region, Sector: row.Sector,
+			Highlights: row.Highlights,
+		},
+		Photos: make([]Photo, len(photos)),
+		Seller: Seller{EmailVerified: row.SellerEmailVerified, PhoneVerified: row.SellerPhoneVerified,
+			Since: row.SellerSince.Time},
+		HighBid:     row.HighBidMinor,
+		HasReserve:  row.HasReserve,
+		ReserveMet:  row.ReserveMet,
+		BidCount:    int(row.BidCount),
+		BidderCount: int(row.BidderCount),
+	}
+	for i, p := range photos {
+		v.Photos[i] = Photo{Key: p.StorageKey, Width: int(p.Width), Height: int(p.Height)}
+	}
+	return v, nil
+}
+
+// phaseOf folds the auction module's states into the three public phases.
+func phaseOf(s dbgen.AuctionState) Phase {
+	switch s {
+	case dbgen.AuctionStateScheduled:
+		return PhaseUpcoming
+	case dbgen.AuctionStateActive, dbgen.AuctionStateExtended:
+		return PhaseLive
+	default:
+		return PhaseEnded
 	}
 }
 

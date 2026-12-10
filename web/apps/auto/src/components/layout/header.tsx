@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Form, Link } from 'react-router'
 import { Bell, Search, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@bidding/ui/components/button'
+import { cn } from '@bidding/ui/lib/utils'
 import { Wordmark } from '@/components/layout/wordmark'
 import { t } from '@/lib/i18n'
 
@@ -15,6 +16,7 @@ export type HeaderProps = {
   onOpenFilters?: () => void
   // Desktop's inline dropdown filters, on the right of the tabs (they hide themselves below lg).
   filters?: ReactNode
+  className?: string
 }
 
 // Header (docs/design.md §4 Header). One row of elements that wraps differently:
@@ -22,9 +24,9 @@ export type HeaderProps = {
 //             then the tabs;
 //   tablet  — wordmark, search (flex-1), "Sell", bell, avatar in one 68 px row;
 //   desktop — adds the nav after the wordmark and says "Sell your car"; 72 px, max-width 1280.
-export function Header({ account, hasUnread = false, tabs, onOpenFilters, filters }: HeaderProps) {
+export function Header({ account, hasUnread = false, tabs, onOpenFilters, filters, className }: HeaderProps) {
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-bg md:border-b-0">
+    <header className={cn('sticky top-0 z-40 border-b border-line bg-bg md:border-b-0', className)}>
       <div className="md:border-b md:border-line">
         <div className="mx-auto flex max-w-320 flex-wrap items-center gap-x-4 gap-y-2.5 px-4 pt-1.5 pb-2.5 md:h-17 md:flex-nowrap md:py-0 md:px-6 lg:h-18 lg:gap-8 lg:px-8">
           <Link to="/" aria-label={t('brand.home')} className="flex h-11 flex-1 items-center md:flex-none">

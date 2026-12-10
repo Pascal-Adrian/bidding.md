@@ -57,3 +57,18 @@ export function formatPrice(money: Money, rates: Rates): { eur: string; mdl: str
   const eurMinor = toEurMinor(money, rates)
   return { eur: formatEur(eurMinor), mdl: formatMdlApprox(eurMinor, rates) }
 }
+
+const wholeFormats: Record<Currency, Intl.NumberFormat> = {
+  EUR: eurFormat,
+  USD: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }),
+  MDL: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'MDL', currencyDisplay: 'code', maximumFractionDigits: 0 }),
+}
+
+// formatAmount formats an amount in its own currency, whole units: "€14,700", "$15,000",
+// "MDL 284,700". Bids are placed in the listing's currency, so bid inputs use it.
+export function formatAmount({ amountMinor, currency }: Money): string {
+  return wholeFormats[currency].format(Math.round(amountMinor / 100))
+}
+
+// CURRENCY_SYMBOL is the prefix of a bid input.
+export const CURRENCY_SYMBOL: Record<Currency, string> = { EUR: '€', USD: '$', MDL: 'MDL' }

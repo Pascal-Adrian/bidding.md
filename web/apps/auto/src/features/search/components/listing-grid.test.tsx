@@ -12,6 +12,7 @@ import { renderWithProviders } from '@/testing/test-utils'
 function card(n: number): SearchCard {
   return {
     id: `id-${n}`,
+    auctionId: `auction-${n}`,
     type: 'english_auction',
     title: `Car ${n}`,
     highlights: '',

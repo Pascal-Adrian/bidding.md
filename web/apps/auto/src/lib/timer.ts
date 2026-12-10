@@ -76,3 +76,23 @@ export function formatTimer({ startsAt, endsAt, now, compact = false }: TimerInp
   }
   return { text: t('timer.days', { count: days }), tone: 'dark', clock: false }
 }
+
+const agoFormat = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+
+// formatAgo is how long ago something happened, for bid rows: "now", "3 minutes ago",
+// "2 hours ago", "yesterday".
+export function formatAgo(date: Date, now: Date): string {
+  const seconds = Math.round((date.getTime() - now.getTime()) / SECOND)
+  if (seconds > -45) {
+    return agoFormat.format(0, 'second')
+  }
+  const minutes = Math.round(seconds / 60)
+  if (minutes > -60) {
+    return agoFormat.format(minutes, 'minute')
+  }
+  const hours = Math.round(minutes / 60)
+  if (hours > -24) {
+    return agoFormat.format(hours, 'hour')
+  }
+  return agoFormat.format(Math.round(hours / 24), 'day')
+}

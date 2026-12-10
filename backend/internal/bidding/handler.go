@@ -19,7 +19,8 @@ import (
 
 // Handler serves /api/auctions/{auctionID}/bids. It is the Command pattern's Client: it turns
 // a request into a PlaceBid or RetractBid and hands it to the invoker (Service.Execute).
-// Every route needs RequireAuth; placing a bid is also rate-limited per user (routes.go).
+// Placing and retracting need RequireAuth and are rate-limited per user; the history is public
+// (OptionalAuth) and marks the caller's own bids when there is a caller (routes.go).
 type Handler struct {
 	svc    *Service
 	logger *slog.Logger
@@ -139,12 +140,10 @@ func (h *Handler) RetractBid(w http.ResponseWriter, r *http.Request) {
 }
 
 // History handles GET /api/auctions/{auctionID}/bids: 200 with the bids (newest first), the
-// high bid and the minimum next bid.
+// high bid and the minimum next bid. Public: anonymous callers see the same bidder numbers,
+// with no bid marked as theirs.
 func (h *Handler) History(w http.ResponseWriter, r *http.Request) {
-	id, ok := identity(w, r)
-	if !ok {
-		return
-	}
+	id, _ := auth.FromContext(r.Context()) // zero Identity (UserID "") when anonymous
 	hist, err := h.svc.History(r.Context(), chi.URLParam(r, "auctionID"))
 	if err != nil {
 		h.writeError(w, r, err)
@@ -161,7 +160,7 @@ func toHistoryResponse(h History, callerID string) historyResponse {
 		}
 	}
 	view := func(b Bid) bidResponse {
-		return bidResponse{ID: b.ID, BidderNumber: numbers[b.BidderID], Mine: b.BidderID == callerID,
+		return bidResponse{ID: b.ID, BidderNumber: numbers[b.BidderID], Mine: callerID != "" && b.BidderID == callerID,
 			Amount: b.Amount.Amount, PlacedAt: b.PlacedAt, RetractedAt: b.RetractedAt}
 	}
 	resp := historyResponse{AuctionID: h.AuctionID, Currency: string(h.Currency),
