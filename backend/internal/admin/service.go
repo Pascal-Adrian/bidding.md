@@ -59,10 +59,14 @@ func (s *Service) Deals(ctx context.Context) ([]Deal, error) {
 	return deals, nil
 }
 
-// dealStatus picks the deal's chip. A finished deal is resolved whatever happened before; an
-// open one shows what needs a moderator first (a report, then a missed deadline).
+// dealStatus picks the deal's chip. A buyer who backed out waits for a moderator (second chance
+// or close) even though their thread is already closed: the auction keeps them as its buyer
+// until then. Otherwise a finished deal is resolved whatever happened before; an open one shows
+// what needs a moderator first (a report, then a missed deadline).
 func dealStatus(d Deal) DealStatus {
 	switch {
+	case d.AuctionState == "buyer_backed_out" && d.CurrentBuyer:
+		return DealBackedOut
 	case !d.ClosedAt.IsZero() || !d.CurrentBuyer:
 		return DealResolved
 	case d.AuctionState == "sold" || d.AuctionState == "unsold" || d.AuctionState == "relisted":

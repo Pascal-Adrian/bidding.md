@@ -17,12 +17,13 @@ export const dealChip: Record<DealStatus, { label: MessageKey; kind: ChipKind }>
   reported: { label: 'admin.deal.status.reported', kind: 'dark' },
   overdue: { label: 'admin.deal.status.overdue', kind: 'dark' },
   negotiation: { label: 'admin.deal.status.negotiation', kind: 'neutral' },
+  backed_out: { label: 'admin.deal.status.backed_out', kind: 'dark' },
   resolved: { label: 'admin.deal.status.resolved', kind: 'soft' },
 }
 
 // needsModerator: the deals counted in the "Finished auctions · N" tab.
 export function needsModerator(d: AdminDeal): boolean {
-  return d.status === 'reported' || d.status === 'overdue'
+  return d.status === 'reported' || d.status === 'overdue' || d.status === 'backed_out'
 }
 
 // personName is how moderators see a user: the display name, or the email until one is set.

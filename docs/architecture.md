@@ -51,7 +51,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
 | `internal/platform/auth` | Caller identity in the request context (`Identity`: user ID, role, `Verified` = email and phone verified; `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
-| `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown; `Retry` for subscribers whose work must not be lost to a passing error (delivery is at most once); `SubscribeEvery` for a subscriber that gets every event, whatever its name (the admin event log) | implemented |
+| `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown; `Retry` for subscribers whose work must not be lost to a passing error (delivery is at most once); `SubscribeEvery` for a subscriber that gets every event, whatever its name (the admin event log; never makes `Publish` wait: a full queue drops the event for it) | implemented |
 | `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen; `Outbox` (development only) wraps a `Sender` and keeps the last message per number for `GET /api/dev/sms/latest` | implemented (mock only) |
 | `internal/platform/spa` | Serves the built SPA from this binary (`WEB_DIR`): its files (hashed `/assets/*` cached for a year), 404 for a missing file, and `index.html` for every page URL with the page's `<title>`, description, canonical link and Open Graph tags written into `<head>` (`html/template` escaping) from a `MetaFunc`; `ErrNotFound` → 404 + `noindex`. `WriteSitemap` (`encoding/xml`). `cmd/api/seo.go` adapts the search read side to it (auction pages, `/sitemap.xml`, `/robots.txt`); [ADR 0013](adr/0013-spa-served-by-go-with-meta.md) | implemented |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
@@ -106,7 +106,9 @@ subscribers. On shutdown the bus refuses new events and drains the queues (bound
 notifications and live updates, not for state that must survive (that is written to Postgres by
 the publishing module before it publishes). A full queue makes `Publish` wait (back-pressure)
 until the caller's context ends, after it has queued the event for every subscriber with room,
-so one slow subscriber never delays the others. Handlers that do slow I/O (`notification`)
+so one slow subscriber never delays the others. The exception is a `SubscribeEvery` subscriber
+(the event log): it watches the whole app, so it never holds up a publisher; an event that finds
+its queue full is dropped for it, with a warning. Handlers that do slow I/O (`notification`)
 return quickly and do it in the background, so their queue doesn't fill.
 
 **Conventions.** An event is a Go struct declared in the publishing module's `events.go`, passed

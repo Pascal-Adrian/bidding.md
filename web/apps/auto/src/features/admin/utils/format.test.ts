@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { eventDetails, formatLogTime, initials, personName } from '@/features/admin/utils/format'
+import type { AdminDeal, DealStatus } from '@/features/admin/types/admin'
+import {
+  eventDetails,
+  formatLogTime,
+  initials,
+  needsModerator,
+  personName,
+} from '@/features/admin/utils/format'
 
 describe('admin format', () => {
+  it('counts reported, overdue and backed-out deals as needing a moderator', () => {
+    const counted = (status: DealStatus) => needsModerator({ status } as AdminDeal)
+    expect(['reported', 'overdue', 'backed_out'].every((s) => counted(s as DealStatus))).toBe(true)
+    expect(['in_progress', 'negotiation', 'resolved'].some((s) => counted(s as DealStatus))).toBe(false)
+  })
+
   it('shortens IDs, formats times and drops zero values in event details', () => {
     const details = eventDetails({
       id: 1,

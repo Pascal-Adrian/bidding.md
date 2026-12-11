@@ -78,6 +78,7 @@ const (
 	DealReported    DealStatus = "reported"    // a party reported a message
 	DealOverdue     DealStatus = "overdue"     // not completed 7 days after the win
 	DealNegotiation DealStatus = "negotiation" // reserve not met, or a second-chance offer open
+	DealBackedOut   DealStatus = "backed_out"  // the buyer backed out; a moderator offers a second chance or closes
 	DealResolved    DealStatus = "resolved"    // sold, unsold, or this buyer is out of the deal
 )
 
@@ -139,7 +140,7 @@ type User struct {
 	SuspendedUntil time.Time // zero = never suspended
 	Purchases      int       // completed
 	Sales          int       // completed
-	BackedOut      int       // orders cancelled because they backed out as the buyer
+	BackedOut      int       // auctions they backed out of as the buyer (auction_backouts)
 }
 
 // Suspended reports whether the user is suspended at now.

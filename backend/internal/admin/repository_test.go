@@ -146,6 +146,29 @@ func TestPostgresRepository(t *testing.T) {
 	if err != nil || total != 1 || len(users) != 1 || users[0].ID != buyer || users[0].Name != "Andrei" {
 		t.Fatalf("Users: %+v, %d, %v", users, total, err)
 	}
+	// A cancelled order alone (a moderator closed the deal for the seller's fault) is not a
+	// back-out; a row in auction_backouts is.
+	backedOut := func() int {
+		t.Helper()
+		users, _, err := repo.Users(ctx, UserFilter{Query: "admin-andrei-" + tag, Page: 1, PageSize: 10})
+		if err != nil || len(users) != 1 {
+			t.Fatalf("Users: %+v, %v", users, err)
+		}
+		return users[0].BackedOut
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = 'cancelled', cancelled_at = $2 WHERE auction_id = $1`, auctionID, at); err != nil {
+		t.Fatal(err)
+	}
+	if n := backedOut(); n != 0 {
+		t.Errorf("BackedOut with only a cancelled order = %d, want 0", n)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO auction_backouts (auction_id, buyer_id, by_moderator, backed_out_at)
+		VALUES ($1, $2, false, $3)`, auctionID, buyer, at); err != nil {
+		t.Fatal(err)
+	}
+	if n := backedOut(); n != 1 {
+		t.Errorf("BackedOut after a back-out = %d, want 1", n)
+	}
 	if none, total, err := repo.Users(ctx, UserFilter{Query: "admin_andrei", Page: 1, PageSize: 10}); err != nil || total != 0 || len(none) != 0 {
 		t.Errorf("escaped underscore matched: %+v, %d, %v", none, total, err)
 	}

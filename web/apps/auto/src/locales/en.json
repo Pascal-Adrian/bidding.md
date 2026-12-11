@@ -740,6 +740,7 @@
   "admin.deal.status.reported": "Reported",
   "admin.deal.status.overdue": "Overdue",
   "admin.deal.status.negotiation": "Negotiation",
+  "admin.deal.status.backed_out": "Buyer backed out",
   "admin.deal.status.resolved": "Resolved",
   "admin.deal.reports_one": "{{count}} report",
   "admin.deal.reports_other": "{{count}} reports",

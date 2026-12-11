@@ -87,7 +87,8 @@ note bottom of InProcessBus
   SubscribeAll: one subscription under several
   event names (one queue, one order); closed once via all.
   SubscribeEvery: a subscription in every that gets
-  all events, whatever the name (admin event log).
+  all events, whatever the name (admin event log);
+  no back-pressure: a full queue drops the event for it.
   Shutdown: closed = true → wait publishers →
   close queues → wait workers (drain).
 end note

@@ -181,6 +181,11 @@ func TestDealStatus(t *testing.T) {
 		{"unsold", func(d *Deal) { d.AuctionState = "unsold" }, DealResolved},
 		{"thread closed", func(d *Deal) { d.ClosedAt = now }, DealResolved},
 		{"buyer replaced", func(d *Deal) { d.CurrentBuyer = false }, DealResolved},
+		{"buyer backed out, thread closed", func(d *Deal) { d.AuctionState, d.ClosedAt = "buyer_backed_out", now }, DealBackedOut},
+		{"backed out beats reported", func(d *Deal) { d.AuctionState, d.Reports = "buyer_backed_out", 1 }, DealBackedOut},
+		{"another buyer's thread while backed out", func(d *Deal) {
+			d.AuctionState, d.CurrentBuyer, d.ClosedAt = "buyer_backed_out", false, now
+		}, DealResolved},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -42,7 +42,13 @@ export type QueueItem = {
   checks: ReviewCheck[]
 }
 
-export type DealStatus = 'in_progress' | 'reported' | 'overdue' | 'negotiation' | 'resolved'
+export type DealStatus =
+  | 'in_progress'
+  | 'reported'
+  | 'overdue'
+  | 'negotiation'
+  | 'backed_out'
+  | 'resolved'
 
 export type DealParty = { id: string; email: string; name: string; steps: number }
 

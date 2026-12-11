@@ -338,7 +338,7 @@ SELECT u.id, u.email, u.display_name, u.role, u.created_at, u.email_verified_at,
        u.phone_verified_at, u.suspended_until,
        (SELECT count(*) FROM orders o WHERE o.buyer_id = u.id AND o.status = 'completed')::bigint AS purchases,
        (SELECT count(*) FROM orders o WHERE o.seller_id = u.id AND o.status = 'completed')::bigint AS sales,
-       (SELECT count(*) FROM orders o WHERE o.buyer_id = u.id AND o.status = 'cancelled')::bigint AS backed_out,
+       (SELECT count(*) FROM auction_backouts ab WHERE ab.buyer_id = u.id)::bigint AS backed_out,
        count(*) OVER () AS total
 FROM users u
 WHERE u.deleted_at IS NULL
@@ -372,7 +372,8 @@ type AdminUsersRow struct {
 
 // Accounts (deleted ones left out), newest first, one page, optionally filtered by words in
 // the email or display name (LIKE-escaped by the caller), with their deal history: completed
-// purchases and sales, and orders cancelled because they backed out as the buyer.
+// purchases and sales, and the auctions they backed out of as the buyer (auction_backouts; not
+// cancelled orders, which also come from a moderator closing the deal for the seller's fault).
 func (q *Queries) AdminUsers(ctx context.Context, arg AdminUsersParams) ([]AdminUsersRow, error) {
 	rows, err := q.db.Query(ctx, adminUsers, arg.Query, arg.PageOffset, arg.PageSize)
 	if err != nil {

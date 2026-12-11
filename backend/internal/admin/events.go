@@ -47,7 +47,9 @@ var notLogged = map[string]bool{
 
 // SubscribeEventLog writes every published event (but notLogged) to the event log, as JSON.
 // A failed write is retried briefly (eventbus.Retry) and then given up: the log is a record
-// for moderators, not something other work depends on.
+// for moderators, not something other work depends on. While it retries, events that find its
+// queue full are dropped from the log (SubscribeEvery never makes Publish wait), so a slow
+// database can't hold up bids, the scheduler or checkout through it.
 func (s *Service) SubscribeEventLog(bus eventbus.Subscriber) error {
 	return bus.SubscribeEvery("admin.event_log", s.logEvent)
 }

@@ -1254,8 +1254,10 @@ for c := range h.topics[topic] {
 
 **An observer of everything.** The admin event log must see events that don't exist yet, so it
 can't list names. `SubscribeEvery` attaches one subscription to a separate list (`every`), and
-`Publish` notifies `slices.Concat(subs[name], every)`: same queue, order and back-pressure as any
-other subscriber. `Subscribe`, `SubscribeAll` and `SubscribeEvery` share one helper, `add`, which
+`Publish` notifies `slices.Concat(subs[name], every)`: same queue and order as any other
+subscriber, but no back-pressure: an observer of the whole app must never hold up a publisher
+(a retrying event-log write would otherwise stall bids and the scheduler), so an event that finds
+its queue full is dropped for it (`subscription.dropWhenFull`) with a warning. `Subscribe`, `SubscribeAll` and `SubscribeEvery` share one helper, `add`, which
 takes the "where to register" step as a closure, so validation and starting the goroutine are
 written once.
 
@@ -1284,7 +1286,8 @@ through the real router. Deal threads: `TestSubscribe` (`backend/internal/messag
 — one auction's events, published in order on a real bus, open, keep, close and flag the right
 threads; `TestPush` and `TestAllowTopic` — new messages reach `thread:<id>`, which only the
 thread's parties and moderators may join (`TestHub_AllowTopicSeesRequestValues` in the hub);
-`TestRetry` (`eventbus/retry_test.go`). Observer of everything: `TestSubscribeEveryGetsAllEvents`
+`TestRetry` (`eventbus/retry_test.go`). Observer of everything: `TestSubscribeEveryGetsAllEvents`,
+`TestSubscribeEveryNeverBlocksPublish` (a stuck subscriber loses events, `Publish` never waits)
 and `TestSubscribeEveryValidation` (`eventbus_test.go`); `TestSubscribeEventLog`
 (`backend/internal/admin/service_test.go`) — events published on a real bus reach the event log;
 `TestEventLog` — each is stored as JSON, chat messages left out.

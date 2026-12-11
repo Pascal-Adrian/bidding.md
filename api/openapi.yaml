@@ -1403,8 +1403,9 @@ paths:
       description: |
         Every deal thread (one per auction and buyer), newest first (at most 200), with the car,
         both parties and their checklist progress, the auction's state and price, and a status
-        for the list's chip: resolved (sold, unsold, relisted, the thread closed or its buyer
-        replaced), else reported (a message was reported), else overdue (7-day deadline
+        for the list's chip: backed_out (the auction's buyer backed out and waits for a moderator's
+        second chance or close, even though the thread is closed), else resolved (sold, unsold,
+        relisted, the thread closed or its buyer replaced), else reported (a message was reported), else overdue (7-day deadline
         passed), else negotiation (negotiation or second-chance offer), else in_progress. The
         conversation is `GET /threads/{threadID}` (moderators see every thread); actions are
         `POST /admin/threads/{threadID}/actions`.
@@ -2594,7 +2595,7 @@ components:
         openedAt: { type: string, format: date-time }
         overdueAt: { type: [string, "null"], format: date-time }
         reports: { type: integer, description: Reports on the thread's messages }
-        status: { type: string, enum: [in_progress, reported, overdue, negotiation, resolved] }
+        status: { type: string, enum: [in_progress, reported, overdue, negotiation, backed_out, resolved] }
     AdminDealParty:
       type: object
       required: [id, email, name, steps]
@@ -2627,7 +2628,7 @@ components:
         suspendedUntil: { type: [string, "null"], format: date-time, description: Set only while suspended }
         purchases: { type: integer, description: Completed }
         sales: { type: integer, description: Completed }
-        backedOut: { type: integer, description: Orders cancelled because they backed out as the buyer }
+        backedOut: { type: integer, description: Auctions they backed out of as the buyer (by themselves or marked by a moderator) }
     LoggedEvent:
       type: object
       required: [id, name, payload, loggedAt]
