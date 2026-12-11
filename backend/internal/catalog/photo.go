@@ -1,14 +1,11 @@
 package catalog
 
 import (
-	"bytes"
+	"context"
 	"crypto/rand"
-	"fmt"
-	"image"
-	"image/color"
-	_ "image/jpeg" // registers the JPEG decoder for image.DecodeConfig
-	_ "image/png"  // registers the PNG decoder
-	"net/http"
+	"errors"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/imageproc"
 )
 
 // Photo rules.
@@ -38,68 +35,31 @@ type Photo struct {
 	SizeBytes   int
 }
 
-// imageInfo is what checkImage learned about an upload.
-type imageInfo struct {
-	contentType string
-	ext         string
-	width       int
-	height      int
+// photoLimits are listing photos' limits for imageproc.
+var photoLimits = imageproc.Limits{
+	MaxBytes: MaxPhotoBytes, MinSide: minPhotoSide, MaxPixels: maxPhotoPixels, MaxDecodedBytes: maxDecodedBytes,
 }
 
-// checkImage accepts JPEG and PNG photos of a sensible size. It looks at the bytes, never at
-// the file name or the client's Content-Type, and reads only the image header (DecodeConfig),
-// so a huge image can't make the server allocate its pixels.
-func checkImage(data []byte) (imageInfo, error) {
-	invalid := func(msg string) (imageInfo, error) { return imageInfo{}, ValidationError{"photo": msg} }
-
-	if len(data) == 0 {
-		return invalid("is empty")
-	}
-	if len(data) > MaxPhotoBytes {
-		return invalid(fmt.Sprintf("must be at most %d MB", MaxPhotoBytes>>20))
-	}
-	var info imageInfo
-	switch info.contentType = http.DetectContentType(data); info.contentType {
-	case "image/jpeg":
-		info.ext = ".jpg"
-	case "image/png":
-		info.ext = ".png"
-	default:
-		return invalid("must be a JPEG or PNG image")
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || "image/"+format != info.contentType {
-		return invalid("is not a readable JPEG or PNG image")
-	}
-	info.width, info.height = cfg.Width, cfg.Height
-	if min(info.width, info.height) < minPhotoSide {
-		return invalid(fmt.Sprintf("must be at least %d pixels on the shorter side", minPhotoSide))
-	}
-	pixels := info.width * info.height
-	if pixels > maxPhotoPixels || pixels*decodedBytesPerPixel(cfg.ColorModel) > maxDecodedBytes {
-		return invalid("is too large in pixels")
-	}
-	return info, nil
+// checkImage is imageproc.Check with listing photos' limits; a refused image is a
+// ValidationError on the photo field.
+func checkImage(data []byte) (imageproc.Info, error) {
+	info, err := imageproc.Check(data, photoLimits)
+	return info, asPhotoError(err)
 }
 
-// decodedBytesPerPixel is how many bytes image.Decode will use per pixel for an image with
-// this colour model (from DecodeConfig). JPEG is counted at 3 bytes (no chroma subsampling),
-// the most it can take; an unknown model gets the largest size.
-func decodedBytesPerPixel(m color.Model) int {
-	if _, ok := m.(color.Palette); ok { // checked first: a Palette is a slice, so == can't be used on it
-		return 1
+// cleanImage strips the photo's metadata (imageproc.Clean), in one of the process-wide decode
+// slots (imageproc.MaxConcurrent); it gives up if the request is cancelled while waiting.
+func cleanImage(ctx context.Context, data []byte, info imageproc.Info) ([]byte, imageproc.Info, error) {
+	cleaned, info, err := imageproc.CleanLimited(ctx, data, info)
+	return cleaned, info, asPhotoError(err)
+}
+
+func asPhotoError(err error) error {
+	var invalid *imageproc.InvalidError
+	if errors.As(err, &invalid) {
+		return ValidationError{"photo": invalid.Reason}
 	}
-	switch m {
-	case color.GrayModel:
-		return 1
-	case color.Gray16Model:
-		return 2
-	case color.YCbCrModel:
-		return 3
-	case color.RGBAModel, color.NRGBAModel, color.CMYKModel:
-		return 4
-	}
-	return 8 // color.RGBA64Model, color.NRGBA64Model
+	return err
 }
 
 // photoKey returns a new storage key for a listing's photo. The random part makes keys

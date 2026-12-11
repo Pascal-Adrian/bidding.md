@@ -8,9 +8,11 @@ LATEXMK_FLAGS  := -lualatex -interaction=nonstopmode -halt-on-error -file-line-e
 DIAGRAM_DIRS   := architecture class patterns state sequence activity
 
 DATABASE_URL ?= postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable
+# The full-stack e2e tests use their own database, so they never touch development data.
+E2E_DATABASE_URL ?= postgres://bidding:bidding@localhost:5432/bidding_e2e?sslmode=disable
 MIGRATIONS   := backend/db/migrations
 
-.PHONY: dev down test test-e2e lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
+.PHONY: dev down test test-e2e test-e2e-stack lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
 
 ## dev: start postgres + mailpit + adminer, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
 dev:
@@ -30,6 +32,15 @@ test:
 ## test-e2e: run the Playwright smoke tests (starts the Vite dev server itself)
 test-e2e:
 	cd web && pnpm run test:e2e
+
+## test-e2e-stack: the full-stack Playwright tests (register → list → approve → bid → win) against the real
+## backend serving the built app; starts postgres + mailpit, creates and migrates bidding_e2e first
+test-e2e-stack:
+	docker compose up -d --wait postgres mailpit
+	docker compose exec -T postgres psql -U bidding -d bidding -tAc "SELECT 1 FROM pg_database WHERE datname = 'bidding_e2e'" | grep -q 1 \
+		|| docker compose exec -T postgres createdb -U bidding bidding_e2e
+	goose -dir $(MIGRATIONS) postgres "$(E2E_DATABASE_URL)" up
+	cd web/apps/auto && E2E_DATABASE_URL="$(E2E_DATABASE_URL)" pnpm run test:e2e:stack
 
 ## lint: go vet the backend, ESLint the whole web workspace and type-check it (tsc -b)
 lint:

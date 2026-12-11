@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -28,9 +29,6 @@ type Service struct {
 	logger *slog.Logger
 	now    func() time.Time
 	fees   *FeeSchedule
-
-	// cleaning has one slot per photo being decoded and re-encoded (see cleanImage).
-	cleaning chan struct{}
 }
 
 // NewService returns the catalog service. store keeps photo files; bus receives
@@ -38,7 +36,6 @@ type Service struct {
 func NewService(repo Repository, store storage.Storage, bus eventbus.Publisher, logger *slog.Logger) *Service {
 	return &Service{
 		repo: repo, store: store, bus: bus, logger: logger, now: time.Now, fees: DefaultFeeSchedule(),
-		cleaning: make(chan struct{}, maxCleaning),
 	}
 }
 
@@ -167,20 +164,20 @@ func (s *Service) AddPhoto(ctx context.Context, listingID, sellerID string, data
 		return Photo{}, errTooManyPhotos()
 	}
 
-	data, info, err = s.clean(ctx, data, info)
+	data, info, err = cleanImage(ctx, data, info)
 	if err != nil {
 		return Photo{}, err
 	}
 
-	key := photoKey(listingID, info.ext)
+	key := photoKey(listingID, info.Ext)
 	if err := s.store.Put(ctx, key, bytes.NewReader(data)); err != nil {
 		return Photo{}, fmt.Errorf("catalog: store photo: %w", err)
 	}
 	// The listing may have been submitted, or filled up, while the photo was being cleaned:
 	// CreatePhoto checks both again under a lock on the listing.
 	p, err := s.repo.CreatePhoto(ctx, sellerID, MaxPhotos, Photo{
-		ListingID: listingID, Key: key, ContentType: info.contentType,
-		Width: info.width, Height: info.height, SizeBytes: len(data),
+		ListingID: listingID, Key: key, ContentType: info.ContentType,
+		Width: info.Width, Height: info.Height, SizeBytes: len(data),
 	})
 	if err != nil {
 		s.deleteFile(ctx, key) // no row points at the file
@@ -193,20 +190,33 @@ func (s *Service) AddPhoto(ctx context.Context, listingID, sellerID string, data
 	return p, nil
 }
 
-func errTooManyPhotos() ValidationError {
-	return ValidationError{"photo": fmt.Sprintf("a listing can have at most %d photos", MaxPhotos)}
+// CopyPhotos gives a relisted car (Prototype clone, a new draft of the same seller) copies of
+// the old listing's photos, in the same order. Each file is copied, so the two listings never
+// share one: deleting a photo of the draft leaves the old listing's page as it was.
+func (s *Service) CopyPhotos(ctx context.Context, fromListingID, toListingID, sellerID string) error {
+	photos, err := s.repo.Photos(ctx, fromListingID)
+	if err != nil {
+		return err
+	}
+	for _, p := range photos {
+		key := photoKey(toListingID, path.Ext(p.Key))
+		if err := s.store.Copy(ctx, p.Key, key); err != nil {
+			return fmt.Errorf("catalog: copy photo %s: %w", p.ID, err)
+		}
+		_, err := s.repo.CreatePhoto(ctx, sellerID, MaxPhotos, Photo{
+			ListingID: toListingID, Key: key, ContentType: p.ContentType,
+			Width: p.Width, Height: p.Height, SizeBytes: p.SizeBytes,
+		})
+		if err != nil {
+			s.deleteFile(ctx, key)
+			return err
+		}
+	}
+	return nil
 }
 
-// clean strips the photo's metadata (cleanImage), waiting for a free slot so only
-// maxCleaning photos are decoded at once. It gives up if the request is cancelled meanwhile.
-func (s *Service) clean(ctx context.Context, data []byte, info imageInfo) ([]byte, imageInfo, error) {
-	select {
-	case s.cleaning <- struct{}{}:
-		defer func() { <-s.cleaning }()
-	case <-ctx.Done():
-		return nil, info, ctx.Err()
-	}
-	return cleanImage(data, info)
+func errTooManyPhotos() ValidationError {
+	return ValidationError{"photo": fmt.Sprintf("a listing can have at most %d photos", MaxPhotos)}
 }
 
 // DeletePhoto removes a photo from the seller's editable listing, and its file.

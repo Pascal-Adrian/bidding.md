@@ -29,6 +29,21 @@ type User struct {
 	PhoneVerifiedAt *time.Time // nil = not verified
 	SuspendedUntil  *time.Time // nil = never suspended; a past time = no longer
 	CreatedAt       time.Time
+
+	// My account (Settings).
+	DisplayName string // "" until the user sets one
+	City        string
+	AvatarKey   string // storage key of the profile photo; "" = none
+	Notify      NotificationPrefs
+}
+
+// NotificationPrefs are the four switches of Settings → Notifications. The notification module
+// reads them (from the users table) before it notifies.
+type NotificationPrefs struct {
+	Outbid  bool // someone bid more than me
+	Watched bool // auctions I watch: ending soon, results
+	Results bool // results of my auctions (as seller)
+	News    bool // platform news (nothing is sent yet)
 }
 
 // Suspended reports whether u is suspended at now.
@@ -41,6 +56,13 @@ type Session struct {
 	TokenHash []byte
 	UserID    string
 	ExpiresAt time.Time
+	Device    Device
+}
+
+// Device is the browser a session was opened from, for "Signed-in devices".
+type Device struct {
+	UserAgent string // the User-Agent header, cut to 512 bytes
+	IP        string // the client IP as chi's ClientIPFromXFF found it
 }
 
 // Channel is how a verification code reaches the user (Postgres enum verification_channel).
@@ -79,6 +101,9 @@ type Repository interface {
 	CreateSession(ctx context.Context, s Session) error
 	// UserBySession returns the owner of a session that is still valid at now, or ErrNotFound.
 	UserBySession(ctx context.Context, tokenHash []byte, now time.Time) (User, error)
+	// TouchSession records that the session was used at now, if the last record is older than
+	// staleBefore.
+	TouchSession(ctx context.Context, tokenHash []byte, now, staleBefore time.Time) error
 	// DeleteSession is a no-op if the session doesn't exist (logging out twice is fine).
 	DeleteSession(ctx context.Context, tokenHash []byte) error
 	// DeleteUserSessions logs a user out everywhere (password change, ban).
@@ -86,6 +111,9 @@ type Repository interface {
 	// SuspendUser suspends the user until until, keeping a running suspension that ends later;
 	// ErrNotFound for an unknown user.
 	SuspendUser(ctx context.Context, userID string, until time.Time) error
+	// SetRole gives the user with this (normalized) email the role; ErrNotFound for no such
+	// user (or a deleted one).
+	SetRole(ctx context.Context, email string, role Role) error
 	// DeleteExpiredSessions removes sessions that expired at or before now; returns how many.
 	DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error)
 

@@ -4,6 +4,10 @@ openapi: 3.1.0
 info:
   title: bidding.md API
   version: 0.1.0
+  description: |
+    The JSON API under /api. Outside it the same binary serves /ws (live updates), /media
+    (uploaded photos), /sitemap.xml and /robots.txt, and, when WEB_DIR is set, the built web
+    app for every other URL (index.html with the page's title and Open Graph tags).
 servers:
   - url: /api
     description: Every path below is served under /api (same origin as the web app)
@@ -96,17 +100,23 @@ paths:
       description: |
         Filters, sort and paging in the query string; a filter left out doesn't filter. List
         filters take repeated or comma-separated values (`fuel=diesel&fuel=lpg` or
-        `fuel=diesel,lpg`); unknown values match nothing. Prices are compared in EUR: USD
-        and MDL listings are converted (placeholder rates until the BNM exchange-rate adapter
-        exists). Unknown query parameters are ignored.
+        `fuel=diesel,lpg`); unknown values match nothing. Unknown query parameters are ignored.
+        With a session cookie, each card's `watched` says whether it is on the caller's watchlist.
 
-        **Until the auction module exists:** every approved listing is `upcoming`; `live`,
-        `ending_today` and `results` return no items; `ending_soonest` orders by approval time
-        (approved first = auctioned first); `startsAt` / `endsAt` are null and `price` is the
-        start price.
+        Prices are compared in EUR on the card price: the standing high bid, else the start
+        price. USD and MDL listings are converted at the rate stored with the listing (its EUR
+        start price; placeholder rates for now), and a bid is scaled by the same rate.
+
+        Each listing's tab comes from its auction: `upcoming` (scheduled, or approved a moment
+        ago and its auction not created yet: then `auctionId`, `startsAt` and `endsAt` are
+        null), `live` (running; includes `ending_today`: running and ending before the next
+        midnight in Europe/Chisinau) and `results` (every state after the end). Cancelled
+        auctions are never listed. `ending_soonest` orders running auctions by end, then
+        upcoming ones by start, then results, the latest ended first.
       operationId: searchListings
       tags: [search]
       parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 80 }, description: "The header's search box. Split into words (at most 6 are used); each word must appear in the make, model, title or VIN, any case. % and _ are literal.", example: passat b8 }
         - { name: make, in: query, schema: { type: string, maxLength: 40 }, description: "Exact, any case", example: BMW }
         - { name: model, in: query, schema: { type: string, maxLength: 60 }, description: "Prefix, any case: Passat finds Passat B8 Variant" }
         - { name: yearMin, in: query, schema: { type: integer, minimum: 1900, maximum: 2100 } }
@@ -123,7 +133,7 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [live, ending_today, upcoming, results] }
-          description: List tab; left out = every approved listing
+          description: List tab (live includes ending_today); left out = every approved listing
         - name: sort
           in: query
           schema: { type: string, enum: [ending_soonest, newest, price_asc, price_desc, year_desc, mileage_asc], default: ending_soonest }
@@ -135,15 +145,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [items, page, pageSize, total]
-                properties:
-                  items:
-                    type: array
-                    items: { $ref: "#/components/schemas/SearchCard" }
-                  page: { type: integer }
-                  pageSize: { type: integer }
-                  total: { type: integer, description: Matches over all pages }
+                $ref: "#/components/schemas/SearchResponse"
         "422": { $ref: "#/components/responses/ValidationFailed" }
   /listings:
     post:
@@ -195,6 +197,50 @@ paths:
                     items:
                       $ref: "#/components/schemas/CarListing"
         "401": { $ref: "#/components/responses/Unauthenticated" }
+  /listings/vin:
+    post:
+      summary: Decode a VIN (the sell form's Autofill)
+      description: |
+        Looks the VIN up with the VIN decoder (a mock adapter for now: it knows a few sample
+        VINs) and returns the car fields it knows; nothing is stored. `filled` lists their JSON
+        names (the CarListingRequest names); the other fields are left out. Mileage, colour,
+        steering and location never come from a VIN. 30 lookups per hour per user.
+      operationId: decodeVin
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vin]
+              properties:
+                vin: { type: string, description: Trimmed and upper-cased by the server, example: WVWZZZ3CZJE123456 }
+      responses:
+        "200":
+          description: What the decoder knew
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DecodedVin"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: The decoder doesn't know this VIN (code vin_not_found); the seller fills the fields in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502":
+          description: The decoder failed (code vin_decoder_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /listings/{listingID}:
     parameters:
       - $ref: "#/components/parameters/ListingID"
@@ -277,6 +323,35 @@ paths:
         "409": { $ref: "#/components/responses/NotEditable" }
         "422":
           description: Fewer than 5 photos (code validation_failed, field photos)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /listings/{listingID}/relist:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    post:
+      summary: List an unsold car again (Prototype clone)
+      description: |
+        The seller's listing whose auction ended unsold is cloned into a new draft: same type,
+        prices, car and description, copies of the photos, no auction window (proposed again in
+        the sell form before submitting). The old auction moves Unsold → Relisted
+        (AuctionRelisted). No body.
+      operationId: relistListing
+      tags: [listings]
+      security:
+        - sessionCookie: []
+      responses:
+        "201":
+          description: The new draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CarListing"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/ListingNotFound" }
+        "409":
+          description: The auction isn't unsold (code not_relistable)
           content:
             application/json:
               schema:
@@ -488,6 +563,28 @@ paths:
         "404": { $ref: "#/components/responses/ListingNotFound" }
         "409": { $ref: "#/components/responses/NotPendingReview" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+  /auctions/{auctionID}:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    get:
+      summary: The public auction page (read side)
+      description: |
+        Public. The auction with its car, photos and the bids in short, read by the search
+        read side (ADR 0001). The hidden reserve is never sent: only whether there is one
+        (`noReserve`) and whether the standing high bid reaches it (`reserveMet`; after the end,
+        the auction's recorded result). The VIN is masked after its 11th character. Bids
+        themselves (bidder numbers, minimum next bid) come from `GET /auctions/{auctionID}/bids`;
+        live changes from `/ws` (topic `auction:<id>`). Cancelled auctions answer 404.
+      operationId: getAuction
+      tags: [auctions]
+      responses:
+        "200":
+          description: The auction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuctionView"
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
   /auctions/{auctionID}/bids:
     parameters:
       - $ref: "#/components/parameters/AuctionID"
@@ -499,9 +596,11 @@ paths:
         caller's own bids. `minimumBid` is the smallest bid the auction accepts now: the start
         price before the first standing bid, then the high bid plus the category's increment
         (cars: €100 below €50,000). Read without the auction's lock, so it can be a moment old.
+        Public: without a session (or with an invalid one) every bid has `mine: false`.
       operationId: getBidHistory
       tags: [bidding]
       security:
+        - {}
         - sessionCookie: []
       responses:
         "200":
@@ -510,7 +609,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BidHistory"
-        "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/AuctionNotFound" }
     post:
       summary: Place a bid (PlaceBid command); publishes BidPlaced
@@ -975,6 +1073,89 @@ paths:
           description: Unknown provider (code unknown_provider)
         "409":
           description: The mock provider has no pending charge with this ID (code payment_not_pending)
+  /dev/sms/latest:
+    get:
+      summary: "Development only: the last SMS sent to a number"
+      description: |
+        Not registered when APP_ENV=production. There is no SMS provider yet: the mock writes
+        each message to the log, and in development also keeps the last one per number, so the
+        end-to-end tests can read a phone verification code.
+      operationId: devLatestSMS
+      tags: [dev]
+      parameters:
+        - name: phone
+          in: query
+          required: true
+          description: The number in E.164 form, as the API stores it (send "+" as %2B)
+          schema: { type: string, example: "+37369123456" }
+      responses:
+        "200":
+          description: The last message
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [to, text]
+                properties:
+                  to: { type: string }
+                  text: { type: string }
+              example: { to: "+37369123456", text: "bidding.md code: 123456. Valid 15 min." }
+        "404":
+          description: No SMS was sent to this number since the backend started (code not_found)
+  /dev/users/admin:
+    post:
+      summary: "Development only: make a user an admin"
+      description: |
+        Not registered when APP_ENV=production. There is no screen for roles yet. Sessions read
+        the role on every request, so the user's next request is an admin's.
+      operationId: devMakeAdmin
+      tags: [dev]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "204":
+          description: The user is an admin
+        "400":
+          description: "Body is not {\"email\": \"…\"} (code bad_request)"
+        "404":
+          description: No user with this email (code not_found)
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+  /dev/auctions/{auctionID}/fast-forward:
+    parameters:
+      - name: auctionID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: "Development only: move the auction's next deadline to now"
+      description: |
+        Not registered when APP_ENV=production. A scheduled auction starts now; an active or
+        extended one ends now and is settled, with the same transitions and events as on time
+        (so an auction with a winning bid goes to awaiting_completion and its order is created).
+      operationId: devFastForwardAuction
+      tags: [dev]
+      responses:
+        "200":
+          description: The auction's new state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: { type: string }
+              example: { state: active }
+        "404":
+          description: No such auction (code not_found)
+        "409":
+          description: The auction is neither scheduled nor running (code invalid_state)
   /threads:
     get:
       summary: The caller's deal threads (as buyer or seller)
@@ -1256,6 +1437,360 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /me:
+    get:
+      summary: The caller's account (Settings)
+      operationId: getAccount
+      tags: [account]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    delete:
+      summary: Delete the caller's account
+      description: |
+        Needs the password. Refused while the user has a listing in review or on auction, a
+        leading bid on a running auction, or a deal in progress (409 account_has_obligations,
+        with the counts in fields). Personal data and login are removed (email, phone, name,
+        city, photo, sessions, watchlist); finished listings, bids and deals stay, without a
+        name. The email can be registered again. Clears the session cookie. Limited to 5 per
+        15 minutes per user (shared with password changes).
+      operationId: deleteAccount
+      tags: [account]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "204":
+          description: Deleted and logged out
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409":
+          description: Something is still running (code account_has_obligations; fields listings, leadingBids, deals hold counts)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Wrong password (code wrong_password) or missing (validation_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /me/profile:
+    patch:
+      summary: Set the display name and city
+      description: Both at most 60 characters, trimmed; empty clears them.
+      operationId: updateProfile
+      tags: [account]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName: { type: string, maxLength: 60 }
+                city: { type: string, maxLength: 60 }
+      responses:
+        "200":
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422":
+          description: Too long or control characters (validation_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /me/avatar:
+    put:
+      summary: Upload the profile photo
+      description: |
+        multipart/form-data with the image in a field named photo. JPEG or PNG, at most 5 MB,
+        at least 200 px on each side. Re-encoded without metadata (like listing photos); the
+        previous photo is deleted. Limited to 20 per hour per user.
+      operationId: setAvatar
+      tags: [account]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo]
+              properties:
+                photo: { type: string, format: binary }
+      responses:
+        "200":
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "413":
+          description: Over 5 MB (code too_large)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Not an image, too small, or no photo field (validation_failed, field photo)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      summary: Remove the profile photo
+      operationId: removeAvatar
+      tags: [account]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /me/notifications:
+    put:
+      summary: Set the notification switches
+      description: |
+        outbid and results (a seller's auction results) decide which in-app notifications are
+        stored; what a buyer must act on is always sent. watched and news are saved, nothing is
+        sent for them yet.
+      operationId: updateNotificationPrefs
+      tags: [account]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationPrefs"
+      responses:
+        "200":
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /me/password:
+    post:
+      summary: Change the password
+      description: Signs out every other device; this one stays logged in. Limited to 5 per 15 minutes per user.
+      operationId: changePassword
+      tags: [account]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 10, description: "Same rules as registration" }
+      responses:
+        "204":
+          description: Changed
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422":
+          description: Wrong current password (code wrong_password) or a new one that breaks the rules (validation_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /me/sessions:
+    get:
+      summary: The caller's signed-in devices
+      description: Valid sessions, this one first. Browser and system are read from the User-Agent header, for display only.
+      operationId: listSessions
+      tags: [account]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The devices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items: { $ref: "#/components/schemas/DeviceSession" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /me/sessions/sign-out-others:
+    post:
+      summary: Sign out every other device
+      operationId: signOutOtherSessions
+      tags: [account]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: How many were signed out
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signedOut]
+                properties:
+                  signedOut: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /me/sessions/{sessionID}:
+    delete:
+      summary: Sign one device out
+      description: The current one too (then the cookie no longer works).
+      operationId: signOutSession
+      tags: [account]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: sessionID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204":
+          description: Signed out
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: Not one of the caller's sessions (code not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /me/bids:
+    get:
+      summary: My activity → My bids
+      description: |
+        Every auction the caller has a standing bid on (at most 200): running ones first by
+        end, then ended ones, latest first. status is winning / outbid while running, won (the
+        caller is the buyer, deal or sale) or lost after.
+      operationId: myBids
+      tags: [activity]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The auctions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bids]
+                properties:
+                  bids:
+                    type: array
+                    items: { $ref: "#/components/schemas/MyBid" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /me/cars:
+    get:
+      summary: My activity → My cars
+      description: The caller's listings (at most 200), any status, newest first, with their auction.
+      operationId: myCars
+      tags: [activity]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The listings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cars]
+                properties:
+                  cars:
+                    type: array
+                    items: { $ref: "#/components/schemas/MyCar" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /me/watchlist:
+    get:
+      summary: My activity → Watching
+      description: The caller's watched auctions as search cards; same query parameters, paging and response as GET /search.
+      operationId: myWatchlist
+      tags: [activity]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: One page of cards (watched is true on each)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422":
+          description: A filter is invalid (validation_failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /me/watchlist/{listingID}:
+    parameters:
+      - $ref: "#/components/parameters/ListingID"
+    put:
+      summary: Watch an approved listing's auction
+      description: Watching twice is fine.
+      operationId: watchListing
+      tags: [activity]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Watched
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404":
+          description: No approved listing with that ID (code not_found)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Stop watching
+      description: Unwatching one that isn't watched is fine.
+      operationId: unwatchListing
+      tags: [activity]
+      security:
+        - sessionCookie: []
+      responses:
+        "204":
+          description: Not watched
+        "401": { $ref: "#/components/responses/Unauthenticated" }
   /auth/register:
     post:
       summary: Create an account and log in
@@ -2151,7 +2686,7 @@ components:
           example: "042917"
     User:
       type: object
-      required: [id, email, role, emailVerified, phoneVerified, createdAt]
+      required: [id, email, role, emailVerified, phoneVerified, createdAt, displayName, city]
       properties:
         id:
           type: string
@@ -2166,6 +2701,11 @@ components:
           type: string
           example: "+37369123456"
           description: E.164; present only once the phone is verified
+        displayName:
+          type: string
+          description: Set in Settings; "" until then
+        city:
+          type: string
         emailVerified:
           type: boolean
         phoneVerified:
@@ -2174,6 +2714,76 @@ components:
           type: string
           format: date-time
           description: UTC
+    Account:
+      description: The user (as /auth/me) plus Settings' profile photo and switches
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          required: [notifications]
+          properties:
+            avatarUrl: { type: string, description: "Absent without a profile photo" }
+            notifications: { $ref: "#/components/schemas/NotificationPrefs" }
+    NotificationPrefs:
+      type: object
+      required: [outbid, watched, results, news]
+      properties:
+        outbid: { type: boolean, description: "Someone outbid me (default on)" }
+        watched: { type: boolean, description: "Watched auctions ending soon (default on; nothing sent yet)" }
+        results: { type: boolean, description: "How my car's auction ended (default on)" }
+        news: { type: boolean, description: "News and tips (default off; nothing sent yet)" }
+    DeviceSession:
+      type: object
+      required: [id, browser, os, kind, ip, createdAt, lastSeenAt, current]
+      properties:
+        id: { type: string, format: uuid }
+        browser: { type: string, example: "Chrome 131", description: "\"\" when unknown" }
+        os: { type: string, example: "Android 14" }
+        kind: { type: string, enum: [mobile, tablet, desktop, ""] }
+        ip: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastSeenAt: { type: string, format: date-time, description: "Updated at most every 5 minutes" }
+        current: { type: boolean, description: This device }
+    MyBid:
+      type: object
+      required: [auctionId, listingId, title, highlights, photoUrl, state, status, startsAt, endsAt, currency, myBid, highBid, price, lastBidAt]
+      properties:
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        title: { type: string }
+        highlights: { type: string }
+        photoUrl: { type: string, nullable: true }
+        state: { $ref: "#/components/schemas/AuctionState" }
+        status: { type: string, enum: [winning, outbid, won, lost] }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        currency: { $ref: "#/components/schemas/Currency" }
+        myBid: { type: integer, format: int64, description: "The caller's highest standing bid, minor units" }
+        highBid: { type: integer, format: int64 }
+        price: { type: integer, format: int64, nullable: true, description: "The agreed price once won" }
+        lastBidAt: { type: string, format: date-time }
+    MyCar:
+      type: object
+      required: [listingId, auctionId, title, highlights, photoUrl, status, auctionState, startsAt, endsAt, currency, startPrice, highBid, bidCount, price, createdAt]
+      properties:
+        listingId: { type: string, format: uuid }
+        auctionId: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        highlights: { type: string }
+        photoUrl: { type: string, nullable: true }
+        status:
+          type: string
+          enum: [draft, in_review, needs_changes, scheduled, live, deal, sold, unsold, relisted, cancelled]
+          description: "The review status until approval, then the auction's; deal = bidding over, checkout or negotiation running"
+        auctionState: { allOf: [{ $ref: "#/components/schemas/AuctionState" }], nullable: true }
+        rejectionReason: { type: string, description: "Only for needs_changes" }
+        startsAt: { type: string, format: date-time, nullable: true }
+        endsAt: { type: string, format: date-time, nullable: true }
+        currency: { $ref: "#/components/schemas/Currency" }
+        startPrice: { type: integer, format: int64 }
+        highBid: { type: integer, format: int64, nullable: true }
+        bidCount: { type: integer }
+        price: { type: integer, format: int64, nullable: true, description: "The agreed price in a deal or once sold" }
+        createdAt: { type: string, format: date-time }
     CategoriesResponse:
       type: object
       required: [categories]
@@ -2257,6 +2867,24 @@ components:
           type: string
           format: date-time
           description: Proposed auction end, 1 to 14 days after startsAt (default 7 days)
+    DecodedVin:
+      type: object
+      required: [vin, filled]
+      properties:
+        vin: { type: string, example: WVWZZZ3CZJE123456 }
+        filled:
+          type: array
+          items: { type: string }
+          example: [make, model, year, fuel, gearbox, drivetrain, body, engineCc, powerHp]
+        make: { type: string }
+        model: { type: string }
+        year: { type: integer }
+        fuel: { type: string }
+        gearbox: { type: string }
+        drivetrain: { type: string }
+        body: { type: string, description: Body-type category slug }
+        engineCc: { type: integer }
+        powerHp: { type: integer }
     AuctionWindow:
       type: object
       description: When an auction runs. Both times or neither (neither = keep the proposal or use the default).
@@ -2333,26 +2961,100 @@ components:
         createdAt: { type: string, format: date-time }
         startsAt: { type: string, format: date-time, description: "Auction window: the seller's proposal, the confirmed one once approved; absent if none" }
         endsAt: { type: string, format: date-time }
+    AuctionView:
+      type: object
+      description: The public auction page (docs/design.md §4 Auction page). Amounts are minor units of `currency`.
+      required: [id, listingId, phase, startsAt, endsAt, type, title, description, currency, startPrice, buyNowPrice, car, photos, seller, highBid, noReserve, reserveMet, bidCount, bidderCount]
+      properties:
+        id: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        phase:
+          type: string
+          enum: [upcoming, live, ended]
+          description: "upcoming = scheduled; live = active or extended (anti-sniping); ended = every state after the end"
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time, description: Moves later with each anti-sniping extension }
+        type: { $ref: "#/components/schemas/ListingType" }
+        title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
+        description: { type: string }
+        currency: { $ref: "#/components/schemas/Currency" }
+        startPrice: { type: integer, format: int64 }
+        buyNowPrice: { type: [integer, "null"], format: int64 }
+        car:
+          type: object
+          required: [make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, steering, vin, region, sector, highlights]
+          properties:
+            make: { type: string }
+            model: { type: string }
+            year: { type: integer }
+            mileageKm: { type: integer }
+            fuel: { type: string, enum: [petrol, diesel, lpg, hybrid, plug_in_hybrid, electric] }
+            gearbox: { type: string, enum: [manual, automatic] }
+            drivetrain: { type: string, enum: [fwd, rwd, awd] }
+            body: { type: string, description: "The listing's category name", example: Sedan }
+            engineCc: { type: integer, description: 0 for electric }
+            powerHp: { type: integer }
+            color: { type: string }
+            steering: { type: string, enum: [left, right] }
+            vin: { type: string, example: "WVWZZZ3CZJE••••••", description: First 11 characters, the rest masked }
+            region: { type: string, example: chisinau }
+            sector: { type: string, example: botanica }
+            highlights: { type: string }
+        photos:
+          type: array
+          description: In order; the first is the main photo
+          items:
+            type: object
+            required: [url, width, height]
+            properties:
+              url: { type: string }
+              width: { type: integer }
+              height: { type: integer }
+        seller:
+          type: object
+          description: Users have no public name; the page shows the seller's verification
+          required: [emailVerified, phoneVerified, memberSince]
+          properties:
+            emailVerified: { type: boolean }
+            phoneVerified: { type: boolean }
+            memberSince: { type: string, format: date-time }
+        highBid: { type: [integer, "null"], format: int64, description: The standing high bid; null without one }
+        noReserve: { type: boolean }
+        reserveMet: { type: boolean, description: "The high bid reaches the hidden reserve; false when there is no reserve" }
+        bidCount: { type: integer, description: Standing (not retracted) bids }
+        bidderCount: { type: integer, description: Distinct bidders with a standing bid }
+    SearchResponse:
+      type: object
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SearchCard" }
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer, description: Matches over all pages }
     SearchCard:
       type: object
       description: What the ListingCard (docs/design.md) shows.
-      required: [id, type, title, highlights, region, sector, photoUrl, status, startsAt, endsAt, price, currency, priceEur, priceIsBid, noReserve]
+      required: [id, auctionId, type, title, highlights, region, sector, photoUrl, status, startsAt, endsAt, price, currency, priceEur, priceIsBid, noReserve, watched]
       properties:
-        id: { type: string, format: uuid }
+        id: { type: string, format: uuid, description: The listing }
+        auctionId: { type: string, format: uuid, nullable: true, description: "The auction page is /auctions/{auctionId}; null for a moment after approval" }
         type: { $ref: "#/components/schemas/ListingType" }
         title: { type: string, example: 2018 Volkswagen Passat B8 Variant }
         highlights: { type: string, example: "2.0 TDI, DSG, full service history, one owner" }
         region: { type: string, example: chisinau }
         sector: { type: string, example: botanica }
         photoUrl: { type: string, nullable: true, description: Main photo (position 0) }
-        status: { type: string, enum: [live, ending_today, upcoming, results] }
+        status: { type: string, enum: [live, ending_today, upcoming, results], description: "The listing's tab; ending_today when it is live and ends today" }
         startsAt: { type: string, format: date-time, nullable: true }
         endsAt: { type: string, format: date-time, nullable: true }
         price: { type: integer, format: int64, description: "Minor units of currency: the current bid, else the start price, else the buy-now price" }
         currency: { $ref: "#/components/schemas/Currency" }
-        priceEur: { type: integer, format: int64, description: price in EUR minor units }
+        priceEur: { type: integer, format: int64, description: "price in EUR minor units, at the listing's stored rate" }
         priceIsBid: { type: boolean, description: price is the current bid }
         noReserve: { type: boolean }
+        watched: { type: boolean, description: "On the caller's watchlist; always false when logged out" }
     ErrorResponse:
       type: object
       required: [error]
@@ -2364,7 +3066,7 @@ components:
             code:
               type: string
               description: Stable, for the frontend to switch on
-              enum: [bad_request, validation_failed, email_taken, phone_taken, invalid_credentials, invalid_code, already_verified, unauthenticated, forbidden, rate_limited, internal, account_suspended, not_participant, thread_not_found, thread_closed, request_refused, not_current_buyer, no_next_bidder, invalid_state]
+              enum: [bad_request, validation_failed, email_taken, phone_taken, invalid_credentials, invalid_code, already_verified, unauthenticated, forbidden, rate_limited, internal, account_suspended, not_participant, thread_not_found, thread_closed, request_refused, not_current_buyer, no_next_bidder, invalid_state, not_found, too_large, wrong_password, account_has_obligations, not_relistable]
             message:
               type: string
               description: For people; may change

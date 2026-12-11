@@ -77,6 +77,26 @@ type Listing interface {
 	// ReserveMet reports whether a high bid would sell the car: always true without a reserve.
 	// It fails with money.ErrCurrencyMismatch for a bid in another currency.
 	ReserveMet(highBid money.Money) (bool, error)
+	// Clone is the Prototype: an independent copy of the listing, same concrete type, same
+	// prices and core. Changing the copy never changes the original.
+	Clone() Listing
+	// setCore replaces the core of a clone (see CloneForRelist). Unexported, so only this
+	// package's types are Listings.
+	setCore(c Core)
+}
+
+// CloneForRelist is how an unsold car is listed again (Prototype): a clone of the listing as a
+// new draft. The seller's choices stay (type, prices, currency, category, title, description);
+// what belonged to the old listing goes: the ID, the review (status, reason) and the auction
+// window, which the seller proposes again. The repository fills ID and CreatedAt on insert.
+func CloneForRelist(l Listing) Listing {
+	c := l.Clone()
+	core := c.Core()
+	core.ID, core.CreatedAt = "", time.Time{}
+	core.Status, core.RejectionReason = StatusDraft, ""
+	core.Schedule = Schedule{}
+	c.setCore(core)
+	return c
 }
 
 // ListPrice is the price a listing card shows before any bid: the start price (every listing
@@ -192,6 +212,11 @@ func (EnglishAuctionFactory) New(core Core, p Prices) (Listing, error) {
 	return &EnglishAuction{core: core, start: money.Money{Amount: p.Start, Currency: cur}}, nil
 }
 
+// Clone copies the auction. Every field is a value (no slices or maps), so a struct copy is a
+// deep copy; the same holds for the other types.
+func (a *EnglishAuction) Clone() Listing { c := *a; return &c }
+func (a *EnglishAuction) setCore(c Core) { a.core = c }
+
 func (a *EnglishAuction) Type() ListingType                { return TypeEnglishAuction }
 func (a *EnglishAuction) Core() Core                       { return a.core }
 func (a *EnglishAuction) BuyNowPrice() (money.Money, bool) { return money.Money{}, false }
@@ -243,6 +268,9 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 		reserve: money.Money{Amount: p.Reserve, Currency: cur},
 	}, nil
 }
+
+func (a *ReserveAuction) Clone() Listing { c := *a; return &c }
+func (a *ReserveAuction) setCore(c Core) { a.core = c }
 
 func (a *ReserveAuction) Type() ListingType                { return TypeReserveAuction }
 func (a *ReserveAuction) Core() Core                       { return a.core }
@@ -299,6 +327,9 @@ func (BuyItNowFactory) New(core Core, p Prices) (Listing, error) {
 		buyNow: money.Money{Amount: p.BuyNow, Currency: cur},
 	}, nil
 }
+
+func (b *BuyItNow) Clone() Listing { c := *b; return &c }
+func (b *BuyItNow) setCore(c Core) { b.core = c }
 
 func (b *BuyItNow) Type() ListingType                { return TypeBuyItNow }
 func (b *BuyItNow) Core() Core                       { return b.core }

@@ -58,6 +58,8 @@ func (r *fakeRepo) CreateSession(_ context.Context, s Session) error {
 	return nil
 }
 
+func (r *fakeRepo) TouchSession(context.Context, []byte, time.Time, time.Time) error { return nil }
+
 func (r *fakeRepo) UserBySession(_ context.Context, tokenHash []byte, now time.Time) (User, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -92,6 +94,18 @@ func (r *fakeRepo) DeleteUserSessions(_ context.Context, userID string) error {
 }
 
 func (r *fakeRepo) DeleteExpiredSessions(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (r *fakeRepo) SetRole(_ context.Context, email string, role Role) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	u, ok := r.users[email]
+	if !ok {
+		return ErrNotFound
+	}
+	u.Role = role
+	r.users[email] = u
+	return nil
+}
 
 func (r *fakeRepo) SuspendUser(_ context.Context, userID string, until time.Time) error {
 	r.mu.Lock()

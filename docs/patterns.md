@@ -14,7 +14,7 @@ it. A pattern is only described once it exists in the code.
 | Creational | Factory Method | `catalog`: listing types (EnglishAuction, BuyItNow, ReserveAuction) | implemented |
 | Creational | Abstract Factory | `payment`: provider families (MAIB, Paynet, MIA) → Processor, Refunder, WebhookVerifier | implemented (three families over mock gateway clients; used by the checkout Facade for the buyer fee) |
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
-| Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | planned |
+| Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | implemented (`catalog.CloneForRelist`, `vehicle.CarListing.CloneForRelist`; `POST /api/listings/{listingID}/relist`); seller templates planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; BNM exchange-rate XML; payment: each family's products adapt its mock gateway client, see Abstract Factory); shipping planned |
 | Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + buyer fee payment + contacts + checklist; shipping later) | implemented (order on `AuctionWon`, buyer fee through the payment families gates the contacts, both confirmations sell the auction; [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)) |
@@ -386,6 +386,77 @@ sector, catalog price rules…); `TestBuildPerListingType` (each sale type gives
 - *A Director type now*: the step order belongs to the sell-form service and the VIN autofill,
   which don't exist yet; an empty Director would only add ceremony.
 
+## Prototype — Creational
+**Problem:** an unsold car is usually listed again with the same sale type, prices, car,
+description and photos, only a new auction window. Asking the seller to refill the four-step
+sell form would be slow and error-prone. The code that relists only holds a `catalog.Listing`
+interface: it doesn't know whether the listing is an `EnglishAuction`, a `ReserveAuction` or a
+`BuyItNow`, and it shouldn't switch on the type to rebuild it (each new listing type would need
+another case). The copy must also be independent: editing the new draft must never change the
+sold-out listing whose page and history stay.
+
+**Where:** `backend/internal/catalog/listing.go` (`Listing.Clone`, `CloneForRelist`, the three
+concrete `Clone` methods); `backend/internal/vehicle/domain.go` (`CarListing.CloneForRelist`);
+`backend/internal/vehicle/service.go` (`Service.Relist`, the client);
+`backend/internal/catalog/service.go` (`CopyPhotos`); `backend/internal/auction/service.go`
+(`Service.Relist`: Unsold → Relisted); `backend/cmd/api/relist.go` (adapts auction to vehicle).
+
+**How:**
+
+| Prototype role | Go type | Notes |
+|---|---|---|
+| Prototype | `catalog.Listing` interface, method `Clone() Listing` | declared next to the other methods every listing type has |
+| ConcretePrototype | `*EnglishAuction`, `*ReserveAuction`, `*BuyItNow` | each copies itself; every field is a value (`Core`, `money.Money`), so a struct copy is a deep copy |
+| Client | `vehicle.Service.Relist` (through `catalog.CloneForRelist`) | asks for a copy without knowing the concrete type |
+
+```go
+func (a *ReserveAuction) Clone() Listing { c := *a; return &c }
+
+// CloneForRelist: a clone as a new draft. The seller's choices stay; what belonged to the
+// old listing (ID, review, auction window) goes.
+func CloneForRelist(l Listing) Listing {
+    c := l.Clone()
+    core := c.Core()
+    core.ID, core.CreatedAt = "", time.Time{}
+    core.Status, core.RejectionReason = StatusDraft, ""
+    core.Schedule = Schedule{}
+    c.setCore(core) // unexported: only catalog's types are Listings
+    return c
+}
+```
+
+`vehicle.CarListing.CloneForRelist` clones the listing that way and copies the `Car` (a value).
+`vehicle.Service.Relist` stores the clone as a new draft, copies each photo file
+(`Storage.Copy`, so deleting a photo of the draft never removes the old listing's), and asks
+the auction module to move the old auction Unsold → Relisted (State pattern, publishes
+`AuctionRelisted`). If the auction refuses (not unsold, a second click), the draft is deleted
+again, so a refusal leaves nothing behind. The seller then opens the draft in the sell form
+(`/sell/{id}`), proposes a new window and submits it for review as usual.
+
+**Diagram:** `docs/diagrams/patterns/prototype.puml` (class diagram of the module:
+`docs/diagrams/class/catalog.puml`)
+
+**Test:** `backend/internal/catalog/prototype_test.go`: `TestCloneForRelist` (for each type:
+the clone has the same concrete type and prices, a new draft without ID, date or window, the
+seller's choices kept; changing the clone leaves the original unchanged).
+`backend/internal/vehicle/relist_test.go`: `TestRelist` (a new draft with the same car and
+prices and its photos copied; the draft is deleted again when the auction isn't unsold;
+another seller gets not found; a listing never approved can't be relisted).
+`backend/internal/platform/storage/storage_test.go`: `TestLocalDiskCopy`.
+
+**Why this pattern:**
+- *Rebuild through the factory (`catalog.NewListing(l.Type(), l.Core(), l.Prices())`)*: works
+  today because `Prices` is flat, but it couples relisting to the factory's input format and
+  runs creation-time validation on data that is already valid; a type with state that isn't in
+  `Prices` (a promotion, a template's notes) would be silently dropped. `Clone` lets each type
+  copy all of itself.
+- *A type switch in the relist code*: every new listing type would need a new case in a
+  module that shouldn't know the types.
+- *Copying rows in SQL (`INSERT … SELECT`)*: fast, but it moves domain rules (what is kept,
+  what is reset) into a query, out of reach of unit tests, and skips the photo files.
+- *Reflection-based deep copy*: no type safety, and it would copy what must be reset (ID,
+  status) as well.
+
 ## Structural
 
 ## Adapter (VIN decoder) — Structural
@@ -459,7 +530,10 @@ wrapped in `vehicle.ErrDecoder`, so the form can say "fill it in by hand" or "tr
 The module uses the port in `Service.PrefillFromVIN`. It normalizes the VIN (a malformed one is
 a `ValidationError` and never reaches the provider), calls `Decode`, and hands the result to
 `CarListingBuilder.Prefill`, which sets the known fields and returns their names for the form.
-The Builder still validates everything at `Build`.
+The Builder still validates everything at `Build`. Before a listing exists, the form calls
+`POST /api/listings/vin`: `Service.DecodeVIN` runs `PrefillFromVIN` on an empty builder and returns
+the filled fields; the handler maps `ErrVINNotFound` to 404 `vin_not_found` and `ErrDecoder` to
+502 `vin_decoder_failed` (`TestDecodeVINHandler` in `backend/internal/vehicle/handler_test.go`).
 
 **Diagram:** `docs/diagrams/patterns/adapter.puml`
 
@@ -1773,7 +1847,7 @@ Both lock the auction row with `SELECT … FOR UPDATE` before the command runs:
 func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
     _, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
         // … load the listing's context and the bid book in this transaction
-        ex := &Execution{Auction: l, StartPrice: …, CategoryPath: …, Book: book, Chain: s.chain}
+        ex := &Execution{Auction: l, StartPrice: …, CategoryPath: …, Book: book, Chain: s.chain, CheckBidder: …}
         if rec, event, err = cmd.Execute(ctx, ex); err != nil {
             return err // rolled back: nothing saved, nothing logged
         }

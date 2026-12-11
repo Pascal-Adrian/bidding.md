@@ -9,6 +9,38 @@ export const router = createBrowserRouter([
     ErrorBoundary: MainErrorFallback,
   },
   {
+    path: '/auctions/:auctionId',
+    lazy: async () => ({ Component: (await import('@/app/routes/auction')).AuctionRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    // Pages that need a session: RequireAuth sends visitors to /login and back.
+    lazy: async () => ({ Component: (await import('@/features/auth/components/require-auth')).RequireAuth }),
+    ErrorBoundary: MainErrorFallback,
+    children: [
+      {
+        path: '/sell/:listingId?',
+        lazy: async () => ({ Component: (await import('@/app/routes/sell')).SellRoute }),
+      },
+      {
+        path: '/activity',
+        lazy: async () => ({ Component: (await import('@/app/routes/activity')).ActivityRoute }),
+      },
+      {
+        path: '/notifications',
+        lazy: async () => ({ Component: (await import('@/app/routes/notifications')).NotificationsRoute }),
+      },
+      {
+        path: '/deals/:auctionId',
+        lazy: async () => ({ Component: (await import('@/app/routes/deal')).DealRoute }),
+      },
+      {
+        path: '/account',
+        lazy: async () => ({ Component: (await import('@/app/routes/account')).AccountRoute }),
+      },
+    ],
+  },
+  {
     path: '/login',
     lazy: async () => ({ Component: (await import('@/app/routes/auth/login')).LoginRoute }),
     ErrorBoundary: MainErrorFallback,
@@ -21,6 +53,27 @@ export const router = createBrowserRouter([
   {
     path: '/reset-password',
     lazy: async () => ({ Component: (await import('@/app/routes/auth/reset-password')).ResetPasswordRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    path: '/terms',
+    lazy: async () => ({ Component: (await import('@/app/routes/legal')).TermsRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    path: '/privacy',
+    lazy: async () => ({ Component: (await import('@/app/routes/legal')).PrivacyRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    path: '/how-it-works',
+    lazy: async () => ({ Component: (await import('@/app/routes/how-it-works')).HowItWorksRoute }),
+    ErrorBoundary: MainErrorFallback,
+  },
+  {
+    // Any other URL: a "Page not found" page, not the error boundary.
+    path: '*',
+    lazy: async () => ({ Component: (await import('@/app/routes/not-found')).NotFoundRoute }),
     ErrorBoundary: MainErrorFallback,
   },
 ])

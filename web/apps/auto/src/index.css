@@ -1,10 +1,14 @@
 @import "tailwindcss";
+/* Self-hosted variable fonts (one file per subset covers every weight we use: Onest 400–800,
+   JetBrains Mono 500/700). Latin, Latin-ext (ă, ș, ț) and Cyrillic subsets load on demand. */
+@import "@fontsource-variable/onest";
+@import "@fontsource-variable/jetbrains-mono";
 @source "../../../packages/ui/src"; /* scan the shared shadcn/ui primitives */
 
 /* Design tokens — keep in sync with docs/design.md §2. */
 @theme {
-  --font-sans: "Onest", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Onest Variable", "Onest", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
   --color-ink: #0B0D12;
   --color-ink-2: #3A3F4A;
   --color-muted: #5B616E;

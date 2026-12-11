@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
@@ -67,6 +68,13 @@ type Login struct {
 	ExpiresAt time.Time
 }
 
+// GrantAdmin makes the user with this email an admin (a moderator). Only the development hook
+// POST /api/dev/users/admin calls it: there is no screen for roles yet. ErrNotFound for no such
+// user. Sessions read the role on every request, so it applies at once.
+func (s *Service) GrantAdmin(ctx context.Context, email string) error {
+	return s.repo.SetRole(ctx, normalizeEmail(email), RoleAdmin)
+}
+
 // Register creates an account with role "user", logs it in and publishes UserRegistered.
 // Errors: ValidationError, ErrEmailTaken.
 func (s *Service) Register(ctx context.Context, req RegisterRequest) (Login, error) {
@@ -85,7 +93,7 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (Login, err
 		s.logger.ErrorContext(ctx, "publish user.registered", "user_id", u.ID, "err", err)
 	}
 
-	return s.startSession(ctx, u)
+	return s.startSession(ctx, u, req.Device)
 }
 
 // Login checks the email and password and starts a new session.
@@ -113,7 +121,7 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (Login, error) {
 	if u.Suspended(s.now()) { // only after the password: don't tell strangers who is suspended
 		return Login{}, &SuspendedError{Until: *u.SuspendedUntil}
 	}
-	return s.startSession(ctx, u)
+	return s.startSession(ctx, u, req.Device)
 }
 
 // Suspend suspends the user until until (a moderator's action, from messaging) and logs them
@@ -138,17 +146,34 @@ func (s *Service) Authenticate(ctx context.Context, token string) (User, error) 
 	if token == "" {
 		return User{}, ErrUnauthenticated
 	}
-	u, err := s.repo.UserBySession(ctx, hashToken(token), s.now())
+	hash, now := hashToken(token), s.now()
+	u, err := s.repo.UserBySession(ctx, hash, now)
 	if errors.Is(err, ErrNotFound) {
 		return User{}, ErrUnauthenticated
 	}
-	return u, err
+	if err != nil {
+		return User{}, err
+	}
+	// "Last active" is only shown to the user: a failure is logged, not fatal.
+	if err := s.repo.TouchSession(ctx, hash, now, now.Add(-touchEvery)); err != nil {
+		s.logger.WarnContext(ctx, "touch session", "err", err)
+	}
+	return u, nil
 }
 
-func (s *Service) startSession(ctx context.Context, u User) (Login, error) {
+// maxUserAgent is how much of the User-Agent header a session keeps (sessions.user_agent).
+const maxUserAgent = 512
+
+// touchEvery is how stale a session's last-used time may get before a request updates it.
+const touchEvery = 5 * time.Minute
+
+func (s *Service) startSession(ctx context.Context, u User, d Device) (Login, error) {
 	token, hash := newSessionToken()
 	expires := s.now().Add(s.sessionTTL)
-	if err := s.repo.CreateSession(ctx, Session{TokenHash: hash, UserID: u.ID, ExpiresAt: expires}); err != nil {
+	if len(d.UserAgent) > maxUserAgent {
+		d.UserAgent = strings.ToValidUTF8(d.UserAgent[:maxUserAgent], "")
+	}
+	if err := s.repo.CreateSession(ctx, Session{TokenHash: hash, UserID: u.ID, ExpiresAt: expires, Device: d}); err != nil {
 		return Login{}, err
 	}
 	return Login{User: u, Token: token, ExpiresAt: expires}, nil

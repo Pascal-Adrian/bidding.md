@@ -24,6 +24,7 @@ var slugPattern = regexp.MustCompile(`^[a-z0-9]+([_-][a-z0-9]+)*$`)
 func ParseFilters(q url.Values) (Filters, error) {
 	errs := ValidationError{}
 	f := Filters{
+		Words:       words(text(q, "q", maxQueryLen, errs)),
 		Make:        text(q, "make", 40, errs),
 		Model:       text(q, "model", 60, errs),
 		YearMin:     number(q, "yearMin", 1900, 2100, errs),
@@ -84,6 +85,24 @@ func ParseFilters(q url.Values) (Filters, error) {
 }
 
 // text returns a trimmed parameter of at most maxLen characters.
+// The search box: at most this many characters and words (the rest of the words are ignored).
+const (
+	maxQueryLen   = 80
+	maxQueryWords = 6
+)
+
+// words splits the search box text into lower-case words, at most maxQueryWords.
+func words(s string) []string {
+	w := strings.Fields(strings.ToLower(s))
+	if len(w) == 0 {
+		return nil
+	}
+	if len(w) > maxQueryWords {
+		w = w[:maxQueryWords]
+	}
+	return w
+}
+
 func text(q url.Values, name string, maxLen int, errs ValidationError) string {
 	v := strings.TrimSpace(q.Get(name))
 	if len([]rune(v)) > maxLen {

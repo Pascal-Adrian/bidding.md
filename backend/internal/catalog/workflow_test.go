@@ -18,6 +18,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/imageproc/imagetest"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 )
 
@@ -141,7 +142,7 @@ func TestListingPhotos(t *testing.T) {
 	}
 
 	// A phone photo held upright, with private metadata: stored upright and without it.
-	phone := withSegments(testJPEG(t, 640, 480), exifSegment(binary.BigEndian, 6), commentSegment(secret))
+	phone := imagetest.WithSegments(testJPEG(t, 640, 480), imagetest.EXIFSegment(binary.BigEndian, 6), imagetest.CommentSegment(imagetest.Secret))
 	upright, err := f.svc.AddPhoto(ctx, id, f.seller.UserID, phone)
 	if err != nil {
 		t.Fatalf("AddPhoto(phone photo): %v", err)
@@ -150,9 +151,9 @@ func TestListingPhotos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if upright.Width != 480 || upright.Height != 640 || bytes.Contains(stored, []byte(secret)) || upright.SizeBytes != len(stored) {
+	if upright.Width != 480 || upright.Height != 640 || bytes.Contains(stored, []byte(imagetest.Secret)) || upright.SizeBytes != len(stored) {
 		t.Errorf("phone photo stored as %dx%d, %d bytes (file %d), metadata kept: %v; want 480x640 without metadata",
-			upright.Width, upright.Height, upright.SizeBytes, len(stored), bytes.Contains(stored, []byte(secret)))
+			upright.Width, upright.Height, upright.SizeBytes, len(stored), bytes.Contains(stored, []byte(imagetest.Secret)))
 	}
 	if err := f.svc.DeletePhoto(ctx, id, upright.ID, f.seller.UserID); err != nil {
 		t.Fatal(err)

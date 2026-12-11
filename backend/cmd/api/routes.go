@@ -28,6 +28,7 @@ import (
 type routerDeps struct {
 	DB            httpx.Pinger          // /api/health; the *pgxpool.Pool in production
 	Users         *user.Handler         // /api/auth/*; RequireAuth for the other protected routes
+	Account       *user.AccountHandler  // /api/me/* (profile, photo, switches, password, devices, watchlist writes)
 	Catalog       *catalog.Handler      // /api/categories, listing delete/submit/photos, /api/admin/listings
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
@@ -42,6 +43,14 @@ type routerDeps struct {
 	// DevPayments plays the customer at the mock payment providers
 	// (POST /api/dev/payments/{provider}/{ref}/complete). Nil in production: not registered.
 	DevPayments http.Handler
+	// Dev is the development-only test hooks under /api/dev (latest SMS, make admin, move an
+	// auction's deadline to now). Nil in production: not registered.
+	Dev *devHandler
+	// SEO: GET /sitemap.xml and GET /robots.txt (always), and the built SPA (WEB_DIR) for every
+	// other URL, with the page's meta tags. Web is nil when WEB_DIR is empty (Vite serves the app).
+	Sitemap http.Handler
+	Robots  http.Handler
+	Web     http.Handler
 }
 
 // mediaURLPrefix is where uploaded files are served; storage.LocalDisk builds URLs with it.
@@ -65,6 +74,12 @@ const (
 	wsConnectWindow = time.Minute
 )
 
+// Per-user limit on VIN lookups: a real provider charges per lookup.
+const (
+	vinUserLimit  = 30
+	vinUserWindow = time.Hour
+)
+
 // Per-user limit on photo uploads, so a script can't fill the disk.
 const (
 	uploadUserLimit  = 100
@@ -86,6 +101,13 @@ const (
 const (
 	messageLimit  = 30
 	messageWindow = time.Minute
+
+	// Password changes and account deletion check the current password: limited per user so a
+	// stolen session can't guess it. Profile photos are re-encoded (CPU), so limited too.
+	passwordUserLimit  = 5
+	passwordUserWindow = 15 * time.Minute
+	avatarUserLimit    = 20
+	avatarUserWindow   = time.Hour
 )
 
 // Per-IP limits on endpoints that guessing or spam would target (in-memory, per process).
@@ -170,9 +192,10 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(apiTimeout))
 			r.Get("/health", httpx.Health(deps.DB, 2*time.Second))
-			r.Get("/categories", deps.Catalog.Categories) // public, read-only
-			r.Get("/search", deps.Search.Search)          // public, read-only
-			r.Get("/rates", deps.Rates.ServeHTTP)         // public: official exchange rates
+			r.Get("/categories", deps.Catalog.Categories)                      // public, read-only
+			r.With(deps.Users.OptionalAuth).Get("/search", deps.Search.Search) // public; marks the caller's watched cards
+			r.Get("/auctions/{auctionID}", deps.Search.Auction)                // public auction page, read-only
+			r.Get("/rates", deps.Rates.ServeHTTP)                              // public: official exchange rates
 			authRoutes(r, deps)
 			adminRoutes(r, deps)
 			bidRoutes(r, deps)
@@ -182,6 +205,10 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 			threadRoutes(r, deps)
 		})
 		listingRoutes(r, deps)
+		meRoutes(r, deps)
+		if deps.Dev != nil {
+			devRoutes(r, deps.Dev)
+		}
 	})
 
 	// Live auction updates. Outside /api and its Timeout groups (see above). Public: anyone
@@ -191,6 +218,17 @@ func newRouter(logger *slog.Logger, cfg config.Config, deps routerDeps) http.Han
 
 	// Uploaded photos. Outside /api: static files, cached by browsers, no API timeout.
 	r.Handle(mediaURLPrefix+"/*", http.StripPrefix(mediaURLPrefix, deps.Media))
+
+	// Search engines and link previews. The SPA catch-all comes last: chi tries /api, /ws and
+	// /media first (more specific), so an unknown /api/… path stays a JSON-less 404 of the API.
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.Timeout(apiTimeout))
+		r.Get("/sitemap.xml", deps.Sitemap.ServeHTTP)
+		r.Get("/robots.txt", deps.Robots.ServeHTTP)
+		if deps.Web != nil {
+			r.Handle("/*", deps.Web)
+		}
+	})
 
 	return r
 }
@@ -244,11 +282,13 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(apiTimeout))
 			r.With(jsonOnly).Post("/", deps.Vehicles.Create)
+			r.With(jsonOnly, auth.LimitByUser(vinUserLimit, vinUserWindow)).Post("/vin", deps.Vehicles.DecodeVIN)
 			r.Get("/mine", deps.Vehicles.ListMine)
 			r.Get("/{listingID}", deps.Vehicles.Get)
 			r.With(jsonOnly).Put("/{listingID}", deps.Vehicles.Update)
 			r.Delete("/{listingID}", deps.Catalog.DeleteListing)
 			r.Post("/{listingID}/submit", deps.Catalog.SubmitListing)
+			r.Post("/{listingID}/relist", deps.Vehicles.Relist)
 			r.With(jsonOnly).Put("/{listingID}/photos/order", deps.Catalog.ReorderPhotos)
 			r.Delete("/{listingID}/photos/{photoID}", deps.Catalog.DeletePhoto)
 		})
@@ -262,17 +302,52 @@ func listingRoutes(r chi.Router, deps routerDeps) {
 	})
 }
 
-// bidRoutes registers /api/auctions/{auctionID}/bids (logged-in users). Placing and retracting
-// are limited per user ID; the limits run after RequireAuth, which puts the ID in the context.
+// meRoutes registers /api/me/*: the caller's account (Settings) and My activity.
+func meRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
+	r.Route("/me", func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(apiTimeout))
+			r.Get("/", deps.Account.Get)
+			r.With(jsonOnly, auth.LimitByUser(passwordUserLimit, passwordUserWindow)).Delete("/", deps.Account.Delete)
+			r.With(jsonOnly).Patch("/profile", deps.Account.UpdateProfile)
+			r.Delete("/avatar", deps.Account.RemoveAvatar)
+			r.With(jsonOnly).Put("/notifications", deps.Account.UpdateNotifications)
+			r.With(jsonOnly, auth.LimitByUser(passwordUserLimit, passwordUserWindow)).Post("/password", deps.Account.ChangePassword)
+			r.Get("/sessions", deps.Account.Sessions)
+			r.Post("/sessions/sign-out-others", deps.Account.SignOutOthers)
+			r.Delete("/sessions/{sessionID}", deps.Account.SignOut)
+			r.Get("/bids", deps.Search.MyBids)
+			r.Get("/cars", deps.Search.MyCars)
+			r.Get("/watchlist", deps.Search.Watchlist)
+			r.Put("/watchlist/{listingID}", deps.Account.Watch)
+			r.Delete("/watchlist/{listingID}", deps.Account.Unwatch)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(catalog.UploadTimeout))
+			r.With(
+				middleware.AllowContentType("multipart/form-data"),
+				auth.LimitByUser(avatarUserLimit, avatarUserWindow),
+			).Put("/avatar", deps.Account.SetAvatar)
+		})
+	})
+}
+
+// bidRoutes registers /api/auctions/{auctionID}/bids. The history is public (OptionalAuth: a
+// logged-in caller's own bids are marked); placing and retracting need RequireAuth and are
+// limited per user ID (the limits run after RequireAuth, which puts the ID in the context).
 func bidRoutes(r chi.Router, deps routerDeps) {
 	r.Route("/auctions/{auctionID}/bids", func(r chi.Router) {
-		r.Use(deps.Users.RequireAuth)
-		r.Get("/", deps.Bidding.History)
-		r.With(
-			middleware.AllowContentType("application/json"),
-			auth.LimitByUser(bidUserLimit, bidUserWindow),
-		).Post("/", deps.Bidding.PlaceBid)
-		r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
+		r.With(deps.Users.OptionalAuth).Get("/", deps.Bidding.History)
+		r.Group(func(r chi.Router) {
+			r.Use(deps.Users.RequireAuth)
+			r.With(
+				middleware.AllowContentType("application/json"),
+				auth.LimitByUser(bidUserLimit, bidUserWindow),
+			).Post("/", deps.Bidding.PlaceBid)
+			r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
+		})
 	})
 }
 

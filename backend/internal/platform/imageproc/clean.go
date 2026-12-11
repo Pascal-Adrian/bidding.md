@@ -1,4 +1,4 @@
-package catalog
+package imageproc
 
 import (
 	"bytes"
@@ -9,39 +9,32 @@ import (
 	"image/png"
 )
 
-const (
-	jpegQuality = 90 // re-encoding quality; visually lossless for photos
+const jpegQuality = 90 // re-encoding quality; visually lossless for photos
 
-	// maxCleaning is how many photos are decoded at the same time. A decoded photo takes at
-	// most maxDecodedBytes (90 MB), and turning a JPEG upright copies it once more, so this
-	// caps the memory uploads can use at about 360 MB.
-	maxCleaning = 2
-)
-
-// cleanImage decodes the photo and encodes it again. Only pixels survive, so every piece of
+// Clean decodes the photo and encodes it again. Only pixels survive, so every piece of
 // metadata is dropped: EXIF (GPS position, camera serial number, date taken), XMP, IPTC,
 // comments, colour profiles and PNG text chunks, plus anything hidden after the image data.
 // A JPEG's EXIF Orientation is applied to the pixels first, so phone photos stay upright.
-// info must come from checkImage, which has already limited the image size.
-func cleanImage(data []byte, info imageInfo) ([]byte, imageInfo, error) {
+// info must come from Check, which has already limited the image size.
+func Clean(data []byte, info Info) ([]byte, Info, error) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, info, ValidationError{"photo": "is not a readable JPEG or PNG image"}
+		return nil, info, &InvalidError{Reason: "is not a readable JPEG or PNG image"}
 	}
 
 	var buf bytes.Buffer
-	if info.contentType == "image/jpeg" {
+	if info.ContentType == "image/jpeg" {
 		img = orient(img, jpegOrientation(data))
 		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: jpegQuality})
 	} else {
 		err = png.Encode(&buf, img)
 	}
 	if err != nil {
-		return nil, info, fmt.Errorf("catalog: encode photo: %w", err)
+		return nil, info, fmt.Errorf("imageproc: encode: %w", err)
 	}
 
 	b := img.Bounds()
-	info.width, info.height = b.Dx(), b.Dy()
+	info.Width, info.Height = b.Dx(), b.Dy()
 	return buf.Bytes(), info, nil
 }
 

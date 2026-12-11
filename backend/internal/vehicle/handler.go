@@ -167,6 +167,74 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, toResponse(v))
 }
 
+// Relist handles POST /api/listings/{listingID}/relist: 201 + the new draft, a clone of the
+// seller's unsold car listing; 409 not_relistable unless the auction is unsold.
+func (h *Handler) Relist(w http.ResponseWriter, r *http.Request) {
+	id, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, auth.ErrUnauthorized)
+		return
+	}
+	v, err := h.svc.Relist(r.Context(), chi.URLParam(r, "listingID"), id.UserID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, toResponse(v))
+}
+
+// vinRequest is the body of POST /api/listings/vin.
+type vinRequest struct {
+	VIN string `json:"vin"`
+}
+
+// vinResponse is what the decoder knew: the car fields it filled (JSON names in filled; the
+// others are zero) and the normalized VIN.
+type vinResponse struct {
+	VIN        string     `json:"vin"`
+	Filled     []string   `json:"filled"`
+	Make       string     `json:"make,omitempty"`
+	Model      string     `json:"model,omitempty"`
+	Year       int        `json:"year,omitempty"`
+	Fuel       Fuel       `json:"fuel,omitempty"`
+	Gearbox    Gearbox    `json:"gearbox,omitempty"`
+	Drivetrain Drivetrain `json:"drivetrain,omitempty"`
+	Body       string     `json:"body,omitempty"`
+	EngineCC   int        `json:"engineCc,omitempty"`
+	PowerHP    int        `json:"powerHp,omitempty"`
+}
+
+// DecodeVIN handles POST /api/listings/vin: 200 + the fields the VIN decoder filled, 404
+// vin_not_found when it doesn't know the VIN, 502 vin_decoder_failed when the provider is down.
+func (h *Handler) DecodeVIN(w http.ResponseWriter, r *http.Request) {
+	var req vinRequest
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, httpx.ErrBadJSON)
+		return
+	}
+	car, filled, err := h.svc.DecodeVIN(r.Context(), req.VIN)
+	switch {
+	case errors.Is(err, ErrVINNotFound):
+		httpx.WriteError(w, http.StatusNotFound, httpx.Error{Code: "vin_not_found", Message: "the decoder doesn't know this VIN"})
+		return
+	case errors.Is(err, ErrDecoder):
+		h.logger.WarnContext(r.Context(), "vin decoder", "err", err)
+		httpx.WriteError(w, http.StatusBadGateway, httpx.Error{Code: "vin_decoder_failed", Message: "the VIN decoder is not available"})
+		return
+	case err != nil:
+		h.writeError(w, r, err)
+		return
+	}
+	if filled == nil {
+		filled = []string{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, vinResponse{
+		VIN: car.VIN, Filled: filled, Make: car.Make, Model: car.Model, Year: car.Year,
+		Fuel: car.Fuel, Gearbox: car.Gearbox, Drivetrain: car.Drivetrain, Body: car.Body,
+		EngineCC: car.EngineCC, PowerHP: car.PowerHP,
+	})
+}
+
 // writeError maps this module's errors, then catalog's, then answers 500.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var verr ValidationError
@@ -175,6 +243,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "validation_failed", Message: "some fields are invalid", Fields: verr})
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, httpx.Error{Code: "not_found", Message: "listing not found"})
+	case errors.Is(err, ErrNotRelistable):
+		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "not_relistable", Message: "only an unsold car can be relisted"})
 	case catalog.WriteError(w, err):
 	default:
 		h.logger.ErrorContext(r.Context(), "vehicle handler", "err", err)

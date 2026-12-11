@@ -10,6 +10,8 @@ export type User = {
   emailVerified: boolean
   phoneVerified: boolean
   createdAt: string // UTC, ISO 8601
+  displayName: string // set in My account; "" until then
+  city: string
 }
 
 export type RegisterRequest = {

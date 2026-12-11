@@ -15,12 +15,20 @@ import (
 
 // PostgresRepository implements Repository with the sqlc queries in db/queries/{users,sessions}.sql.
 type PostgresRepository struct {
-	q *dbgen.Queries
+	db DB
+	q  *dbgen.Queries
 }
 
-// NewPostgresRepository works on a pool, a single connection or a transaction (all dbgen.DBTX).
-func NewPostgresRepository(db dbgen.DBTX) *PostgresRepository {
-	return &PostgresRepository{q: dbgen.New(db)}
+// DB is what the repository runs on: a pool, a connection or a transaction. Begin is for
+// account deletion, which needs its own transaction (on a transaction it opens a savepoint).
+type DB interface {
+	dbgen.DBTX
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// NewPostgresRepository works on a pool, a single connection or a transaction.
+func NewPostgresRepository(db DB) *PostgresRepository {
+	return &PostgresRepository{db: db, q: dbgen.New(db)}
 }
 
 // Compile-time check that PostgresRepository satisfies Repository.
@@ -54,6 +62,8 @@ func (r *PostgresRepository) CreateSession(ctx context.Context, s Session) error
 		TokenHash: s.TokenHash,
 		UserID:    userID,
 		ExpiresAt: pgtype.Timestamptz{Time: s.ExpiresAt, Valid: true},
+		UserAgent: s.Device.UserAgent,
+		Ip:        s.Device.IP,
 	})
 	if err != nil {
 		return fmt.Errorf("user: create session: %w", err)
@@ -70,6 +80,29 @@ func (r *PostgresRepository) UserBySession(ctx context.Context, tokenHash []byte
 		return User{}, notFound(err, "get user by session")
 	}
 	return toUser(row.User), nil
+}
+
+func (r *PostgresRepository) TouchSession(ctx context.Context, tokenHash []byte, now, staleBefore time.Time) error {
+	err := r.q.TouchSession(ctx, dbgen.TouchSessionParams{
+		TokenHash:   tokenHash,
+		Now:         pgtype.Timestamptz{Time: now, Valid: true},
+		StaleBefore: pgtype.Timestamptz{Time: staleBefore, Valid: true},
+	})
+	if err != nil {
+		return fmt.Errorf("user: touch session: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) SetRole(ctx context.Context, email string, role Role) error {
+	n, err := r.q.SetUserRole(ctx, dbgen.SetUserRoleParams{Email: email, Role: dbgen.UserRole(role)})
+	if err != nil {
+		return fmt.Errorf("user: set role: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *PostgresRepository) SuspendUser(ctx context.Context, userID string, until time.Time) error {
@@ -232,6 +265,12 @@ func toUser(row dbgen.User) User {
 		PhoneVerifiedAt: timePtr(row.PhoneVerifiedAt),
 		SuspendedUntil:  timePtr(row.SuspendedUntil),
 		CreatedAt:       row.CreatedAt.Time,
+		DisplayName:     row.DisplayName,
+		City:            row.City,
+		AvatarKey:       row.AvatarKey,
+		Notify: NotificationPrefs{
+			Outbid: row.NotifyOutbid, Watched: row.NotifyWatched, Results: row.NotifyResults, News: row.NotifyNews,
+		},
 	}
 }
 

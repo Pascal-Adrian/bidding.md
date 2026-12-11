@@ -15,7 +15,20 @@ type Catalog interface {
 	Categories(ctx context.Context) (*catalog.Group, error)
 	Photos(ctx context.Context, listingID string) ([]catalog.Photo, error)
 	PhotosByListings(ctx context.Context, listingIDs []string) (map[string][]catalog.Photo, error)
+	// CopyPhotos and DeleteListing are used by Relist.
+	CopyPhotos(ctx context.Context, fromListingID, toListingID, sellerID string) error
+	DeleteListing(ctx context.Context, id, sellerID string) error
 }
+
+// Auctions is what Relist needs from the auction module: record that the seller's unsold car
+// was listed again (Unsold → Relisted). ErrNotRelistable when the auction isn't unsold or isn't
+// the seller's. cmd/api adapts auction.Service to it.
+type Auctions interface {
+	Relist(ctx context.Context, listingID, sellerID string) error
+}
+
+// ErrNotRelistable: only the seller's unsold car can be listed again.
+var ErrNotRelistable = errors.New("vehicle: only an unsold car can be relisted")
 
 // CarListingView is a car listing with its photos, as the API shows it.
 type CarListingView struct {
@@ -25,9 +38,16 @@ type CarListingView struct {
 
 // Service is the vehicle module's business logic.
 type Service struct {
-	vins    VINDecoder
-	repo    Repository
-	catalog Catalog
+	vins     VINDecoder
+	repo     Repository
+	catalog  Catalog
+	auctions Auctions // nil until WithAuctions: Relist then refuses
+}
+
+// WithAuctions connects the auction module for Relist and returns s.
+func (s *Service) WithAuctions(a Auctions) *Service {
+	s.auctions = a
+	return s
 }
 
 // NewService returns the vehicle service. vins is the VIN decoder adapter (vinmock.Adapter
@@ -51,6 +71,18 @@ func (s *Service) PrefillFromVIN(ctx context.Context, b *CarListingBuilder, vin 
 	}
 	decoded.VIN = vin // the seller's VIN, whatever the provider echoed back
 	return b.Prefill(decoded), nil
+}
+
+// DecodeVIN is the sell form's "Autofill" before a listing exists: it runs PrefillFromVIN on an
+// empty builder and returns the car fields the decoder knew, with their JSON names. Nothing is
+// stored; the form copies the values into its fields.
+func (s *Service) DecodeVIN(ctx context.Context, vin string) (Car, []string, error) {
+	b := NewCarListingBuilder(nil)
+	filled, err := s.PrefillFromVIN(ctx, b, vin)
+	if err != nil {
+		return Car{}, nil, err
+	}
+	return b.car, filled, nil
 }
 
 // newBuilder returns a builder on the current Cars category.
@@ -112,6 +144,44 @@ func (s *Service) Update(ctx context.Context, id, sellerID string, req CarListin
 		return CarListingView{}, err
 	}
 	return s.withPhotos(ctx, updated)
+}
+
+// Relist lists the seller's unsold car again (Prototype): the listing and its car are cloned
+// into a new draft (CloneForRelist: same type, prices, car and description; new ID, no review,
+// no auction window), the photos are copied, and the old auction moves Unsold → Relisted.
+// The draft is created first and deleted again if the auction refuses (not unsold, or a
+// second click), so a refusal leaves nothing behind. The seller then reviews the draft in the
+// sell form, proposes a new window and submits it.
+func (s *Service) Relist(ctx context.Context, listingID, sellerID string) (CarListingView, error) {
+	if s.auctions == nil {
+		return CarListingView{}, ErrNotRelistable
+	}
+	old, err := s.repo.CarListingByID(ctx, listingID)
+	if err != nil {
+		return CarListingView{}, err
+	}
+	if old.Listing.Core().SellerID != sellerID {
+		return CarListingView{}, ErrNotFound
+	}
+	if old.Listing.Core().Status != catalog.StatusApproved { // only approved listings get auctions
+		return CarListingView{}, ErrNotRelistable
+	}
+	created, err := s.repo.CreateCarListing(ctx, old.CloneForRelist())
+	if err != nil {
+		return CarListingView{}, err
+	}
+	newID := created.Listing.Core().ID
+	err = s.catalog.CopyPhotos(ctx, listingID, newID, sellerID)
+	if err == nil {
+		err = s.auctions.Relist(ctx, listingID, sellerID)
+	}
+	if err != nil {
+		if derr := s.catalog.DeleteListing(ctx, newID, sellerID); derr != nil {
+			return CarListingView{}, errors.Join(err, fmt.Errorf("vehicle: delete the relist draft %s: %w", newID, derr))
+		}
+		return CarListingView{}, err
+	}
+	return s.withPhotos(ctx, created)
 }
 
 // Get returns a car listing to its seller or an admin; anyone else gets ErrNotFound.

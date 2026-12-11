@@ -58,6 +58,8 @@ describe('ResetPasswordForm', () => {
       emailVerified: true,
       phoneVerified: true,
       createdAt: '2026-12-01T10:00:00Z',
+      displayName: '',
+      city: '',
     }
     let sessionEnded = false
     server.use(

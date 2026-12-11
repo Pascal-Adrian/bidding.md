@@ -59,7 +59,8 @@ func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
 		if err != nil {
 			return err
 		}
-		ex := &Execution{Auction: l, StartPrice: c.startPrice, CategoryPath: c.categoryPath, Book: book, Chain: s.chain}
+		ex := &Execution{Auction: l, StartPrice: c.startPrice, CategoryPath: c.categoryPath, Book: book, Chain: s.chain,
+			CheckBidder: func(ctx context.Context, bidderID string) (bool, error) { return s.store.lockBidder(ctx, q, bidderID) }}
 		if rec, event, err = cmd.Execute(ctx, ex); err != nil {
 			return err
 		}

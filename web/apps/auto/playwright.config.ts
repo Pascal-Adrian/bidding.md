@@ -7,6 +7,7 @@ const baseURL = `http://localhost:${port}`
 // specs mock /api with page.route, so they stay fast and deterministic.
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: 'stack/**', // the full-stack tests have their own config (playwright.stack.config.ts)
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

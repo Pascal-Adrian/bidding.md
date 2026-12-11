@@ -15,6 +15,8 @@ const base: User = {
   emailVerified: false,
   phoneVerified: false,
   createdAt: '2026-12-07T09:00:00Z',
+  displayName: '',
+  city: '',
 }
 
 function renderFlow() {

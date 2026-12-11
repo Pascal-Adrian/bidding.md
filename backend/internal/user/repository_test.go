@@ -127,6 +127,28 @@ func TestPostgresRepositorySessions(t *testing.T) {
 	}
 }
 
+// TestPostgresRepositorySetRole: the development hook's GrantAdmin path.
+func TestPostgresRepositorySetRole(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if _, err := repo.CreateUser(ctx, "mod@example.md", "hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetRole(ctx, "mod@example.md", RoleAdmin); err != nil {
+		t.Fatalf("SetRole: %v", err)
+	}
+	u, err := repo.UserByEmail(ctx, "mod@example.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Role != RoleAdmin {
+		t.Errorf("role = %q, want admin", u.Role)
+	}
+	if err := repo.SetRole(ctx, "nobody@example.md", RoleAdmin); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetRole(unknown) = %v, want ErrNotFound", err)
+	}
+}
+
 // TestPostgresRepositorySuspension: a suspended user's session no longer authenticates until
 // the suspension ends (even a session created after it started); the end is read back.
 func TestPostgresRepositorySuspension(t *testing.T) {

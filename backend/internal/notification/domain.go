@@ -73,4 +73,30 @@ type Repository interface {
 	MarkRead(ctx context.Context, userID, id string, now time.Time) error
 	// MarkAllRead marks every unread notification of userID read at now and returns how many.
 	MarkAllRead(ctx context.Context, userID string, now time.Time) (int, error)
+	// Prefs returns userID's notification switches. ErrNotFound if there is no such user.
+	Prefs(ctx context.Context, userID string) (Prefs, error)
+}
+
+// Prefs are the switches in Settings → Notifications that decide what is stored. Only the
+// two that have notifications behind them are here; "watched" and "news" are saved by the user
+// module but nothing is sent for them yet.
+type Prefs struct {
+	Outbid  bool // someone outbid you
+	Results bool // how your car's auction ended (seller)
+	Deleted bool // the account was deleted: nothing is stored any more
+}
+
+// Wants reports whether a user with these switches gets n. What a buyer must act on (won,
+// second-chance offer, negotiating below the reserve) can't be switched off: missing it would
+// break the deal. A seller's results can.
+func (p Prefs) Wants(n Notification) bool {
+	switch {
+	case p.Deleted:
+		return false
+	case n.Kind == KindOutbid:
+		return p.Outbid
+	case n.Role == RoleSeller && (n.Kind == KindAuctionSold || n.Kind == KindReserveNotMet || n.Kind == KindAuctionWon):
+		return p.Results
+	}
+	return true
 }

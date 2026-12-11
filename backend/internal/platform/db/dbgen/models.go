@@ -998,10 +998,14 @@ type Order struct {
 }
 
 type Session struct {
-	TokenHash []byte
-	UserID    pgtype.UUID
-	CreatedAt pgtype.Timestamptz
-	ExpiresAt pgtype.Timestamptz
+	TokenHash  []byte
+	UserID     pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+	ID         pgtype.UUID
+	UserAgent  string
+	Ip         string
+	LastSeenAt pgtype.Timestamptz
 }
 
 type User struct {
@@ -1014,6 +1018,14 @@ type User struct {
 	PhoneVerifiedAt pgtype.Timestamptz
 	CreatedAt       pgtype.Timestamptz
 	SuspendedUntil  pgtype.Timestamptz
+	DisplayName     string
+	City            string
+	AvatarKey       string
+	NotifyOutbid    bool
+	NotifyWatched   bool
+	NotifyResults   bool
+	NotifyNews      bool
+	DeletedAt       pgtype.Timestamptz
 }
 
 type VerificationCode struct {
@@ -1023,5 +1035,11 @@ type VerificationCode struct {
 	CodeHash  []byte
 	Attempts  int32
 	ExpiresAt pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+}
+
+type Watchlist struct {
+	UserID    pgtype.UUID
+	ListingID pgtype.UUID
 	CreatedAt pgtype.Timestamptz
 }

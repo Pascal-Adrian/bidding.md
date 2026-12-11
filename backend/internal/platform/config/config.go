@@ -41,7 +41,18 @@ type Config struct {
 	// English endpoint. Tests and offline development can point it at a local server.
 	BNMURL   string
 	RatesTTL time.Duration // RATES_TTL: how long fetched exchange rates are reused, e.g. "1h". Default: 1h
+	// WEB_DIR: the built SPA (web/apps/auto/dist). When set, this binary serves its files and
+	// answers every other page URL with its index.html (title and Open Graph tags filled in for
+	// auction pages). Empty (default): not served; in development Vite serves the app.
+	WebDir string
+	// PUBLIC_URL: the site's address as visitors see it, e.g. "https://auto.bidding.md", without a
+	// trailing slash. Absolute links need it: og:url, og:image, sitemap.xml, robots.txt.
+	// Default in development: http://localhost:8080; required in production.
+	PublicURL string
 }
+
+// defaultDevPublicURL is PUBLIC_URL when it isn't set in development.
+const defaultDevPublicURL = "http://localhost:8080"
 
 // defaultBNMURL is BNM's endpoint; bnm.DefaultURL holds the same value (config doesn't import it).
 const defaultBNMURL = "https://www.bnm.md/en/official_exchange_rates"
@@ -68,6 +79,11 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		MediaDir:        valueOr(getenv("MEDIA_DIR"), "./data/media"),
 		BNMURL:          valueOr(getenv("BNM_URL"), defaultBNMURL),
 		RatesTTL:        time.Hour,
+		WebDir:          getenv("WEB_DIR"),
+		PublicURL:       getenv("PUBLIC_URL"),
+	}
+	if cfg.PublicURL == "" && cfg.Env == EnvDevelopment {
+		cfg.PublicURL = defaultDevPublicURL
 	}
 
 	if s := getenv("LOG_LEVEL"); s != "" {
@@ -141,6 +157,11 @@ func (c Config) Validate() error {
 	}
 	if c.RatesTTL <= 0 {
 		errs = append(errs, fmt.Errorf("RATES_TTL must be positive, got %s", c.RatesTTL))
+	}
+	if c.PublicURL == "" {
+		errs = append(errs, errors.New("PUBLIC_URL is required in production"))
+	} else if err := validateOrigin(c.PublicURL); err != nil {
+		errs = append(errs, fmt.Errorf("PUBLIC_URL: %w", err))
 	}
 	return errors.Join(errs...)
 }

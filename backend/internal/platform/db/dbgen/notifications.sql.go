@@ -74,6 +74,27 @@ func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotification
 	return i, err
 }
 
+const getNotificationPrefs = `-- name: GetNotificationPrefs :one
+SELECT notify_outbid, notify_results, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM users
+WHERE id = $1
+`
+
+type GetNotificationPrefsRow struct {
+	NotifyOutbid  bool
+	NotifyResults bool
+	Deleted       bool
+}
+
+// The recipient's switches (Settings → Notifications), read from the user module's users table:
+// a read-only use of another module's table, like the listing title above. No row = no user.
+func (q *Queries) GetNotificationPrefs(ctx context.Context, id pgtype.UUID) (GetNotificationPrefsRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationPrefs, id)
+	var i GetNotificationPrefsRow
+	err := row.Scan(&i.NotifyOutbid, &i.NotifyResults, &i.Deleted)
+	return i, err
+}
+
 const listNotifications = `-- name: ListNotifications :many
 SELECT id, user_id, kind, role, auction_id, listing_id, listing_title, amount_minor, currency, created_at, read_at
 FROM notifications

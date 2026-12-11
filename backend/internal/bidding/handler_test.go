@@ -122,6 +122,10 @@ func TestBidEndpoints(t *testing.T) {
 		h.Bids[1].BidderNumber != 1 || !h.Bids[1].Mine || h.HighBid == nil || h.HighBid.ID != bobs.ID || h.MinimumBid != 520000 {
 		t.Fatalf("history = %+v", h)
 	}
+	// Anonymous (the route is public): the same bidder numbers, nothing marked as theirs.
+	if h := history(""); len(h.Bids) != 2 || h.Bids[0].BidderNumber != 2 || h.Bids[0].Mine || h.Bids[1].Mine {
+		t.Fatalf("anonymous history = %+v", h)
+	}
 
 	// Retractions: not someone else's, then bob's own (its ID in upper case is the same bid),
 	// then not twice; something that isn't a bid ID is no bid.

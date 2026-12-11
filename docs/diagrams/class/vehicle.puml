@@ -62,6 +62,7 @@ package vehicle {
   class CarListing {
     +Listing catalog.Listing
     +Car Car
+    +CloneForRelist() CarListing
   }
   class CarListingBuilder {
     -cars catalog.Category
@@ -90,16 +91,25 @@ package vehicle {
     -vins VINDecoder
     -repo Repository
     -catalog Catalog
+    -auctions Auctions
+    +WithAuctions(a Auctions) *Service
     +PrefillFromVIN(ctx, b, vin) ([]string, error)
+    +DecodeVIN(ctx, vin) (Car, []string, error)
     +Create(ctx, sellerID, req) (CarListingView, error)
     +Update(ctx, id, sellerID, req) (CarListingView, error)
     +Get(ctx, id, caller auth.Identity) (CarListingView, error)
     +ListMine(ctx, sellerID) ([]CarListingView, error)
+    +Relist(ctx, listingID, sellerID) (CarListingView, error)
   }
   interface Catalog <<interface>> {
     +Categories(ctx) (*catalog.Group, error)
     +Photos(ctx, listingID) ([]catalog.Photo, error)
     +PhotosByListings(ctx, listingIDs) (map[string][]catalog.Photo, error)
+    +CopyPhotos(ctx, from, to, sellerID) error
+    +DeleteListing(ctx, id, sellerID) error
+  }
+  interface Auctions <<interface>> {
+    +Relist(ctx, listingID, sellerID) error
   }
   class CarListingView {
     +CarListing
@@ -113,7 +123,7 @@ package vehicle {
   }
   class Handler {
     -svc *Service
-    +Create() / ListMine() / Get() / Update()
+    +Create() / ListMine() / Get() / Update() / DecodeVIN() / Relist()
   }
   class ValidationError <<map[string]string>>
   interface Repository <<interface>> {
@@ -187,6 +197,8 @@ CarListingBuilder ..> ValidationError
 Service --> VINDecoder
 Service --> Repository
 Service --> Catalog
+Service --> Auctions : Relist (Unsold → Relisted)
+Service ..> CarListing : CloneForRelist (Prototype)
 Service ..> CarListingView
 CarListingView *-- CarListing
 Handler --> Service

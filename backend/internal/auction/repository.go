@@ -213,6 +213,7 @@ func save(ctx context.Context, q *dbgen.Queries, a *Auction) error {
 	err = q.UpdateAuction(ctx, dbgen.UpdateAuctionParams{
 		ID:         id,
 		State:      dbgen.AuctionState(a.State()),
+		StartsAt:   pgtype.Timestamptz{Time: d.StartsAt, Valid: true},
 		EndsAt:     pgtype.Timestamptz{Time: d.EndsAt, Valid: true},
 		BuyerID:    buyer,
 		PriceMinor: pgtype.Int8{Int64: d.Price.Amount, Valid: d.BuyerID != ""},

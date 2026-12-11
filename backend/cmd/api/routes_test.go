@@ -61,16 +61,40 @@ func (emptyCatalogRepo) ListCategories(context.Context) ([]catalog.CategoryRecor
 	return nil, nil
 }
 
+// emptySearchRepo finds nothing: no listing matches, no auction exists.
+type emptySearchRepo struct{}
+
+func (emptySearchRepo) PublicAuctions(context.Context, int) ([]search.PublicAuction, error) {
+	return nil, nil
+}
+
+func (emptySearchRepo) Search(context.Context, search.Filters) ([]search.Card, int, error) {
+	return nil, 0, nil
+}
+
+func (emptySearchRepo) Auction(context.Context, string) (search.AuctionView, error) {
+	return search.AuctionView{}, search.ErrNotFound
+}
+
+func (emptySearchRepo) MyBids(context.Context, string) ([]search.MyBid, error) { return nil, nil }
+
+func (emptySearchRepo) MyCars(context.Context, string) ([]search.MyCar, error) { return nil, nil }
+
 func testDeps() routerDeps {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := user.NewService(noDBRepo{}, nil, nil, nil, discard)
 	catalogSvc := catalog.NewService(emptyCatalogRepo{}, nil, nil, discard)
+	usersHandler := user.NewHandler(svc, discard, true)
+	searchSvc := search.NewService(emptySearchRepo{}, nil)
 	return routerDeps{
 		DB:            okPinger{},
-		Users:         user.NewHandler(svc, discard, true),
+		Users:         usersHandler,
+		Account:       user.NewAccountHandler(user.NewAccountService(svc, nil, nil), usersHandler),
 		Catalog:       catalog.NewHandler(catalogSvc, discard),
 		Vehicles:      vehicle.NewHandler(vehicle.NewService(nil, nil, catalogSvc), discard),
-		Search:        search.NewHandler(search.NewService(nil, nil), discard),
+		Search:        search.NewHandler(searchSvc, discard),
+		Sitemap:       sitemap(searchSvc, "https://auto.bidding.md", discard),
+		Robots:        robots("https://auto.bidding.md"),
 		Bidding:       bidding.NewHandler(nil, discard),
 		Notifications: notification.NewHandler(nil, discard),
 		Media:         http.NotFoundHandler(),
@@ -145,7 +169,8 @@ func TestRoutes(t *testing.T) {
 		{name: "POST deal accept without session", method: http.MethodPost, path: "/api/auctions/abc/deal/accept", wantStatus: http.StatusUnauthorized},
 		{name: "POST deal decline without session", method: http.MethodPost, path: "/api/auctions/abc/deal/decline", wantStatus: http.StatusUnauthorized},
 		{name: "POST order back-out without session", method: http.MethodPost, path: "/api/orders/abc/back-out", wantStatus: http.StatusUnauthorized},
-		{name: "GET bids without session", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "GET bids is public", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusNotFound}, // reaches the handler: no such auction
+		{name: "GET /api/auctions/{id} is public", method: http.MethodGet, path: "/api/auctions/abc", wantStatus: http.StatusNotFound},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
 		{name: "GET notifications without session", method: http.MethodGet, path: "/api/notifications", wantStatus: http.StatusUnauthorized},
@@ -157,6 +182,12 @@ func TestRoutes(t *testing.T) {
 		{name: "POST confirm without session", method: http.MethodPost, path: "/api/orders/abc/confirm", wantStatus: http.StatusUnauthorized},
 		{name: "payment webhook is public (verification answers)", method: http.MethodPost, path: "/api/payments/visa/webhook", wantStatus: http.StatusBadRequest},
 		{name: "dev payments not registered without a handler", method: http.MethodPost, path: "/api/dev/payments/maib/x/complete", wantStatus: http.StatusNotFound},
+		{name: "dev SMS hook not registered without a handler", method: http.MethodGet, path: "/api/dev/sms/latest?phone=%2B37369123456", wantStatus: http.StatusNotFound},
+		{name: "dev admin hook not registered without a handler", method: http.MethodPost, path: "/api/dev/users/admin", wantStatus: http.StatusNotFound},
+		{name: "dev fast-forward not registered without a handler", method: http.MethodPost, path: "/api/dev/auctions/x/fast-forward", wantStatus: http.StatusNotFound},
+		{name: "GET /sitemap.xml", method: http.MethodGet, path: "/sitemap.xml", wantStatus: http.StatusOK},
+		{name: "GET /robots.txt", method: http.MethodGet, path: "/robots.txt", wantStatus: http.StatusOK},
+		{name: "no SPA without WEB_DIR", method: http.MethodGet, path: "/auctions/abc", wantStatus: http.StatusNotFound},
 		{name: "GET /ws without upgrade", method: http.MethodGet, path: "/ws", wantStatus: http.StatusUpgradeRequired},
 		{name: "ws only outside /api", method: http.MethodGet, path: "/api/ws", wantStatus: http.StatusNotFound},
 		{name: "media is served outside /api", method: http.MethodGet, path: "/media/listings/x.jpg", wantStatus: http.StatusNotFound},
@@ -170,6 +201,22 @@ func TestRoutes(t *testing.T) {
 		{name: "POST /api/auth/verify-phone without session", method: http.MethodPost, path: "/api/auth/verify-phone", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/password-reset/send needs a body", method: http.MethodPost, path: "/api/auth/password-reset/send", wantStatus: http.StatusBadRequest},
 		{name: "POST /api/auth/password-reset needs a body", method: http.MethodPost, path: "/api/auth/password-reset", wantStatus: http.StatusBadRequest},
+		{name: "GET /api/me without session", method: http.MethodGet, path: "/api/me", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me without session", method: http.MethodDelete, path: "/api/me", wantStatus: http.StatusUnauthorized},
+		{name: "PATCH /api/me/profile without session", method: http.MethodPatch, path: "/api/me/profile", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/me/avatar without session", method: http.MethodPut, path: "/api/me/avatar", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me/avatar without session", method: http.MethodDelete, path: "/api/me/avatar", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/me/notifications without session", method: http.MethodPut, path: "/api/me/notifications", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/me/password without session", method: http.MethodPost, path: "/api/me/password", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/sessions without session", method: http.MethodGet, path: "/api/me/sessions", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me/sessions/abc without session", method: http.MethodDelete, path: "/api/me/sessions/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/me/sessions/sign-out-others without session", method: http.MethodPost, path: "/api/me/sessions/sign-out-others", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/bids without session", method: http.MethodGet, path: "/api/me/bids", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/cars without session", method: http.MethodGet, path: "/api/me/cars", wantStatus: http.StatusUnauthorized},
+		{name: "GET /api/me/watchlist without session", method: http.MethodGet, path: "/api/me/watchlist", wantStatus: http.StatusUnauthorized},
+		{name: "PUT /api/me/watchlist/abc without session", method: http.MethodPut, path: "/api/me/watchlist/abc", wantStatus: http.StatusUnauthorized},
+		{name: "DELETE /api/me/watchlist/abc without session", method: http.MethodDelete, path: "/api/me/watchlist/abc", wantStatus: http.StatusUnauthorized},
+		{name: "POST /api/listings/abc/relist without session", method: http.MethodPost, path: "/api/listings/abc/relist", wantStatus: http.StatusUnauthorized},
 		{name: "POST /api/auth/logout without session", method: http.MethodPost, path: "/api/auth/logout", wantStatus: http.StatusNoContent},
 	}
 
@@ -527,6 +574,9 @@ func TestAuthRequiresJSON(t *testing.T) {
 // sessionRepo answers every session lookup with a user whose ID comes from the token, so each
 // cookie value is its own user. Everything else panics (embedded nil interface).
 type sessionRepo struct{ user.Repository }
+
+// TouchSession: Authenticate records when a session was last used; nothing to record here.
+func (sessionRepo) TouchSession(context.Context, []byte, time.Time, time.Time) error { return nil }
 
 func (sessionRepo) UserBySession(_ context.Context, tokenHash []byte, _ time.Time) (user.User, error) {
 	return user.User{ID: fmt.Sprintf("user-%x", tokenHash[:4]), Role: user.RoleUser}, nil

@@ -5,7 +5,7 @@ skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title search — read side (GET /api/search)
+title search — read side (GET /api/search, GET /api/auctions/{id})
 
 package search {
   enum Status <<string>> {
@@ -34,7 +34,7 @@ package search {
     +Page, PageSize int
   }
   class Card {
-    +ID, Type, Title, Highlights string
+    +ID, AuctionID, Type, Title, Highlights string
     +Region, Sector string
     +PhotoKey, PhotoURL string
     +Status Status
@@ -52,8 +52,49 @@ package search {
     ParseFilters(q url.Values) (Filters, error)
   }
   class ValidationError <<map[string]string>>
+  enum Phase <<string>> {
+    upcoming
+    live
+    ended
+  }
+  class AuctionView {
+    +ID, ListingID string
+    +Phase Phase
+    +StartsAt, EndsAt time.Time
+    +Type, Title, Description, Currency string
+    +StartPrice, BuyNowPrice, HighBid int64
+    +Car CarSpecs
+    +Photos []Photo
+    +Seller Seller
+    +HasReserve, ReserveMet bool
+    +BidCount, BidderCount int
+  }
+  class CarSpecs {
+    +Make, Model, Fuel, Gearbox, Drivetrain, Body, Color string
+    +Year, MileageKm, EngineCC, PowerHP int
+    +Steering, VIN, Region, Sector, Highlights string
+  }
+  class Photo {
+    +Key, URL string
+    +Width, Height int
+  }
+  class Seller {
+    +EmailVerified, PhoneVerified bool
+    +Since time.Time
+  }
+  class "MaskVIN" as MaskVIN <<func>> {
+    MaskVIN(vin string) string
+  }
   interface Repository <<interface>> {
     +Search(ctx, f Filters) ([]Card, int, error)
+    +Auction(ctx, auctionID string) (AuctionView, error)
+    +MyBids(ctx, userID string) ([]MyBid, error)
+    +MyCars(ctx, sellerID string) ([]MyCar, error)
+    +PublicAuctions(ctx, limit int) ([]PublicAuction, error)
+  }
+  class PublicAuction {
+    +ID string
+    +UpdatedAt time.Time
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -62,11 +103,16 @@ package search {
     -repo Repository
     -store storage.Storage
     +Search(ctx, f Filters) (Results, error)
+    +Auction(ctx, auctionID string) (AuctionView, error)
+    +MyBids(ctx, userID string) ([]MyBid, error)
+    +MyCars(ctx, sellerID string) ([]MyCar, error)
+    +PublicAuctions(ctx, limit int) ([]PublicAuction, error)
   }
   class Handler {
     -svc *Service
     -logger *slog.Logger
     +Search(w, r)
+    +Auction(w, r)
   }
 }
 
@@ -77,15 +123,16 @@ package storage {
 }
 
 package dbgen {
+  class GetAuctionViewRow
   class SearchListingsParams
   class SearchListingsRow
 }
 
 note bottom of PostgresRepository
-  one read-only query (db/queries/search.sql) over
+  read-only queries (db/queries/search.sql) over
   catalog: listings, listing_photos
-  vehicle: cars
-  (auction: later)
+  vehicle: cars · auction: auctions
+  bidding: bids · user: users (verification)
 end note
 
 Filters --> Status
@@ -98,6 +145,13 @@ PostgresRepository ..|> Repository
 PostgresRepository ..> SearchListingsParams
 PostgresRepository ..> SearchListingsRow
 PostgresRepository ..> Card : builds
+PostgresRepository ..> GetAuctionViewRow
+PostgresRepository ..> AuctionView : builds
+AuctionView --> Phase
+AuctionView *-- CarSpecs
+AuctionView *-- Photo
+AuctionView *-- Seller
+Service ..> MaskVIN
 Service --> Repository
 Service --> Storage : photo URLs
 Service ..> Results

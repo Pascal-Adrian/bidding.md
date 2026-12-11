@@ -173,6 +173,15 @@ func (r *PostgresRepository) SubmitListing(ctx context.Context, id, sellerID str
 		if err := lockEditable(ctx, q, lid, sid); err != nil {
 			return err
 		}
+		// The seller's row too (FOR SHARE): an account being deleted at the same moment either
+		// sees this listing in review and refuses, or is seen here as deleted.
+		canSell, err := q.LockSeller(ctx, sid)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("lock seller: %w", err)
+		}
+		if !canSell {
+			return ErrVerificationRequired
+		}
 		row, err = q.SubmitListing(ctx, dbgen.SubmitListingParams{
 			ID: lid, SellerID: sid, MinPhotos: int32(minPhotos),
 		})
@@ -373,7 +382,7 @@ func lockEditable(ctx context.Context, q *dbgen.Queries, listingID, sellerID pgt
 
 // txError returns the catalog's own errors from a transaction as they are, and wraps the rest.
 func txError(op string, err error) error {
-	for _, sentinel := range []error{ErrNotFound, ErrNotEditable, ErrTooManyPhotos, ErrPhotosChanged} {
+	for _, sentinel := range []error{ErrNotFound, ErrNotEditable, ErrTooManyPhotos, ErrPhotosChanged, ErrVerificationRequired} {
 		if errors.Is(err, sentinel) {
 			return sentinel
 		}

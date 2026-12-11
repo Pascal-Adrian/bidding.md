@@ -83,12 +83,29 @@ func (s *Service) notify(ctx context.Context, ns []Notification) error {
 		if n.UserID == "" {
 			continue // an event without that participant (defensive: events always carry them)
 		}
+		if !s.wanted(ctx, n) {
+			continue
+		}
 		if err := s.create(ctx, n); err != nil {
 			errs = append(errs, fmt.Errorf("notification: %s for user %s on auction %s: %w",
 				n.Kind, n.UserID, n.AuctionID, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// wanted checks the recipient's switches. If they can't be read (database error), the
+// notification is stored anyway: one unwanted message is better than a lost one.
+func (s *Service) wanted(ctx context.Context, n Notification) bool {
+	p, err := s.repo.Prefs(ctx, n.UserID)
+	if errors.Is(err, ErrNotFound) {
+		return false // no such user
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "notification: switches not read, storing anyway", "user", n.UserID, "err", err)
+		return true
+	}
+	return p.Wants(n)
 }
 
 // createTimeout bounds storing one notification, retries included. Each recipient gets its

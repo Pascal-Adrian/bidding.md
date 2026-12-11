@@ -1,4 +1,4 @@
-package catalog
+package imageproc
 
 import (
 	"bytes"
@@ -10,53 +10,12 @@ import (
 	"image/jpeg"
 	"image/png"
 	"testing"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/imageproc/imagetest"
 )
 
-const secret = "GPS 47.0105N 28.8638E SERIAL-123" // stands in for private metadata
-
-// exifSegment returns an APP1 EXIF segment whose first IFD holds the Orientation tag, with
-// secret appended inside the segment like real GPS data would be.
-func exifSegment(order binary.AppendByteOrder, orientation uint16) []byte {
-	var tiff []byte
-	if order.String() == "LittleEndian" {
-		tiff = append(tiff, "II"...)
-	} else {
-		tiff = append(tiff, "MM"...)
-	}
-	tiff = order.AppendUint16(tiff, 42)
-	tiff = order.AppendUint32(tiff, 8)      // IFD0 right after the header
-	tiff = order.AppendUint16(tiff, 2)      // two entries
-	tiff = order.AppendUint16(tiff, 0x010F) // Make (ASCII), skipped by the parser
-	tiff = order.AppendUint16(tiff, 2)
-	tiff = order.AppendUint32(tiff, 4)
-	tiff = append(tiff, "Cam\x00"...)
-	tiff = order.AppendUint16(tiff, 0x0112)      // Orientation
-	tiff = order.AppendUint16(tiff, 3)           // SHORT
-	tiff = order.AppendUint32(tiff, 1)           // one value
-	tiff = order.AppendUint16(tiff, orientation) // stored in the first 2 bytes
-	tiff = append(tiff, 0, 0)
-	tiff = order.AppendUint32(tiff, 0) // no next IFD
-	tiff = append(tiff, secret...)
-	payload := append([]byte("Exif\x00\x00"), tiff...)
-	seg := []byte{0xFF, 0xE1}
-	seg = binary.BigEndian.AppendUint16(seg, uint16(len(payload)+2))
-	return append(seg, payload...)
-}
-
-// withSegments inserts segments right after a JPEG's SOI marker.
-func withSegments(jpg []byte, segments ...[]byte) []byte {
-	out := append([]byte{}, jpg[:2]...)
-	for _, s := range segments {
-		out = append(out, s...)
-	}
-	return append(out, jpg[2:]...)
-}
-
-func commentSegment(text string) []byte {
-	seg := []byte{0xFF, 0xFE}
-	seg = binary.BigEndian.AppendUint16(seg, uint16(len(text)+2))
-	return append(seg, text...)
-}
+// testLimits are listing photos' limits, as catalog passes them.
+var testLimits = Limits{MaxBytes: 10 << 20, MinSide: 480, MaxPixels: 30_000_000, MaxDecodedBytes: 90_000_000}
 
 // markedJPEG is a w×h blue image with a red 100×100 square in its top-left corner.
 func markedJPEG(t *testing.T, w, h int) []byte {
@@ -84,17 +43,17 @@ func isRed(c color.Color) bool {
 }
 
 func TestJPEGOrientation(t *testing.T) {
-	base := testJPEG(t, 640, 480)
+	base := imagetest.JPEG(t, 640, 480)
 	tests := []struct {
 		name string
 		data []byte
 		want int
 	}{
 		{"no EXIF", base, 1},
-		{"big-endian 6", withSegments(base, exifSegment(binary.BigEndian, 6)), 6},
-		{"little-endian 8", withSegments(base, exifSegment(binary.LittleEndian, 8)), 8},
-		{"after a comment", withSegments(base, commentSegment("hi"), exifSegment(binary.BigEndian, 3)), 3},
-		{"out of range", withSegments(base, exifSegment(binary.BigEndian, 9)), 1},
+		{"big-endian 6", imagetest.WithSegments(base, imagetest.EXIFSegment(binary.BigEndian, 6)), 6},
+		{"little-endian 8", imagetest.WithSegments(base, imagetest.EXIFSegment(binary.LittleEndian, 8)), 8},
+		{"after a comment", imagetest.WithSegments(base, imagetest.CommentSegment("hi"), imagetest.EXIFSegment(binary.BigEndian, 3)), 3},
+		{"out of range", imagetest.WithSegments(base, imagetest.EXIFSegment(binary.BigEndian, 9)), 1},
 		{"not a JPEG", []byte("\x89PNG\r\n\x1a\n"), 1},
 		{"empty", nil, 1},
 	}
@@ -108,7 +67,7 @@ func TestJPEGOrientation(t *testing.T) {
 // TestJPEGOrientationDamaged feeds every truncation and a few corruptions of a real header:
 // the bytes come from clients, so the parser must never panic or read out of bounds.
 func TestJPEGOrientationDamaged(t *testing.T) {
-	data := withSegments(testJPEG(t, 640, 480), exifSegment(binary.LittleEndian, 6))
+	data := imagetest.WithSegments(imagetest.JPEG(t, 640, 480), imagetest.EXIFSegment(binary.LittleEndian, 6))
 	for n := range len(data) {
 		jpegOrientation(data[:n])
 	}
@@ -135,12 +94,12 @@ func TestCleanImageOrientation(t *testing.T) {
 		{2, 640, 480, 589, 50},  // mirrored: top-right
 	}
 	for _, tt := range tests {
-		data := withSegments(markedJPEG(t, w, h), exifSegment(binary.BigEndian, tt.orientation))
-		info, err := checkImage(data)
+		data := imagetest.WithSegments(markedJPEG(t, w, h), imagetest.EXIFSegment(binary.BigEndian, tt.orientation))
+		info, err := Check(data, testLimits)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cleaned, info, err := cleanImage(data, info)
+		cleaned, info, err := Clean(data, info)
 		if err != nil {
 			t.Fatalf("orientation %d: %v", tt.orientation, err)
 		}
@@ -149,9 +108,9 @@ func TestCleanImageOrientation(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := img.Bounds()
-		if b.Dx() != tt.wantW || b.Dy() != tt.wantH || info.width != tt.wantW || info.height != tt.wantH {
+		if b.Dx() != tt.wantW || b.Dy() != tt.wantH || info.Width != tt.wantW || info.Height != tt.wantH {
 			t.Errorf("orientation %d: size %dx%d (info %dx%d), want %dx%d",
-				tt.orientation, b.Dx(), b.Dy(), info.width, info.height, tt.wantW, tt.wantH)
+				tt.orientation, b.Dx(), b.Dy(), info.Width, info.Height, tt.wantW, tt.wantH)
 		}
 		if !isRed(img.At(tt.redX, tt.redY)) {
 			t.Errorf("orientation %d: pixel (%d,%d) = %v, want red", tt.orientation, tt.redX, tt.redY, img.At(tt.redX, tt.redY))
@@ -195,12 +154,12 @@ func TestOrientKeepsType(t *testing.T) {
 }
 
 func TestCleanImageStripsMetadata(t *testing.T) {
-	jpg := withSegments(testJPEG(t, 640, 480), exifSegment(binary.BigEndian, 1), commentSegment(secret))
-	jpg = append(jpg, secret...) // bytes hidden after the end-of-image marker
+	jpg := imagetest.WithSegments(imagetest.JPEG(t, 640, 480), imagetest.EXIFSegment(binary.BigEndian, 1), imagetest.CommentSegment(imagetest.Secret))
+	jpg = append(jpg, imagetest.Secret...) // bytes hidden after the end-of-image marker
 
-	pngData := testPNG(t, 640, 480)
+	pngData := imagetest.PNG(t, 640, 480)
 	// Insert a tEXt chunk after IHDR (8-byte signature + 25-byte IHDR chunk).
-	text := append([]byte("Comment\x00"), secret...)
+	text := append([]byte("Comment\x00"), imagetest.Secret...)
 	chunk := binary.BigEndian.AppendUint32(nil, uint32(len(text)))
 	chunk = append(chunk, "tEXt"...)
 	chunk = append(chunk, text...)
@@ -211,22 +170,22 @@ func TestCleanImageStripsMetadata(t *testing.T) {
 	}
 
 	for name, data := range map[string][]byte{"JPEG": jpg, "PNG": pngWithText} {
-		if !bytes.Contains(data, []byte(secret)) {
+		if !bytes.Contains(data, []byte(imagetest.Secret)) {
 			t.Fatalf("%s: test input has no metadata", name)
 		}
-		info, err := checkImage(data)
+		info, err := Check(data, testLimits)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		cleaned, cleanedInfo, err := cleanImage(data, info)
+		cleaned, cleanedInfo, err := Clean(data, info)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if bytes.Contains(cleaned, []byte(secret)) || bytes.Contains(cleaned, []byte("Exif")) || bytes.Contains(cleaned, []byte("tEXt")) {
+		if bytes.Contains(cleaned, []byte(imagetest.Secret)) || bytes.Contains(cleaned, []byte("Exif")) || bytes.Contains(cleaned, []byte("tEXt")) {
 			t.Errorf("%s: metadata survived cleaning", name)
 		}
-		if cleanedInfo.contentType != info.contentType {
-			t.Errorf("%s: content type changed to %s", name, cleanedInfo.contentType)
+		if cleanedInfo.ContentType != info.ContentType {
+			t.Errorf("%s: content type changed to %s", name, cleanedInfo.ContentType)
 		}
 	}
 }

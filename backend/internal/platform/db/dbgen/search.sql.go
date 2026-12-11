@@ -11,42 +11,379 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const searchListings = `-- name: SearchListings :many
-SELECT l.id, l.type, l.title, l.currency, l.start_price_minor, l.buy_now_minor,
-       l.price_eur_minor, l.reviewed_at,
-       c.make, c.model, c.year, c.mileage_km, c.region, c.sector, c.highlights,
-       p.storage_key AS photo_key,
-       count(*) OVER () AS total
+const getAuctionView = `-- name: GetAuctionView :one
+SELECT a.id, a.listing_id, a.state, a.starts_at, a.ends_at,
+       l.type, l.title, l.description, l.currency, l.start_price_minor, l.buy_now_minor,
+       c.make, c.model, c.year, c.mileage_km, c.fuel, c.gearbox, c.drivetrain, c.engine_cc,
+       c.power_hp, c.color, c.vin, c.steering, c.region, c.sector, c.highlights,
+       cat.name AS body,
+       (u.email_verified_at IS NOT NULL)::boolean AS seller_email_verified,
+       (u.phone_verified_at IS NOT NULL)::boolean AS seller_phone_verified,
+       u.created_at AS seller_since,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor, -- 0 = no standing bid
+       (l.reserve_minor IS NOT NULL)::boolean AS has_reserve,
+       (CASE
+           WHEN l.reserve_minor IS NULL THEN false
+           WHEN a.reserve_met IS NOT NULL THEN a.reserve_met
+           ELSE coalesce(hb.amount_minor >= l.reserve_minor, false)
+       END)::boolean AS reserve_met,
+       (SELECT count(*) FROM bids b WHERE b.auction_id = a.id AND b.retracted_at IS NULL) AS bid_count,
+       (SELECT count(DISTINCT b.bidder_id) FROM bids b WHERE b.auction_id = a.id AND b.retracted_at IS NULL) AS bidder_count
+FROM auctions a
+JOIN listings l ON l.id = a.listing_id
+JOIN cars c ON c.listing_id = l.id
+JOIN categories cat ON cat.id = l.category_id
+JOIN users u ON u.id = l.seller_id
+LEFT JOIN LATERAL (
+    SELECT b.amount_minor FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+    ORDER BY b.amount_minor DESC
+    LIMIT 1
+) hb ON true
+WHERE a.id = $1 AND a.state <> 'cancelled'
+`
+
+type GetAuctionViewRow struct {
+	ID                  pgtype.UUID
+	ListingID           pgtype.UUID
+	State               AuctionState
+	StartsAt            pgtype.Timestamptz
+	EndsAt              pgtype.Timestamptz
+	Type                ListingType
+	Title               string
+	Description         string
+	Currency            CurrencyCode
+	StartPriceMinor     pgtype.Int8
+	BuyNowMinor         pgtype.Int8
+	Make                string
+	Model               string
+	Year                int32
+	MileageKm           int32
+	Fuel                CarFuel
+	Gearbox             CarGearbox
+	Drivetrain          CarDrivetrain
+	EngineCc            int32
+	PowerHp             int32
+	Color               CarColor
+	Vin                 string
+	Steering            CarSteering
+	Region              string
+	Sector              string
+	Highlights          string
+	Body                string
+	SellerEmailVerified bool
+	SellerPhoneVerified bool
+	SellerSince         pgtype.Timestamptz
+	HighBidMinor        int64
+	HasReserve          bool
+	ReserveMet          bool
+	BidCount            int64
+	BidderCount         int64
+}
+
+// The public auction page: the auction, its listing and car, the seller's verification, and
+// the bids in short. Read-only, like the search above (ADR 0001). The hidden reserve never
+// leaves the query: only whether there is one (has_reserve) and whether the high bid reached it
+// (reserve_met; after the end, the auction's own reserve_met). Cancelled auctions are not public.
+func (q *Queries) GetAuctionView(ctx context.Context, id pgtype.UUID) (GetAuctionViewRow, error) {
+	row := q.db.QueryRow(ctx, getAuctionView, id)
+	var i GetAuctionViewRow
+	err := row.Scan(
+		&i.ID,
+		&i.ListingID,
+		&i.State,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.Type,
+		&i.Title,
+		&i.Description,
+		&i.Currency,
+		&i.StartPriceMinor,
+		&i.BuyNowMinor,
+		&i.Make,
+		&i.Model,
+		&i.Year,
+		&i.MileageKm,
+		&i.Fuel,
+		&i.Gearbox,
+		&i.Drivetrain,
+		&i.EngineCc,
+		&i.PowerHp,
+		&i.Color,
+		&i.Vin,
+		&i.Steering,
+		&i.Region,
+		&i.Sector,
+		&i.Highlights,
+		&i.Body,
+		&i.SellerEmailVerified,
+		&i.SellerPhoneVerified,
+		&i.SellerSince,
+		&i.HighBidMinor,
+		&i.HasReserve,
+		&i.ReserveMet,
+		&i.BidCount,
+		&i.BidderCount,
+	)
+	return i, err
+}
+
+const myBids = `-- name: MyBids :many
+WITH mine AS (
+    SELECT b.auction_id, max(b.amount_minor)::bigint AS my_bid_minor, max(b.placed_at)::timestamptz AS last_bid_at
+    FROM bids b
+    WHERE b.bidder_id = $1 AND b.retracted_at IS NULL
+    GROUP BY b.auction_id
+)
+SELECT a.id AS auction_id, a.listing_id, a.state, a.starts_at, a.ends_at,
+       (a.buyer_id IS NOT NULL AND a.buyer_id = $1)::boolean AS is_buyer,
+       coalesce(a.price_minor, 0)::bigint AS price_minor,
+       l.title, l.currency, c.highlights,
+       m.my_bid_minor, m.last_bid_at,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor,
+       (hb.bidder_id IS NOT NULL AND hb.bidder_id = $1)::boolean AS leading,
+       coalesce(p.storage_key, '')::text AS photo_key
+FROM mine m
+JOIN auctions a ON a.id = m.auction_id
+JOIN listings l ON l.id = a.listing_id
+JOIN cars c ON c.listing_id = l.id
+LEFT JOIN LATERAL (
+    SELECT b.amount_minor, b.bidder_id FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+    ORDER BY b.amount_minor DESC, b.placed_at
+    LIMIT 1
+) hb ON true
+LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
+ORDER BY (a.state IN ('scheduled', 'active', 'extended')) DESC,
+         CASE WHEN a.state IN ('scheduled', 'active', 'extended') THEN a.ends_at END ASC,
+         a.ends_at DESC
+LIMIT 200
+`
+
+type MyBidsRow struct {
+	AuctionID    pgtype.UUID
+	ListingID    pgtype.UUID
+	State        AuctionState
+	StartsAt     pgtype.Timestamptz
+	EndsAt       pgtype.Timestamptz
+	IsBuyer      bool
+	PriceMinor   int64
+	Title        string
+	Currency     CurrencyCode
+	Highlights   string
+	MyBidMinor   int64
+	LastBidAt    pgtype.Timestamptz
+	HighBidMinor int64
+	Leading      bool
+	PhotoKey     string
+}
+
+// My activity → My bids: every auction the user has a standing (not retracted) bid on, with
+// the user's highest bid, the auction's high bid and whether the user holds it, newest
+// activity first: running auctions by end, then the ended ones, latest first. At most 200.
+func (q *Queries) MyBids(ctx context.Context, userID pgtype.UUID) ([]MyBidsRow, error) {
+	rows, err := q.db.Query(ctx, myBids, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MyBidsRow
+	for rows.Next() {
+		var i MyBidsRow
+		if err := rows.Scan(
+			&i.AuctionID,
+			&i.ListingID,
+			&i.State,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.IsBuyer,
+			&i.PriceMinor,
+			&i.Title,
+			&i.Currency,
+			&i.Highlights,
+			&i.MyBidMinor,
+			&i.LastBidAt,
+			&i.HighBidMinor,
+			&i.Leading,
+			&i.PhotoKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const myCars = `-- name: MyCars :many
+SELECT l.id AS listing_id, l.status, l.rejection_reason, l.title, l.currency, l.start_price_minor,
+       l.created_at, c.highlights,
+       a.id AS auction_id, a.state AS auction_state, a.starts_at, a.ends_at,
+       coalesce(a.price_minor, 0)::bigint AS price_minor,
+       coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor,
+       coalesce(hb.bids, 0)::int AS bid_count,
+       coalesce(p.storage_key, '')::text AS photo_key
 FROM listings l
 JOIN cars c ON c.listing_id = l.id
+LEFT JOIN auctions a ON a.listing_id = l.id
+LEFT JOIN LATERAL (
+    SELECT max(b.amount_minor) AS amount_minor, count(*) AS bids FROM bids b
+    WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+) hb ON true
 LEFT JOIN listing_photos p ON p.listing_id = l.id AND p.position = 0
-WHERE l.status = 'approved'
-  AND ($1::text IS NULL OR lower(c.make) = lower($1))
-  AND ($2::text IS NULL OR lower(c.model) LIKE lower($2) || '%')
-  AND ($3::integer IS NULL OR c.year >= $3)
-  AND ($4::integer IS NULL OR c.year <= $4)
-  AND ($5::bigint IS NULL OR l.price_eur_minor >= $5)
-  AND ($6::bigint IS NULL OR l.price_eur_minor <= $6)
-  AND ($7::integer IS NULL OR c.mileage_km <= $7)
-  AND (cardinality($8::text[]) = 0 OR c.fuel::text = ANY($8::text[]))
-  AND (cardinality($9::text[]) = 0 OR c.gearbox::text = ANY($9::text[]))
-  AND (cardinality($10::text[]) = 0 OR c.drivetrain::text = ANY($10::text[]))
-  AND (cardinality($11::text[]) = 0 OR c.region = ANY($11::text[]))
-  AND ($12::text IS NULL OR c.sector = $12)
-  AND (NOT $13::boolean OR l.type <> 'reserve_auction')
+WHERE l.seller_id = $1
+ORDER BY l.created_at DESC
+LIMIT 200
+`
+
+type MyCarsRow struct {
+	ListingID       pgtype.UUID
+	Status          ListingStatus
+	RejectionReason string
+	Title           string
+	Currency        CurrencyCode
+	StartPriceMinor pgtype.Int8
+	CreatedAt       pgtype.Timestamptz
+	Highlights      string
+	AuctionID       pgtype.UUID
+	AuctionState    NullAuctionState
+	StartsAt        pgtype.Timestamptz
+	EndsAt          pgtype.Timestamptz
+	PriceMinor      int64
+	HighBidMinor    int64
+	BidCount        int32
+	PhotoKey        string
+}
+
+// My activity → My cars: every listing of the seller, any status, with its auction (if one
+// exists) and the auction's high bid and bid count; newest first. At most 200.
+func (q *Queries) MyCars(ctx context.Context, sellerID pgtype.UUID) ([]MyCarsRow, error) {
+	rows, err := q.db.Query(ctx, myCars, sellerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MyCarsRow
+	for rows.Next() {
+		var i MyCarsRow
+		if err := rows.Scan(
+			&i.ListingID,
+			&i.Status,
+			&i.RejectionReason,
+			&i.Title,
+			&i.Currency,
+			&i.StartPriceMinor,
+			&i.CreatedAt,
+			&i.Highlights,
+			&i.AuctionID,
+			&i.AuctionState,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.PriceMinor,
+			&i.HighBidMinor,
+			&i.BidCount,
+			&i.PhotoKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchListings = `-- name: SearchListings :many
+WITH card AS (
+    SELECT l.id, l.type, l.title, l.currency, l.start_price_minor, l.reviewed_at,
+           c.make, c.model, c.year, c.mileage_km, c.fuel, c.gearbox, c.drivetrain,
+           c.region, c.sector, c.highlights,
+           -- What the header's search box ("Make, model or VIN") looks in, lower-cased.
+           lower(c.make || ' ' || c.model || ' ' || l.title || ' ' || c.vin) AS search_text,
+           a.id AS auction_id, a.starts_at, a.ends_at,
+           coalesce(hb.amount_minor, 0)::bigint AS high_bid_minor, -- 0 = no standing bid
+           (CASE
+               WHEN a.id IS NULL OR a.state = 'scheduled' THEN 'upcoming'
+               WHEN a.state IN ('active', 'extended')
+                AND a.ends_at < (date_trunc('day', now() AT TIME ZONE 'Europe/Chisinau') + interval '1 day')
+                                AT TIME ZONE 'Europe/Chisinau' THEN 'ending_today'
+               WHEN a.state IN ('active', 'extended') THEN 'live'
+               ELSE 'results'
+           END)::text AS status,
+           (CASE
+               WHEN hb.amount_minor IS NULL THEN l.price_eur_minor
+               ELSE round(hb.amount_minor::numeric * l.price_eur_minor / l.start_price_minor)
+           END)::bigint AS price_eur
+    FROM listings l
+    JOIN cars c ON c.listing_id = l.id
+    LEFT JOIN auctions a ON a.listing_id = l.id
+    LEFT JOIN LATERAL (
+        SELECT b.amount_minor FROM bids b
+        WHERE b.auction_id = a.id AND b.retracted_at IS NULL
+        ORDER BY b.amount_minor DESC
+        LIMIT 1
+    ) hb ON true
+    WHERE l.status = 'approved' AND (a.state IS NULL OR a.state <> 'cancelled')
+)
+SELECT card.id, card.type, card.title, card.currency, card.start_price_minor, card.reviewed_at,
+       card.region, card.sector, card.highlights,
+       card.auction_id, card.starts_at, card.ends_at, card.high_bid_minor, card.status, card.price_eur,
+       p.storage_key AS photo_key,
+       ($1::uuid IS NOT NULL AND EXISTS (
+           SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = $1
+       ))::boolean AS watched,
+       count(*) OVER () AS total
+FROM card
+LEFT JOIN listing_photos p ON p.listing_id = card.id AND p.position = 0
+WHERE
+  -- The search box: every word (lower-cased, LIKE-escaped) appears in the make, model, title
+  -- or VIN. A sequential scan over approved listings, which is fine at MVP size (no pg_trgm).
+  NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS w(word)
+              WHERE card.search_text NOT LIKE '%' || w.word || '%')
+  AND ($3::text IS NULL OR lower(card.make) = lower($3))
+  AND ($4::text IS NULL OR lower(card.model) LIKE lower($4) || '%')
+  AND ($5::integer IS NULL OR card.year >= $5)
+  AND ($6::integer IS NULL OR card.year <= $6)
+  AND ($7::bigint IS NULL OR card.price_eur >= $7)
+  AND ($8::bigint IS NULL OR card.price_eur <= $8)
+  AND ($9::integer IS NULL OR card.mileage_km <= $9)
+  AND (cardinality($10::text[]) = 0 OR card.fuel::text = ANY($10::text[]))
+  AND (cardinality($11::text[]) = 0 OR card.gearbox::text = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0 OR card.drivetrain::text = ANY($12::text[]))
+  AND (cardinality($13::text[]) = 0 OR card.region = ANY($13::text[]))
+  AND ($14::text IS NULL OR card.sector = $14)
+  AND (NOT $15::boolean OR card.type <> 'reserve_auction')
+  -- My activity → Watching: only the viewer's watchlist.
+  AND (NOT $16::boolean OR EXISTS (
+      SELECT 1 FROM watchlist w WHERE w.listing_id = card.id AND w.user_id = $1))
+  -- The live tab includes the auctions ending today.
+  AND ($17::text = '' OR card.status = $17::text
+       OR ($17::text = 'live' AND card.status = 'ending_today'))
 ORDER BY
-  CASE WHEN $14::text = 'price_asc' THEN l.price_eur_minor END ASC,
-  CASE WHEN $14::text = 'price_desc' THEN l.price_eur_minor END DESC,
-  CASE WHEN $14::text = 'year_desc' THEN c.year END DESC,
-  CASE WHEN $14::text = 'mileage_asc' THEN c.mileage_km END ASC,
-  -- ending_soonest: approved first, auction first, until auctions have an end time.
-  CASE WHEN $14::text = 'ending_soonest' THEN l.reviewed_at END ASC,
-  l.reviewed_at DESC, -- newest, and the tie-breaker for every sort
-  l.id
-LIMIT $16 OFFSET $15
+  CASE WHEN $18::text = 'price_asc' THEN card.price_eur END ASC,
+  CASE WHEN $18::text = 'price_desc' THEN card.price_eur END DESC,
+  CASE WHEN $18::text = 'year_desc' THEN card.year END DESC,
+  CASE WHEN $18::text = 'mileage_asc' THEN card.mileage_km END ASC,
+  -- ending_soonest: running auctions by end, then upcoming ones by start (approved first while
+  -- there is no auction yet), then results, the latest ended first.
+  CASE WHEN $18::text = 'ending_soonest' THEN
+      CASE card.status WHEN 'results' THEN 2 WHEN 'upcoming' THEN 1 ELSE 0 END END ASC,
+  CASE WHEN $18::text = 'ending_soonest' AND card.status <> 'results' AND card.status <> 'upcoming'
+       THEN card.ends_at END ASC,
+  CASE WHEN $18::text = 'ending_soonest' AND card.status = 'upcoming' THEN card.starts_at END ASC NULLS LAST,
+  CASE WHEN $18::text = 'ending_soonest' AND card.status = 'results' THEN card.ends_at END DESC,
+  CASE WHEN $18::text = 'ending_soonest' THEN card.reviewed_at END ASC,
+  card.reviewed_at DESC, -- newest, and the tie-breaker for every sort
+  card.id
+LIMIT $20 OFFSET $19
 `
 
 type SearchListingsParams struct {
+	ViewerID    pgtype.UUID
+	Words       []string
 	Make        pgtype.Text
 	ModelPrefix pgtype.Text
 	YearMin     pgtype.Int4
@@ -60,6 +397,8 @@ type SearchListingsParams struct {
 	Regions     []string
 	Sector      pgtype.Text
 	NoReserve   bool
+	WatchedOnly bool
+	Status      string
 	Sort        string
 	PageOffset  int32
 	PageSize    int32
@@ -71,24 +410,36 @@ type SearchListingsRow struct {
 	Title           string
 	Currency        CurrencyCode
 	StartPriceMinor pgtype.Int8
-	BuyNowMinor     pgtype.Int8
-	PriceEurMinor   int64
 	ReviewedAt      pgtype.Timestamptz
-	Make            string
-	Model           string
-	Year            int32
-	MileageKm       int32
 	Region          string
 	Sector          string
 	Highlights      string
+	AuctionID       pgtype.UUID
+	StartsAt        pgtype.Timestamptz
+	EndsAt          pgtype.Timestamptz
+	HighBidMinor    int64
+	Status          string
+	PriceEur        int64
 	PhotoKey        pgtype.Text
+	Watched         bool
 	Total           int64
 }
 
 // Approved car listings matching the filters, one page, with the total match count. A filter
 // left NULL (or an empty list) doesn't filter. The card's first photo is position 0.
+// The card CTE joins each listing's auction (none yet right after approval) and its standing
+// high bid, and derives what the tabs filter on:
+//
+//	status    upcoming (no auction yet, or scheduled) · live (active/extended) · ending_today
+//	          (live, ending before the next midnight in Chișinău) · results (every state after
+//	          the end). Cancelled auctions are left out;
+//	price_eur the high bid in EUR, else the start price in EUR. A bid is in the listing's
+//	          currency, so it is scaled by the same rate as the stored EUR start price
+//	          (price_eur_minor / start_price_minor): no rates needed in SQL.
 func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) ([]SearchListingsRow, error) {
 	rows, err := q.db.Query(ctx, searchListings,
+		arg.ViewerID,
+		arg.Words,
 		arg.Make,
 		arg.ModelPrefix,
 		arg.YearMin,
@@ -102,6 +453,8 @@ func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) 
 		arg.Regions,
 		arg.Sector,
 		arg.NoReserve,
+		arg.WatchedOnly,
+		arg.Status,
 		arg.Sort,
 		arg.PageOffset,
 		arg.PageSize,
@@ -119,19 +472,55 @@ func (q *Queries) SearchListings(ctx context.Context, arg SearchListingsParams) 
 			&i.Title,
 			&i.Currency,
 			&i.StartPriceMinor,
-			&i.BuyNowMinor,
-			&i.PriceEurMinor,
 			&i.ReviewedAt,
-			&i.Make,
-			&i.Model,
-			&i.Year,
-			&i.MileageKm,
 			&i.Region,
 			&i.Sector,
 			&i.Highlights,
+			&i.AuctionID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.HighBidMinor,
+			&i.Status,
+			&i.PriceEur,
 			&i.PhotoKey,
+			&i.Watched,
 			&i.Total,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sitemapAuctions = `-- name: SitemapAuctions :many
+SELECT a.id, a.updated_at
+FROM auctions a
+WHERE a.state <> 'cancelled'
+ORDER BY a.updated_at DESC
+LIMIT $1
+`
+
+type SitemapAuctionsRow struct {
+	ID        pgtype.UUID
+	UpdatedAt pgtype.Timestamptz
+}
+
+// sitemap.xml: every public auction page (the same rule as GetAuctionView: not cancelled),
+// most recently changed first, at most @max_rows.
+func (q *Queries) SitemapAuctions(ctx context.Context, maxRows int32) ([]SitemapAuctionsRow, error) {
+	rows, err := q.db.Query(ctx, sitemapAuctions, maxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SitemapAuctionsRow
+	for rows.Next() {
+		var i SitemapAuctionsRow
+		if err := rows.Scan(&i.ID, &i.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

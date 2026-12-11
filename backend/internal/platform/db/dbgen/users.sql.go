@@ -15,7 +15,7 @@ const createUser = `-- name: CreateUser :one
 INSERT INTO users (email, password_hash)
 VALUES ($1, $2)
 ON CONFLICT (email) DO NOTHING
-RETURNING id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until
+RETURNING id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until, display_name, city, avatar_key, notify_outbid, notify_watched, notify_results, notify_news, deleted_at
 `
 
 type CreateUserParams struct {
@@ -38,15 +38,24 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.PhoneVerifiedAt,
 		&i.CreatedAt,
 		&i.SuspendedUntil,
+		&i.DisplayName,
+		&i.City,
+		&i.AvatarKey,
+		&i.NotifyOutbid,
+		&i.NotifyWatched,
+		&i.NotifyResults,
+		&i.NotifyNews,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until FROM users
-WHERE email = $1
+SELECT id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until, display_name, city, avatar_key, notify_outbid, notify_watched, notify_results, notify_news, deleted_at FROM users
+WHERE email = $1 AND deleted_at IS NULL
 `
 
+// A deleted account is never found: it can't log in or reset its password.
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
 	row := q.db.QueryRow(ctx, getUserByEmail, email)
 	var i User
@@ -60,8 +69,34 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.PhoneVerifiedAt,
 		&i.CreatedAt,
 		&i.SuspendedUntil,
+		&i.DisplayName,
+		&i.City,
+		&i.AvatarKey,
+		&i.NotifyOutbid,
+		&i.NotifyWatched,
+		&i.NotifyResults,
+		&i.NotifyNews,
+		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const setUserRole = `-- name: SetUserRole :execrows
+UPDATE users SET role = $1 WHERE email = $2 AND deleted_at IS NULL
+`
+
+type SetUserRoleParams struct {
+	Role  UserRole
+	Email string
+}
+
+// Development only (POST /api/dev/users/admin): there is no admin screen for roles yet.
+func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setUserRole, arg.Role, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const suspendUser = `-- name: SuspendUser :execrows
