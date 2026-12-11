@@ -196,6 +196,22 @@ func TestPostgresRepositorySuspension(t *testing.T) {
 	if err := repo.SuspendUser(ctx, "00000000-0000-0000-0000-000000000000", until); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SuspendUser(unknown): %v", err)
 	}
+
+	// Reactivating ends it at once; twice is fine; unknown IDs are ErrNotFound.
+	for range 2 {
+		if err := repo.ReactivateUser(ctx, u.ID); err != nil {
+			t.Fatalf("ReactivateUser: %v", err)
+		}
+	}
+	if got, _ := repo.UserByEmail(ctx, "vlad@example.md"); got.SuspendedUntil != nil || got.Suspended(now) {
+		t.Errorf("after ReactivateUser: until %v, want nil", got.SuspendedUntil)
+	}
+	if err := repo.ReactivateUser(ctx, "not-a-uuid"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ReactivateUser(bad id): %v", err)
+	}
+	if err := repo.ReactivateUser(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ReactivateUser(unknown): %v", err)
+	}
 }
 
 func TestPostgresRepositoryVerification(t *testing.T) {

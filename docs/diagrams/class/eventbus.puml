@@ -22,6 +22,7 @@ package eventbus {
   interface Subscriber <<interface>> {
     +Subscribe(eventName string, subscriber string, h Handler) error
     +SubscribeAll(eventNames []string, subscriber string, h Handler) error
+    +SubscribeEvery(subscriber string, h Handler) error
   }
 
   interface Bus <<interface>> {
@@ -34,6 +35,7 @@ package eventbus {
     -mu sync.RWMutex
     -subs map[string][]*subscription
     -all []*subscription
+    -every []*subscription
     -closed bool
     -publishing sync.WaitGroup
     -workers sync.WaitGroup
@@ -41,6 +43,7 @@ package eventbus {
     +Publish(ctx context.Context, e Event) error
     +Subscribe(eventName string, subscriber string, h Handler) error
     +SubscribeAll(eventNames []string, subscriber string, h Handler) error
+    +SubscribeEvery(subscriber string, h Handler) error
     +Shutdown(ctx context.Context) error
     -run(s *subscription)
     -deliver(s *subscription, d delivery)
@@ -83,6 +86,8 @@ note bottom of InProcessBus
   async delivery, in order per subscription.
   SubscribeAll: one subscription under several
   event names (one queue, one order); closed once via all.
+  SubscribeEvery: a subscription in every that gets
+  all events, whatever the name (admin event log).
   Shutdown: closed = true → wait publishers →
   close queues → wait workers (drain).
 end note

@@ -892,6 +892,13 @@ type DealThread struct {
 	OverdueAt pgtype.Timestamptz
 }
 
+type EventLog struct {
+	ID       int64
+	Name     string
+	Payload  []byte
+	LoggedAt pgtype.Timestamptz
+}
+
 type Listing struct {
 	ID              pgtype.UUID
 	SellerID        pgtype.UUID

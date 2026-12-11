@@ -48,9 +48,12 @@ type Publisher interface {
 // Subscriber is what a module needs to listen for events. subscriber names the listener
 // (e.g. "notification") and is used in logs. SubscribeAll registers one handler for several
 // event names with a single queue, so it sees them in the order they were published.
+// SubscribeEvery registers a handler for every event, whatever its name, including event
+// types added later (the admin event log); a NATS-backed bus would use the ">" wildcard.
 type Subscriber interface {
 	Subscribe(eventName, subscriber string, h Handler) error
 	SubscribeAll(eventNames []string, subscriber string, h Handler) error
+	SubscribeEvery(subscriber string, h Handler) error
 }
 
 // Bus is the full event bus: publish, subscribe and graceful shutdown. Only main (wiring)
@@ -68,6 +71,7 @@ type InProcessBus struct {
 
 	mu     sync.RWMutex
 	subs   map[string][]*subscription // event name → subscriptions
+	every  []*subscription            // SubscribeEvery: get every event, whatever its name
 	all    []*subscription            // each subscription once, even when it has several names
 	closed bool
 
@@ -128,7 +132,28 @@ func (b *InProcessBus) SubscribeAll(eventNames []string, subscriber string, h Ha
 	}
 	// A repeated name would queue each of its events twice.
 	names := slices.Compact(slices.Sorted(slices.Values(eventNames)))
+	return b.add(subscriber, h, func(s *subscription) {
+		for _, name := range names {
+			b.subs[name] = append(b.subs[name], s)
+		}
+	})
+}
 
+// SubscribeEvery registers h for every published event, whatever its name, with one queue and
+// one goroutine (publish order, as SubscribeAll).
+func (b *InProcessBus) SubscribeEvery(subscriber string, h Handler) error {
+	switch {
+	case subscriber == "":
+		return errors.New("eventbus: subscribe: empty subscriber name")
+	case h == nil:
+		return errors.New("eventbus: subscribe: nil handler")
+	}
+	return b.add(subscriber, h, func(s *subscription) { b.every = append(b.every, s) })
+}
+
+// add creates a subscription, lets register file it (called with b.mu held) and starts its
+// goroutine.
+func (b *InProcessBus) add(subscriber string, h Handler, register func(s *subscription)) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -140,9 +165,7 @@ func (b *InProcessBus) SubscribeAll(eventNames []string, subscriber string, h Ha
 		handler: h,
 		queue:   make(chan delivery, b.bufferSize),
 	}
-	for _, name := range names {
-		b.subs[name] = append(b.subs[name], s)
-	}
+	register(s)
 	b.all = append(b.all, s)
 
 	b.workers.Add(1)
@@ -150,8 +173,8 @@ func (b *InProcessBus) SubscribeAll(eventNames []string, subscriber string, h Ha
 	return nil
 }
 
-// Publish queues e for every subscriber of e.EventName() and returns without waiting for the
-// handlers. It blocks only while a subscriber's queue is full, after queuing e for every
+// Publish queues e for every subscriber of e.EventName() and every SubscribeEvery subscriber,
+// and returns without waiting for the handlers. It blocks only while a subscriber's queue is full, after queuing e for every
 // subscriber that has room; if ctx ends first it returns ctx's error (the subscribers already
 // queued still get the event).
 //
@@ -171,7 +194,7 @@ func (b *InProcessBus) Publish(ctx context.Context, e Event) error {
 	// Registered under the lock, so Shutdown (which sets closed under the same lock) waits
 	// for this call before it closes the queues we are about to send on.
 	b.publishing.Add(1)
-	subs := slices.Clone(b.subs[name])
+	subs := slices.Concat(b.subs[name], b.every) // a new slice: safe to use after unlocking
 	b.mu.RUnlock()
 	defer b.publishing.Done()
 

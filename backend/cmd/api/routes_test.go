@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/admin"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
@@ -105,6 +106,7 @@ func testDeps() routerDeps {
 		// No repository either: RequireAuth / RequireRole answer first.
 		Auctions:  auction.NewHandler(auction.NewService(nil, auction.NoBids{}, nil, discard), discard),
 		Messaging: messaging.NewHandler(messaging.NewService(nil, nil, nil, nil, discard), discard),
+		Admin:     admin.NewHandler(admin.NewService(nil, nil, nil, nil, discard), discard),
 	}
 }
 
@@ -164,6 +166,13 @@ func TestRoutes(t *testing.T) {
 		{name: "POST report without session", method: http.MethodPost, path: "/api/threads/abc/messages/def/report", wantStatus: http.StatusUnauthorized},
 		{name: "GET admin threads without session", method: http.MethodGet, path: "/api/admin/threads", wantStatus: http.StatusUnauthorized},
 		{name: "POST admin action without session", method: http.MethodPost, path: "/api/admin/threads/abc/actions", wantStatus: http.StatusUnauthorized},
+		{name: "GET review queue without session", method: http.MethodGet, path: "/api/admin/review-queue", wantStatus: http.StatusUnauthorized},
+		{name: "GET admin deals without session", method: http.MethodGet, path: "/api/admin/deals", wantStatus: http.StatusUnauthorized},
+		{name: "GET deal reports without session", method: http.MethodGet, path: "/api/admin/deals/abc/reports", wantStatus: http.StatusUnauthorized},
+		{name: "GET admin users without session", method: http.MethodGet, path: "/api/admin/users", wantStatus: http.StatusUnauthorized},
+		{name: "POST suspend without session", method: http.MethodPost, path: "/api/admin/users/abc/suspend", wantStatus: http.StatusUnauthorized},
+		{name: "POST reactivate without session", method: http.MethodPost, path: "/api/admin/users/abc/reactivate", wantStatus: http.StatusUnauthorized},
+		{name: "GET event log without session", method: http.MethodGet, path: "/api/admin/events", wantStatus: http.StatusUnauthorized},
 		{name: "GET deal without session", method: http.MethodGet, path: "/api/auctions/abc/deal", wantStatus: http.StatusUnauthorized},
 		{name: "POST deal offer without session", method: http.MethodPost, path: "/api/auctions/abc/deal/offer", wantStatus: http.StatusUnauthorized},
 		{name: "POST deal accept without session", method: http.MethodPost, path: "/api/auctions/abc/deal/accept", wantStatus: http.StatusUnauthorized},

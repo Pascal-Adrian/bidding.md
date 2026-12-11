@@ -65,6 +65,13 @@ Listings API (session needed; documented in `api/openapi.yaml`):
 - admin: `GET /api/admin/listings` (review queue), `POST /api/admin/listings/{id}/approve`,
   `POST /api/admin/listings/{id}/reject` (`{"reason": "…"}`).
 
+Moderation screen: log in as an admin and open http://localhost:5173/admin (also linked from
+My account). Its API (admins only): `GET /api/admin/review-queue` (pending listings with
+automated checks), `GET /api/admin/deals`, `GET /api/admin/deals/{threadId}/reports`,
+`GET /api/admin/users?q=&page=`, `POST /api/admin/users/{id}/suspend` (`{"days": 7, "note": "…"}`;
+ends their sessions), `POST /api/admin/users/{id}/reactivate`, `GET /api/admin/events?before=`
+(every published event, from the `event_log` table).
+
 Uploaded photos are stored in `MEDIA_DIR` (docker-compose: the `media` volume; outside Docker:
 `backend/data/media`) and served at `/media/…`.
 

@@ -1368,6 +1368,227 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /admin/review-queue:
+    get:
+      summary: "Moderator: the review queue"
+      description: |
+        Car listings waiting for review, oldest submission first (at most 200), with the car,
+        the seller (account age, completed sales), the photos and the automated checks (admin
+        module, a read side: docs/adr/0014-admin-read-side-and-event-log.md). The checks only
+        point the moderator at something: a valid VIN (17 characters, no I/O/Q), at least 5
+        photos, mileage plausible for the car's age (at most 40,000 km a year; at least 2,000 km
+        a year from 3 years old), a starting price of at least €500. Approving and rejecting are
+        `/admin/listings/{listingID}/approve` and `…/reject`.
+      operationId: adminReviewQueue
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The queue
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [listings]
+                properties:
+                  listings:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminQueueItem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /admin/deals:
+    get:
+      summary: "Moderator: finished-auction deals"
+      description: |
+        Every deal thread (one per auction and buyer), newest first (at most 200), with the car,
+        both parties and their checklist progress, the auction's state and price, and a status
+        for the list's chip: resolved (sold, unsold, relisted, the thread closed or its buyer
+        replaced), else reported (a message was reported), else overdue (7-day deadline
+        passed), else negotiation (negotiation or second-chance offer), else in_progress. The
+        conversation is `GET /threads/{threadID}` (moderators see every thread); actions are
+        `POST /admin/threads/{threadID}/actions`.
+      operationId: adminDeals
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The deals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deals]
+                properties:
+                  deals:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminDeal" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /admin/deals/{threadID}/reports:
+    parameters:
+      - $ref: "#/components/parameters/ThreadID"
+    get:
+      summary: "Moderator: the reports on a deal's messages"
+      description: Oldest first, with who reported (the buyer or the seller) and why. An unknown thread has none.
+      operationId: adminDealReports
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The reports
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reports]
+                properties:
+                  reports:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminDealReport" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: Malformed thread ID (code not_found) }
+  /admin/users:
+    get:
+      summary: "Moderator: the users list"
+      description: Accounts, newest first (deleted ones left out), with verification and deal history.
+      operationId: adminUsers
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+          description: Words in the email or display name (case ignored, matched literally)
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users, total, page, pageSize]
+                properties:
+                  users:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminUser" }
+                  total: { type: integer, description: Matches across all pages }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+  /admin/users/{userID}/suspend:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: "Moderator: suspend an account"
+      description: |
+        The user can't log in for `days` and every session of theirs ends now. A running
+        suspension that ends later is kept. Publishes admin.user_suspended (event log). Not
+        allowed on yourself or another admin.
+      operationId: adminSuspendUser
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: { type: integer, minimum: 1, maximum: 30, description: The UI offers 1, 7 or 30 }
+                note: { type: string, maxLength: 500, description: Why (event log only) }
+      responses:
+        "204": { description: Suspended }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: No such account, or a deleted one (code not_found) }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: Invalid days or note (validation_failed), or yourself / an admin (request_refused)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /admin/users/{userID}/reactivate:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: "Moderator: end a suspension"
+      description: The user can log in again. Publishes admin.user_reactivated. Not allowed on yourself or another admin.
+      operationId: adminReactivateUser
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      responses:
+        "204": { description: Reactivated (also when the user wasn't suspended) }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: No such account, or a deleted one (code not_found) }
+        "422":
+          description: Yourself or an admin (request_refused)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /admin/events:
+    get:
+      summary: "Moderator: the event log"
+      description: |
+        Every event published on the event bus (except messaging.message_sent: message text
+        stays in its thread), newest first, as the admin module's subscriber stored it: the
+        event's name and its fields as JSON. Older pages with `before`.
+      operationId: adminEvents
+      tags: [admin]
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: before
+          in: query
+          schema: { type: integer, format: int64, minimum: 0 }
+          description: Only events older than this ID (the previous page's nextBefore)
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, nextBefore]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: "#/components/schemas/LoggedEvent" }
+                  nextBefore:
+                    type: [integer, "null"]
+                    format: int64
+                    description: The cursor for the next (older) page; null on the last one
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
   /notifications:
     get:
       summary: The caller's notifications, newest first
@@ -2294,6 +2515,127 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    AdminQueueItem:
+      type: object
+      description: A car listing waiting for review, as the review screen shows it
+      required: [listingId, title, description, currency, startPrice, reserve, buyNow, startPriceEur, submittedAt, resubmitted, startsAt, endsAt, car, seller, photos, checks]
+      properties:
+        listingId: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        currency: { $ref: "#/components/schemas/Currency" }
+        startPrice: { type: integer, format: int64, description: Minor units, in currency }
+        reserve: { type: integer, format: int64, description: Minor units; 0 = no reserve }
+        buyNow: { type: integer, format: int64, description: Minor units; 0 = none }
+        startPriceEur: { type: integer, format: int64, description: The start price in EUR minor units (the price check compares it) }
+        submittedAt: { type: string, format: date-time }
+        resubmitted: { type: boolean, description: Sent back by a moderator before and submitted again }
+        startsAt: { type: [string, "null"], format: date-time, description: "The seller's proposed window; null = the default (next day 18:00, 7 days)" }
+        endsAt: { type: [string, "null"], format: date-time }
+        car:
+          type: object
+          required: [make, model, year, mileageKm, fuel, gearbox, drivetrain, body, engineCc, powerHp, color, vin, region, sector, highlights]
+          properties:
+            make: { type: string }
+            model: { type: string }
+            year: { type: integer }
+            mileageKm: { type: integer }
+            fuel: { type: string }
+            gearbox: { type: string }
+            drivetrain: { type: string }
+            body: { type: string, description: The category slug (sedan, suv…) }
+            engineCc: { type: integer }
+            powerHp: { type: integer }
+            color: { type: string }
+            vin: { type: string, description: Unmasked (moderators see the whole VIN) }
+            region: { type: string }
+            sector: { type: string }
+            highlights: { type: string }
+        seller:
+          type: object
+          required: [id, email, name, since, sales]
+          properties:
+            id: { type: string, format: uuid }
+            email: { type: string }
+            name: { type: string, description: 'Display name; "" until set' }
+            since: { type: string, format: date-time }
+            sales: { type: integer, description: Completed sales }
+        photos:
+          type: array
+          items: { type: string, description: URL }
+          description: Main photo first
+        checks:
+          type: array
+          items:
+            type: object
+            required: [name, ok]
+            properties:
+              name: { type: string, enum: [vin, photos, mileage, price] }
+              ok: { type: boolean }
+    AdminDeal:
+      type: object
+      description: A finished-auction deal (one deal thread) for the moderators' list
+      required: [threadId, auctionId, listingId, title, currency, auctionState, endedAt, price, hasReserve, reserveMet, buyer, seller, orderStatus, deadlineAt, openedAt, overdueAt, reports, status]
+      properties:
+        threadId: { type: string, format: uuid }
+        auctionId: { type: string, format: uuid }
+        listingId: { type: string, format: uuid }
+        title: { type: string }
+        currency: { $ref: "#/components/schemas/Currency" }
+        auctionState: { $ref: "#/components/schemas/AuctionState" }
+        endedAt: { type: string, format: date-time }
+        price: { type: integer, format: int64, description: "The final price, or the high bid in a negotiation (minor units); 0 = none" }
+        hasReserve: { type: boolean }
+        reserveMet: { type: boolean }
+        buyer: { $ref: "#/components/schemas/AdminDealParty" }
+        seller: { $ref: "#/components/schemas/AdminDealParty" }
+        orderStatus: { type: string, description: 'The buyer''s latest order: awaiting_fee, in_progress, completed, cancelled; "" = no order yet' }
+        deadlineAt: { type: [string, "null"], format: date-time, description: The order's 7-day deadline }
+        openedAt: { type: string, format: date-time }
+        overdueAt: { type: [string, "null"], format: date-time }
+        reports: { type: integer, description: Reports on the thread's messages }
+        status: { type: string, enum: [in_progress, reported, overdue, negotiation, resolved] }
+    AdminDealParty:
+      type: object
+      required: [id, email, name, steps]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        name: { type: string }
+        steps: { type: integer, minimum: 0, maximum: 5, description: Checklist steps done plus the confirmation }
+    AdminDealReport:
+      type: object
+      required: [messageId, reporterId, reporterRole, reason, reportedAt]
+      properties:
+        messageId: { type: string, format: uuid }
+        reporterId: { type: string, format: uuid }
+        reporterRole: { type: string, enum: [buyer, seller] }
+        reason: { type: string }
+        reportedAt: { type: string, format: date-time }
+    AdminUser:
+      type: object
+      required: [id, email, name, role, createdAt, emailVerified, phoneVerified, suspended, suspendedUntil, purchases, sales, backedOut]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [user, admin] }
+        createdAt: { type: string, format: date-time }
+        emailVerified: { type: boolean }
+        phoneVerified: { type: boolean }
+        suspended: { type: boolean }
+        suspendedUntil: { type: [string, "null"], format: date-time, description: Set only while suspended }
+        purchases: { type: integer, description: Completed }
+        sales: { type: integer, description: Completed }
+        backedOut: { type: integer, description: Orders cancelled because they backed out as the buyer }
+    LoggedEvent:
+      type: object
+      required: [id, name, payload, loggedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, example: auction.ended }
+        payload: { type: object, description: "The event's fields as the Go struct encodes them (e.g. AuctionID, At)" }
+        loggedAt: { type: string, format: date-time }
     AuctionState:
       type: string
       enum: [scheduled, active, extended, ended, awaiting_completion, negotiation, buyer_backed_out,
