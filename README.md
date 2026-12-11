@@ -180,6 +180,38 @@ cd backend
 DATABASE_URL='postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable' go run ./cmd/api
 ```
 
+## Run the production build locally
+
+The production setup (ADR 0015) runs on your machine; nothing is deployed. It builds one image
+from `deploy/Dockerfile` (the SPA built with Node, the Go server and migration runner, a
+distroless runtime) and starts `docker-compose.prod.yml`: Postgres, a one-shot `migrate`,
+the backend with `APP_ENV=production`, Mailpit, and Caddy (`deploy/Caddyfile`) in front.
+
+```sh
+make prod-up                    # build + start; open http://localhost
+HTTP_PORT=8088 make prod-up     # if port 80 is taken: http://localhost:8088 (use it for prod-down too)
+make prod-logs                  # follow the logs
+make prod-down                  # stop (data stays in the bidding-prod_* volumes)
+```
+
+| Service | URL |
+|---|---|
+| App, API, WebSocket (through Caddy) | http://localhost (`/api/health` → `{"status":"ok","db":"ok"}`) |
+| Mailpit inbox (verification emails) | http://localhost:8026 |
+
+What differs from `make dev`:
+- Only Caddy has a port; the backend, which serves the built SPA with per-auction meta tags,
+  is reachable only through it, and trusts only Caddy's `X-Forwarded-For` (`TRUSTED_PROXIES`).
+- No `/api/dev/*` hooks, no `make seed` (the image has no seed binary), no Adminer. Phone codes
+  are in the backend log: `docker compose -f docker-compose.prod.yml logs backend | grep 'sms (mock'`.
+- The session cookie is `Secure`. Chrome and Firefox accept it on `http://localhost`; other
+  browsers or another host name need HTTPS.
+- Its own Compose project (`bidding-prod`), so it can run next to `make dev` without sharing
+  containers or data.
+- Not production-hardened: plain HTTP, local-only passwords in the compose file, no backups.
+  Going live means a domain in the Caddyfile (Caddy then gets the TLS certificate),
+  `PUBLIC_URL`, secrets and backups (`docs/architecture.md` §9).
+
 ## Frontend (`web/`, pnpm workspaces)
 
 ```sh

@@ -12,7 +12,7 @@ DATABASE_URL ?= postgres://bidding:bidding@localhost:5432/bidding?sslmode=disabl
 E2E_DATABASE_URL ?= postgres://bidding:bidding@localhost:5432/bidding_e2e?sslmode=disable
 MIGRATIONS   := backend/db/migrations
 
-.PHONY: dev down seed test test-e2e test-e2e-stack lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
+.PHONY: dev down seed prod-up prod-down prod-logs test test-e2e test-e2e-stack lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
 
 ## dev: start postgres + mailpit + adminer, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
 dev:
@@ -31,6 +31,21 @@ seed:
 	docker compose up -d --wait postgres mailpit
 	$(MAKE) migrate
 	docker compose run --rm --build --no-deps --entrypoint /seed backend
+
+## prod-up: build and start the production setup locally (docker-compose.prod.yml): Caddy on
+## http://localhost (HTTP_PORT=8088 make prod-up if port 80 is taken), migrations applied first.
+## Not a deployment: no domain, no TLS, no backups (ADR 0015).
+PROD_COMPOSE := docker compose -f docker-compose.prod.yml
+prod-up:
+	$(PROD_COMPOSE) up -d --build
+
+## prod-down: stop the production setup (its volumes are kept)
+prod-down:
+	$(PROD_COMPOSE) down
+
+## prod-logs: follow the production setup's logs (JSON from the backend)
+prod-logs:
+	$(PROD_COMPOSE) logs -f
 
 ## test: run Go tests with the race detector, then the web unit tests (Vitest)
 test:

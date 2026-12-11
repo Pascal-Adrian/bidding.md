@@ -22,8 +22,8 @@ marketplace later (`bidding.md`).
   [§4.1](#41-real-time-updates-websocket), [ADR 0006](adr/0006-websocket-for-live-updates.md));
   notifications and deal messages over the same socket (**planned**).
 
-Diagrams (to be added): `diagrams/architecture/c4-context.puml`, `c4-container.puml`,
-`component.puml`, `deployment.puml`, `frontend-architecture.puml`.
+Diagrams: `diagrams/architecture/deployment.puml` (§9), `frontend-architecture.puml` (§7); to
+be added: `c4-context.puml`, `c4-container.puml`, `component.puml`.
 
 ## 2. Quality attributes
 
@@ -530,15 +530,65 @@ _Stub._
 
 ## 9. Deployment
 
-_Stub._ Development: `docker-compose.yml` (Postgres, Mailpit, Adminer, backend, and the Vite dev
-server for the app). Production: Caddy as reverse proxy (TLS) in front of one backend
-container, which serves the built SPA from `WEB_DIR` (§7.6) along with `/api`, `/ws` and `/media`,
-so Caddy forwards every path to it. Production config needs `PUBLIC_URL` (absolute links in
-meta tags, sitemap and robots.txt; startup fails without it). The development hooks under
-`/api/dev/*` are never registered with `APP_ENV=production`.
+**Deployment-ready, not deployed** ([ADR 0015](adr/0015-production-setup-run-locally.md)). The
+production setup is in the repository and runs on one machine with `make prod-up`
+(`http://localhost`), but there is no live server, no public domain, no TLS certificate and no
+backups. Diagram: [`diagrams/architecture/deployment.puml`](diagrams/architecture/deployment.puml).
 
-Uploaded photos live on the backend's disk (`MEDIA_DIR`; in docker-compose the named volume
-`media` mounted at `/data/media`, owned by the image's non-root user) and are served by the
-backend at `/media/*`. The Vite dev server proxies `/media` like `/api`; Caddy must proxy it
-too. A single backend instance is assumed while storage is local; more instances need shared
-(S3-compatible) storage behind the same `Storage` interface.
+### 9.1 Environments
+
+| | Development (`docker-compose.yml`, `make dev`) | Production build (`docker-compose.prod.yml`, `make prod-up`) |
+|---|---|---|
+| Web app | Vite dev server (hot reload), proxies `/api`, `/ws`, `/media` | Built SPA inside the backend image (`WEB_DIR=/web`), meta tags per auction (§7.6, ADR 0013) |
+| Backend image | `backend/Dockerfile` (`/api` + `/seed`) | `deploy/Dockerfile` (`/api` + `/migrate`, no seed) |
+| Entry point | `localhost:5173` (Vite), backend also on `localhost:8080` | Caddy on `localhost:80` (`HTTP_PORT`); the backend has no published port |
+| `APP_ENV` | `development`: text logs, cookie without `Secure`, `/api/dev/*` hooks | `production`: JSON logs, `Secure` cookie, no dev hooks, `PUBLIC_URL` required |
+| Migrations | `make migrate` (goose CLI) | one-shot `migrate` container (`cmd/migrate`, migrations embedded with `go:embed`) before the backend starts |
+| Email | Mailpit (`localhost:8025`) | Mailpit (`localhost:8026`) standing in for an SMTP relay |
+| Extras | Adminer | none |
+
+### 9.2 Production topology
+
+- **Caddy** (`caddy:2.11.9`, `deploy/Caddyfile`) is the only published port. It forwards every
+  path to the backend (`reverse_proxy backend:8080`; WebSocket upgrades on `/ws` pass through) and
+  compresses responses. It listens on plain HTTP (`auto_https off`); a real deployment puts the
+  domain in place of `:80` and Caddy obtains and renews the Let's Encrypt certificate itself.
+- **Backend** (`deploy/Dockerfile`): stage 1 builds the SPA with Node and pnpm from
+  `pnpm-lock.yaml` (`--frozen-lockfile`), stage 2 compiles static Go binaries
+  (`CGO_ENABLED=0`, `-mod=readonly`), stage 3 is `gcr.io/distroless/static-debian13:nonroot`
+  (no shell, no package manager, non-root).
+- **Networks:** `edge` (Caddy ↔ backend, fixed subnet `172.30.10.0/24`, which is the
+  backend's `TRUSTED_PROXIES`, so only Caddy's `X-Forwarded-For` is believed and per-IP rate limits
+  can't be dodged with a forged header); `data` (`internal`: backend ↔ Postgres and Mailpit, no
+  internet access). The backend reaches BNM through `edge`.
+- **State:** the `pgdata` volume (Postgres) and the `media` volume (uploaded photos, §6). Both
+  would need backups in a live deployment (not done).
+- **Going live** is configuration only: DNS for `auto.bidding.md`, the domain in the Caddyfile,
+  `PUBLIC_URL=https://auto.bidding.md`, passwords from secrets, a real SMTP relay, backups.
+
+Uploaded photos live on the backend's disk (`MEDIA_DIR`, the named volume `media` mounted at
+`/data/media`, owned by the image's non-root user) and are served by the backend at `/media/*`.
+
+### 9.3 Scalability path
+
+Today one backend instance runs everything: the event bus is in-process, photos are on local
+disk, rate limits and WebSocket subscriptions are in memory; bids are serialised per auction by
+a row lock (ADR 0005). No load test has been run yet. The steps below are **planned**, in the
+order they would be needed:
+
+1. **Vertical scaling and the database:** a bigger VM; Postgres on its own host or managed, with
+   backups and a read replica for search (the read side is already separate, ADR 0001).
+2. **Shared state, then several backend instances:** photos to S3-compatible storage behind the
+   same `Storage` interface; rate limits and WebSocket fan-out moved out of memory. Caddy
+   load-balances several backend containers (`reverse_proxy` with more upstreams). The
+   scheduler's transitions are already safe on several instances (`Advance` locks the auction row
+   and re-checks its state, ADR 0003), but every instance would sweep; a leader lock avoids the
+   duplicate work.
+3. **NATS instead of the in-process bus:** `eventbus.Bus` is an interface; a NATS implementation
+   lets every instance receive every event (WebSocket pushes, notifications) and makes events
+   durable (JetStream) instead of lost on a crash.
+4. **Splitting modules into services:** modules already talk only through events and small
+   interfaces, so a busy one (bidding + auction, or notification) can become its own service
+   with its own tables, subscribed to NATS, without changing the others' code.
+5. **The market app:** `web/apps/market` (ADR 0011) is built like `apps/auto` and served for
+   `bidding.md` by the same Caddy (one site block per domain), against the same API.
