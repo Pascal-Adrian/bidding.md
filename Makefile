@@ -12,7 +12,7 @@ DATABASE_URL ?= postgres://bidding:bidding@localhost:5432/bidding?sslmode=disabl
 E2E_DATABASE_URL ?= postgres://bidding:bidding@localhost:5432/bidding_e2e?sslmode=disable
 MIGRATIONS   := backend/db/migrations
 
-.PHONY: dev down test test-e2e test-e2e-stack lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
+.PHONY: dev down seed test test-e2e test-e2e-stack lint gen migrate diagrams report-ass report-tpss reports slides docs-clean
 
 ## dev: start postgres + mailpit + adminer, apply migrations, then run backend + web in the foreground (Ctrl-C stops them)
 dev:
@@ -23,6 +23,14 @@ dev:
 ## down: stop all containers (data volume is kept)
 down:
 	docker compose down
+
+## seed: fill the development database with demo data (17 accounts, 30 car listings with photos,
+## live, ending-soon and upcoming auctions); runs in the backend image so photos land in its media
+## volume. Does nothing if the demo accounts already exist.
+seed:
+	docker compose up -d --wait postgres mailpit
+	$(MAKE) migrate
+	docker compose run --rm --build --no-deps --entrypoint /seed backend
 
 ## test: run Go tests with the race detector, then the web unit tests (Vitest)
 test:

@@ -12,6 +12,7 @@ Go 1.27+, Node 26 LTS + pnpm 10 (pinned for Volta in `web/package.json`), Docker
 ```sh
 make dev       # postgres + mailpit + adminer, apply migrations, run backend + web (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
+make seed      # demo data: 17 accounts, 30 car listings, live / ending-soon / upcoming auctions
 make test      # go test -race ./... + web unit tests (Vitest)
 make test-e2e  # Playwright smoke tests (web, /api mocked)
 make test-e2e-stack  # Playwright full stack: register → list → approve → bid → win (phone + desktop)
@@ -64,6 +65,16 @@ Listings API (session needed; documented in `api/openapi.yaml`):
   `POST /api/listings/{id}/submit` (needs verified email + phone and ≥ 5 photos);
 - admin: `GET /api/admin/listings` (review queue), `POST /api/admin/listings/{id}/approve`,
   `POST /api/admin/listings/{id}/reject` (`{"reason": "…"}`).
+
+Demo data: `make seed` (with or without `make dev` running) registers 17 verified accounts
+and 30 Moldovan car listings through the real services: 19 auctions taking bids (4 end within
+3 hours, 3 later today), 9 upcoming, 2 waiting for review, prices mostly in EUR with a few in USD
+and MDL. Log in with any `…@example.md` account from `backend/cmd/seed/data.go` (e.g.
+`ion.rusu@example.md`) and the password `bidding-seed-2026`; `moderator@example.md` is the admin.
+The photos are drawn placeholders, not real cars. The auction times are relative to when you seed,
+so the ending-soon auctions end for real: to seed again, wipe the database first
+(`make down && docker volume rm biddingmd_pgdata biddingmd_media`), since the seed does nothing
+when its accounts already exist. It refuses to run with `APP_ENV=production`.
 
 Moderation screen: log in as an admin and open http://localhost:5173/admin (also linked from
 My account). Its API (admins only): `GET /api/admin/review-queue` (pending listings with
