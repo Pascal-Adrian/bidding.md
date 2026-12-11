@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/admin"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
@@ -105,6 +106,13 @@ func run(ctx context.Context) error {
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
 	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
 	accounts := user.NewAccountService(users, user.NewPostgresRepository(pool), media)
+	// Admin: the moderation screens' read side, suspend/reactivate through the user module,
+	// and the event log, which subscribes to every event (SubscribeEvery). Nothing publishes
+	// before the server and the timed jobs start, so it sees every event.
+	admins := admin.NewService(admin.NewPostgresRepository(pool), users, media, bus, logger)
+	if err := admins.SubscribeEventLog(bus); err != nil {
+		return err
+	}
 
 	// Auctions: created on ListingApproved, started and ended by the scheduler. When one ends,
 	// the bid store reports its high bid. Bids are commands run by the bidding service under
@@ -239,6 +247,7 @@ func run(ctx context.Context) error {
 		Users:         usersHandler,
 		Account:       user.NewAccountHandler(accounts, usersHandler),
 		Catalog:       catalog.NewHandler(catalogSvc, logger),
+		Admin:         admin.NewHandler(admins, logger),
 		Vehicles:      vehicle.NewHandler(vehicles, logger),
 		Search:        search.NewHandler(searchSvc, logger),
 		Bidding:       bidding.NewHandler(bids, logger),

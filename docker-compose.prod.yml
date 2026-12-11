@@ -1,0 +1,92 @@
+# Production build, run locally: `make prod-up`, then http://localhost (ADR 0015).
+# Port 80 taken? `HTTP_PORT=8088 make prod-up`, then http://localhost:8088.
+# Same images and settings as a deployment would use, but not deployed: no domain, no TLS
+# certificate, no backups, local-only passwords. Separate project name, so its containers and
+# volumes never mix with the development stack (both can run at once).
+name: bidding-prod
+
+services:
+  postgres:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: bidding
+      POSTGRES_PASSWORD: bidding # local only; a deployment takes it from a secret
+      POSTGRES_DB: bidding
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bidding -d bidding"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Applies pending migrations (embedded in the image) once, then exits. Runs the image the
+  # backend service builds; never pulled.
+  migrate:
+    image: bidding-prod/backend
+    pull_policy: never
+    entrypoint: ["/migrate"]
+    environment:
+      DATABASE_URL: postgres://bidding:bidding@postgres:5432/bidding?sslmode=disable
+    networks: [data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Stands in for a real SMTP relay: verification emails land in its inbox (http://localhost:8026).
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:8026:8025"
+    networks: [data, default] # a port can't be published from an internal network alone
+
+  # No published port: only Caddy reaches it, so X-Forwarded-For always comes from Caddy.
+  backend:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    image: bidding-prod/backend
+    environment:
+      LOG_LEVEL: info
+      DATABASE_URL: postgres://bidding:bidding@postgres:5432/bidding?sslmode=disable
+      SMTP_ADDR: mailpit:1025
+      PUBLIC_URL: http://localhost:${HTTP_PORT:-80} # absolute links (Open Graph, sitemap.xml)
+      TRUSTED_PROXIES: 172.30.10.0/24 # the edge network below, where Caddy is
+    volumes:
+      - media:/data/media
+    networks: [edge, data]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+
+  caddy:
+    image: caddy:2.11.9
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on:
+      - backend
+
+networks:
+  # Caddy ↔ backend. A fixed subnet, so TRUSTED_PROXIES can name it exactly. The backend
+  # reaches the internet (BNM exchange rates) through it.
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  # Backend ↔ Postgres and Mailpit; no internet access.
+  data:
+    internal: true
+
+volumes:
+  pgdata:
+  media:
+  caddy_data:
+  caddy_config:

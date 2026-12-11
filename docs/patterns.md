@@ -1176,7 +1176,8 @@ code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
 (`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
 events); `backend/internal/messaging/events.go` (`Service.Subscribe` opens, closes and flags deal
 threads on four auction events and checkout's `DealOverdue`; `Push` forwards `MessageSent` to
-the thread's WebSocket topic). Subscribers whose work must not be lost wrap it in
+the thread's WebSocket topic); `backend/internal/admin/events.go` (`Service.SubscribeEventLog`
+stores every event in `event_log` through `SubscribeEvery`). Subscribers whose work must not be lost wrap it in
 `eventbus.Retry` (`retry.go`), since the bus delivers each event once. `audit` is planned; each
 module declares its events in its own `events.go`.
 
@@ -1187,8 +1188,8 @@ module declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`); planned: `audit` |
-| attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)` / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`); planned: `audit` |
+| attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)`, `SubscribeEvery(subscriber, h)` (all events, whatever the name) / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
 Two Go-specific choices. **Asynchronous notification:** each subscription has its own buffered
@@ -1251,6 +1252,15 @@ for c := range h.topics[topic] {
 }
 ```
 
+**An observer of everything.** The admin event log must see events that don't exist yet, so it
+can't list names. `SubscribeEvery` attaches one subscription to a separate list (`every`), and
+`Publish` notifies `slices.Concat(subs[name], every)`: same queue and order as any other
+subscriber, but no back-pressure: an observer of the whole app must never hold up a publisher
+(a retrying event-log write would otherwise stall bids and the scheduler), so an event that finds
+its queue full is dropped for it (`subscription.dropWhenFull`) with a warning. `Subscribe`, `SubscribeAll` and `SubscribeEvery` share one helper, `add`, which
+takes the "where to register" step as a closure, so validation and starting the goroutine are
+written once.
+
 `Shutdown(ctx)` is the graceful drain: it refuses new events (`ErrClosed`), waits for in-flight
 `Publish` calls, closes the queues, then waits until every subscriber has handled what was
 already queued — or gives up when `ctx` expires. `main` calls it after the HTTP server has
@@ -1276,7 +1286,11 @@ through the real router. Deal threads: `TestSubscribe` (`backend/internal/messag
 — one auction's events, published in order on a real bus, open, keep, close and flag the right
 threads; `TestPush` and `TestAllowTopic` — new messages reach `thread:<id>`, which only the
 thread's parties and moderators may join (`TestHub_AllowTopicSeesRequestValues` in the hub);
-`TestRetry` (`eventbus/retry_test.go`).
+`TestRetry` (`eventbus/retry_test.go`). Observer of everything: `TestSubscribeEveryGetsAllEvents`,
+`TestSubscribeEveryNeverBlocksPublish` (a stuck subscriber loses events, `Publish` never waits)
+and `TestSubscribeEveryValidation` (`eventbus_test.go`); `TestSubscribeEventLog`
+(`backend/internal/admin/service_test.go`) — events published on a real bus reach the event log;
+`TestEventLog` — each is stored as JSON, chat messages left out.
 
 **Why this pattern:**
 - *Direct calls between modules* — simplest, but couples `bidding` to every listener and breaks

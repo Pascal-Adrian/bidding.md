@@ -38,6 +38,16 @@ export const router = createBrowserRouter([
         path: '/account',
         lazy: async () => ({ Component: (await import('@/app/routes/account')).AccountRoute }),
       },
+      {
+        // Moderation: admins only (RequireAdmin sends everyone else to the auctions page).
+        lazy: async () => ({ Component: (await import('@/features/auth/components/require-admin')).RequireAdmin }),
+        children: [
+          {
+            path: '/admin',
+            lazy: async () => ({ Component: (await import('@/app/routes/admin')).AdminRoute }),
+          },
+        ],
+      },
     ],
   },
   {

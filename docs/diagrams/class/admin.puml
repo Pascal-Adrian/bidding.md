@@ -1,0 +1,173 @@
+@startuml admin
+' Class diagram of backend/internal/admin (moderators' read side + event log, ADR 0014).
+' Go → UML: struct → class, interface → «interface», package → package.
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title admin — review queue, deals, users, event log (/api/admin/*)
+
+package admin {
+  class QueueItem {
+    +ListingID, Title, Description, Currency string
+    +StartPrice, Reserve, BuyNow, StartPriceEUR int64
+    +SubmittedAt, ReviewedAt, StartsAt, EndsAt time.Time
+    +Car Car
+    +Seller Seller
+    +Photos []string
+    +Checks []Check
+    +Resubmitted() bool
+  }
+  class Car {
+    +Make, Model, Fuel, Gearbox, Drivetrain, Body string
+    +Year, MileageKm, EngineCC, PowerHP int
+    +Color, VIN, Region, Sector, Highlights string
+  }
+  class Seller {
+    +ID, Email, Name string
+    +Since time.Time
+    +Sales int
+  }
+  enum CheckName <<string>> {
+    vin
+    photos
+    mileage
+    price
+  }
+  class Check {
+    +Name CheckName
+    +OK bool
+  }
+  class "ReviewChecks" as ReviewChecks <<func>> {
+    ReviewChecks(q QueueItem, now time.Time) []Check
+  }
+
+  enum DealStatus <<string>> {
+    in_progress
+    reported
+    overdue
+    negotiation
+    resolved
+  }
+  class Deal {
+    +ThreadID, AuctionID, ListingID, Title, Currency string
+    +AuctionState, OrderStatus string
+    +EndedAt, DeadlineAt, OpenedAt, ClosedAt, OverdueAt time.Time
+    +Price int64
+    +HasReserve, ReserveMet, CurrentBuyer bool
+    +Buyer, Seller Party
+    +Reports int
+    +Status DealStatus
+  }
+  class Party {
+    +ID, Email, Name string
+    +Steps int
+  }
+  class Report {
+    +MessageID, ReporterID, ReporterRole, Reason string
+    +ReportedAt time.Time
+  }
+  class User {
+    +ID, Email, Name, Role string
+    +CreatedAt, SuspendedUntil time.Time
+    +EmailVerified, PhoneVerified bool
+    +Purchases, Sales, BackedOut int
+    +Suspended(now time.Time) bool
+  }
+  class UserFilter {
+    +Query string
+    +Page, PageSize int
+  }
+  class LoggedEvent {
+    +ID int64
+    +Name string
+    +Payload json.RawMessage
+    +LoggedAt time.Time
+  }
+  class SuspendRequest {
+    +Days int
+    +Note string
+    +Validate() error
+  }
+
+  interface Repository <<interface>> {
+    +ReviewQueue(ctx) ([]QueueItem, error)
+    +Deals(ctx) ([]Deal, error)
+    +DealReports(ctx, threadID string) ([]Report, error)
+    +Users(ctx, f UserFilter) ([]User, int, error)
+    +UserRole(ctx, userID string) (string, error)
+    +LogEvent(ctx, name string, payload []byte, at time.Time) error
+    +Events(ctx, before int64, limit int) ([]LoggedEvent, error)
+  }
+  interface Accounts <<interface>> {
+    +Suspend(ctx, userID string, until time.Time) error
+    +Reactivate(ctx, userID string) error
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+  }
+  class Service {
+    -repo Repository
+    -accounts Accounts
+    -store storage.Storage
+    -bus eventbus.Publisher
+    {field} -now func() time.Time
+    -retryPauses []time.Duration
+    +ReviewQueue(ctx) ([]QueueItem, error)
+    +Deals(ctx) ([]Deal, error)
+    +DealReports(ctx, threadID string) ([]Report, error)
+    +Users(ctx, f UserFilter) ([]User, int, error)
+    +Suspend(ctx, moderatorID, userID string, req SuspendRequest) error
+    +Reactivate(ctx, moderatorID, userID string) error
+    +Events(ctx, before int64, limit int) ([]LoggedEvent, error)
+    +SubscribeEventLog(bus eventbus.Subscriber) error
+    -logEvent(ctx, e eventbus.Event) error
+    -checkTarget(ctx, moderatorID, userID string) error
+  }
+  class Handler {
+    -svc *Service
+    +ReviewQueue(w, r)
+    +Deals(w, r)
+    +DealReports(w, r)
+    +Users(w, r)
+    +Suspend(w, r)
+    +Reactivate(w, r)
+    +Events(w, r)
+  }
+  class UserSuspended <<event>> {
+    +UserID, ModeratorID, Note string
+    +Until, At time.Time
+  }
+  class UserReactivated <<event>> {
+    +UserID, ModeratorID string
+    +At time.Time
+  }
+
+  QueueItem *-- Car
+  QueueItem *-- Seller
+  QueueItem *-- "*" Check
+  Check --> CheckName
+  ReviewChecks ..> QueueItem
+  Deal *-- "2" Party
+  Deal --> DealStatus
+  PostgresRepository ..|> Repository
+  Service --> Repository
+  Service --> Accounts
+  Service ..> ReviewChecks : adds checks
+  Service ..> UserSuspended : publishes
+  Service ..> UserReactivated : publishes
+  Handler --> Service
+}
+
+class "user.Service" as UserService
+UserService ..|> Accounts : Suspend deletes sessions
+class "eventbus.Subscriber" as Sub
+Service ..> Sub : SubscribeEvery("admin.event_log")
+
+note bottom of Service
+  Read side (ADR 0001, 0014): admin.sql reads catalog, vehicle,
+  auction, checkout, messaging and user tables; the only write
+  is event_log. Approve/reject stay in catalog, deal actions
+  in messaging.
+end note
+@enduml

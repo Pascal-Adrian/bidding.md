@@ -111,6 +111,8 @@ type Repository interface {
 	// SuspendUser suspends the user until until, keeping a running suspension that ends later;
 	// ErrNotFound for an unknown user.
 	SuspendUser(ctx context.Context, userID string, until time.Time) error
+	// ReactivateUser ends the user's suspension (no-op if none); ErrNotFound for an unknown user.
+	ReactivateUser(ctx context.Context, userID string) error
 	// SetRole gives the user with this (normalized) email the role; ErrNotFound for no such
 	// user (or a deleted one).
 	SetRole(ctx context.Context, email string, role Role) error

@@ -53,6 +53,7 @@ package user {
     +DeleteSession(ctx, tokenHash []byte) error
     +DeleteUserSessions(ctx, userID string) error
     +SuspendUser(ctx, userID string, until time.Time) error
+    +ReactivateUser(ctx, userID string) error
     +SetRole(ctx, email string, role Role) error
     +DeleteExpiredSessions(ctx, now time.Time) (int64, error)
     +SaveVerificationCode(ctx, c VerificationCode) error
@@ -84,6 +85,7 @@ package user {
     +Logout(ctx, token string) error
     +Authenticate(ctx, token string) (User, error)
     +Suspend(ctx, userID string, until time.Time) error
+    +Reactivate(ctx, userID string) error
     +SubscribeVerification(sub eventbus.Subscriber) error
     +SendEmailCode(ctx, u User) error
     +VerifyEmail(ctx, u User, req VerifyCodeRequest) (User, error)

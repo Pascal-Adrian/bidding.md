@@ -512,3 +512,83 @@ func TestSubscribeAllValidation(t *testing.T) {
 		}
 	}
 }
+
+// TestSubscribeEveryGetsAllEvents checks the wildcard subscription: every event, in publish
+// order, alongside the named subscribers, and drained on shutdown.
+func TestSubscribeEveryGetsAllEvents(t *testing.T) {
+	b := newTestBus(t, 8) // room for every event: a full queue would drop them (next test)
+	var every, named recorder
+	if err := b.SubscribeEvery("log", every.handle); err != nil {
+		t.Fatalf("SubscribeEvery: %v", err)
+	}
+	mustSubscribe(t, b, bidPlaced{}.EventName(), "live", named.handle)
+
+	want := []string{"test.bid_placed", "test.auction_ended", "test.bid_placed", "test.auction_ended"}
+	for _, name := range want {
+		var e Event = bidPlaced{}
+		if name == "test.auction_ended" {
+			e = auctionEnded{}
+		}
+		if err := b.Publish(context.Background(), e); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+	}
+	shutdown(t, b)
+
+	if !slices.Equal(every.seen, want) {
+		t.Errorf("SubscribeEvery got %v, want %v", every.seen, want)
+	}
+	if named.count() != 2 {
+		t.Errorf("named subscriber got %v, want only the two bid_placed", named.seen)
+	}
+}
+
+// TestSubscribeEveryNeverBlocksPublish: a stuck SubscribeEvery subscriber (a failing event-log
+// write retrying) loses the events its queue can't hold, but Publish never waits for it, and
+// the named subscribers still get every event.
+func TestSubscribeEveryNeverBlocksPublish(t *testing.T) {
+	const bufferSize, n = 2, 10
+	b := newTestBus(t, bufferSize)
+	release := make(chan struct{})
+	var every, named recorder
+	stuck := func(ctx context.Context, e Event) error {
+		<-release
+		return every.handle(ctx, e)
+	}
+	if err := b.SubscribeEvery("log", stuck); err != nil {
+		t.Fatalf("SubscribeEvery: %v", err)
+	}
+	mustSubscribe(t, b, bidPlaced{}.EventName(), "live", named.handle)
+
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	for range n {
+		if err := b.Publish(ctx, bidPlaced{}); err != nil {
+			t.Fatalf("Publish waited for the stuck subscriber: %v", err)
+		}
+	}
+	close(release)
+	shutdown(t, b)
+
+	if named.count() != n {
+		t.Errorf("named subscriber got %d events, want %d", named.count(), n)
+	}
+	// At most one event in the handler plus a full queue; the rest were dropped.
+	if got := every.count(); got < 1 || got > bufferSize+1 {
+		t.Errorf("stuck SubscribeEvery subscriber got %d events, want 1 to %d", got, bufferSize+1)
+	}
+}
+
+func TestSubscribeEveryValidation(t *testing.T) {
+	b := newTestBus(t, 0)
+	if err := b.SubscribeEvery("", func(context.Context, Event) error { return nil }); err == nil {
+		t.Error(`SubscribeEvery("") = nil, want an error`)
+	}
+	if err := b.SubscribeEvery("s", nil); err == nil {
+		t.Error("SubscribeEvery(nil handler) = nil, want an error")
+	}
+	shutdown(t, b)
+	if err := b.SubscribeEvery("s", func(context.Context, Event) error { return nil }); !errors.Is(err, ErrClosed) {
+		t.Errorf("SubscribeEvery after Shutdown = %v, want ErrClosed", err)
+	}
+}

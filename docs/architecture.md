@@ -22,8 +22,8 @@ marketplace later (`bidding.md`).
   [§4.1](#41-real-time-updates-websocket), [ADR 0006](adr/0006-websocket-for-live-updates.md));
   notifications and deal messages over the same socket (**planned**).
 
-Diagrams (to be added): `diagrams/architecture/c4-context.puml`, `c4-container.puml`,
-`component.puml`, `deployment.puml`, `frontend-architecture.puml`.
+Diagrams: `diagrams/architecture/deployment.puml` (§9), `frontend-architecture.puml` (§7); to
+be added: `c4-context.puml`, `c4-container.puml`, `component.puml`.
 
 ## 2. Quality attributes
 
@@ -51,7 +51,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen` | implemented |
 | `internal/platform/httpx` | JSON helpers (`WriteJSON`, `DecodeJSON`, `WriteError` + `Error` body), `SecurityHeaders`, `ExposeRequestID` and `LimitByClientIP` (httprate) middleware, `Health` handler | implemented |
 | `internal/platform/auth` | Caller identity in the request context (`Identity`: user ID, role, `Verified` = email and phone verified; `NewContext`, `FromContext`) and `RequireRole`; lets any module know who is calling without importing `user` | implemented |
-| `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown; `Retry` for subscribers whose work must not be lost to a passing error (delivery is at most once) | implemented |
+| `internal/platform/eventbus` | In-process publish/subscribe (Observer): typed events, async delivery per subscriber, graceful drain on shutdown; `Retry` for subscribers whose work must not be lost to a passing error (delivery is at most once); `SubscribeEvery` for a subscriber that gets every event, whatever its name (the admin event log; never makes `Publish` wait: a full queue drops the event for it) | implemented |
 | `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen; `Outbox` (development only) wraps a `Sender` and keeps the last message per number for `GET /api/dev/sms/latest` | implemented (mock only) |
 | `internal/platform/spa` | Serves the built SPA from this binary (`WEB_DIR`): its files (hashed `/assets/*` cached for a year), 404 for a missing file, and `index.html` for every page URL with the page's `<title>`, description, canonical link and Open Graph tags written into `<head>` (`html/template` escaping) from a `MetaFunc`; `ErrNotFound` → 404 + `noindex`. `WriteSitemap` (`encoding/xml`). `cmd/api/seo.go` adapts the search read side to it (auction pages, `/sitemap.xml`, `/robots.txt`); [ADR 0013](adr/0013-spa-served-by-go-with-meta.md) | implemented |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
@@ -67,7 +67,7 @@ Backend: `backend/` (Go). Each business module will have `domain.go`, `service.g
 | `bidding` | Bids. Done: bid increments (Strategy, `increment.go`): `IncrementStrategy` with `TieredIncrement` (per-currency tier tables) and `FixedIncrement`, `IncrementSchedule` per category slug path (cars €100 below €50,000, €250 from €50,000, €500 from €100,000; fallback €10; placeholders), `MinimumBid`. Bid validation (Chain of Responsibility, `chain.go`): `DefaultChain` = `BidderVerified` → `NotSeller` → `AuctionOpen` → `MinimumIncrement` → `BidLimit` (new accounts ≤ €100,000 until the first completed purchase; placeholder, high because deals aren't stored yet and every bidder counts as new). Bid commands (Command, `command.go`, `service.go`): `PlaceBid`, `RetractBid` (own standing bid, until `RetractCutoff` = 1 h before the end), run by `Service.Execute` under the auction's row lock (`auction.Service.AcceptBid` / `AcceptRetraction` through the `Auctions` port), bids and the `bid_commands` log written in one transaction, `BidPlaced` / `BidRetracted` published after commit; `Service.Replay` rebuilds the bids from the log. `Store` (`repository.go`) also implements `auction.Outcomes` (the high bid when an auction ends). HTTP (`handler.go`): `GET /api/auctions/{auctionID}/bids` (public, `OptionalAuth`: history newest first, bidders by number, `mine` only for a logged-in caller, high bid, `minimumBid` via `Service.History`), `POST` (place; 20 per minute per user, `auth.LimitByUser`; amount ≤ 100,000,000.00), `DELETE …/bids/{bidID}` (retract; 5 per minute per user; the bid ID is normalised to lower case); errors mapped in `Handler.writeError`. Imports `auction` | in progress |
 | `notification` | Tells users what happened in their auctions (Observer subscriber, `events.go`): on `BidPlaced` (outbid), `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` stores one in-app notification per recipient (`notifications` table, migration 00015: kind + role + listing title + amount, not rendered text, so the web app translates it). Pure mappings event → `[]Notification`; `Service.notify` stores them (one failing doesn't stop the others; off the bus goroutine: the handler hands each event to a background goroutine, at most 32 at once, and returns, so a slow database never fills the bus queue and holds up `Publish`; `Service.Wait` lets them finish on shutdown, after the bus drains; a failed insert is retried after 0.2 s, 1 s and 3 s with the same ID, within a 10 s timeout per recipient, except when the listing is gone — the bus delivers once, so this is what covers a short database outage; a duplicate ID on retry means an earlier attempt was stored, `ErrAlreadyStored`, and counts as success); `Repository` + `PostgresRepository` (create, list newest first with a cursor, count unread, mark read / all read). Reads `listings.title` read-only, like search ([ADR 0001](adr/0001-search-read-side.md)), and the recipient's switches from `users` (`Prefs.Wants`: `outbid` gates outbid, `results` gates a seller's results; what a buyer must act on is always stored; nothing for a deleted account). HTTP (`handler.go`, the caller's own only): `GET /api/notifications` (`before` cursor = a UUIDv7 id, `limit` ≤ 50, `unreadCount`, `nextBefore`), `POST /api/notifications/{id}/read` (idempotent), `POST /api/notifications/read-all`. Next: email | in progress |
 | `messaging` | Buyer–seller deal threads ([ADR 0010](adr/0010-deal-messaging.md), migration 00021): one thread per auction and buyer, opened from `ReserveNotMet` and `AuctionWon` (an accepted negotiation keeps it; a second-chance buyer gets their own), closed (read-only for the parties) on `BuyerBackedOut` for that buyer and on `AuctionUnsold`, flagged on checkout's `DealOverdue`; all five on one subscription (`eventbus.OnAny`) with `eventbus.Retry` (`events.go`). `Service` (`service.go`): read and post for the buyer, the seller and moderators (admins), 403 for anyone else; a party reports the other side's message once; moderator actions (`Act`): warn, suspend (the `Accounts` port, `*user.Service`), back out, second chance, extend negotiation, close (the `Deals` port, `*auction.Service`: the State machine decides), each recorded in `moderator_actions`, posted as a Moderator note and published as `ModeratorActionTaken`; an admin who is the thread's buyer or seller can't act on it (422 `request_refused`). `Push` sends `MessageSent` to the WebSocket topic `thread:<id>`; `AllowTopic` allows it to the same people who may read the thread, with the caller's session checked again (`auth.Recheck`). A thread shows its newest 500 messages. HTTP (`handler.go`): `GET /api/threads`, `GET /api/threads/{id}`, `POST /api/threads/{id}/messages` (30 per minute per user), `POST /api/threads/{id}/messages/{messageID}/report`, `GET /api/admin/threads`, `POST /api/admin/threads/{id}/actions`. Not yet: notifications for new messages, the admin screens | implemented |
-| `admin` | Review, moderation | planned |
+| `admin` | Moderators' read side (ADR 0014): the review queue with automated checks (VIN, photos, mileage, price), the finished-auction deal list with a status per deal, the users list with suspend/reactivate (through `user`, which ends the sessions), and the event log (a `SubscribeEvery` subscriber writing every event to `event_log`). Reads the other modules' tables with its own sqlc queries and never writes them; approving, rejecting and deal actions stay in `catalog` and `messaging` | implemented |
 | `payment` | Payment providers behind one set of interfaces (Abstract Factory, `domain.go`): `ProviderFactory` makes the three products of one family, `Processor` (`Charge`, returns a pending charge and the URL where the customer pays), `Refunder` (full or partial `Refund`), `WebhookVerifier` (`Verify(header, body)`: checks the signature first, then reads the callback into a `WebhookEvent`); `Providers` picks a family by name. Families `maib`, `paynet`, `mia`, each a `Factory` + three products that translate its gateway's API, over a **mock** gateway `Client` (no network; shared bookkeeping in `payment/internal/sandbox`, with random references (`maib-<uuid>`) so a restart never repeats one stored in `orders`; `Client.Complete` plays the customer and returns the signed callback). Amounts are `money.Money`; one set of errors for every provider. Car payments stay out of scope (the platform connects buyer and seller); used for the buyer fee by `checkout` (and promotions later). Wired in `cmd/api` with a merchant secret generated at startup; no tables or events of its own | implemented (mock gateways only) |
 | `checkout` | The sale after the auction behind one Facade (`CheckoutFacade`, `facade.go`, [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)): on `AuctionWon` (`events.go`; `AuctionWon`, `BuyerBackedOut` and `AuctionUnsold` on one `eventbus.OnAny` queue, so they are handled in publish order, each with `eventbus.Retry`) creates the order (an open order of another buyer is refused, so a second-chance buyer never inherits it) (`orders` table, migration 00016, one per auction, deadline win + 7 days); the buyer fee (catalog's fee Strategy on the price in EUR, through `money.Converter`) is charged with the provider the buyer picks (`payment.Providers`; lei for Paynet and MIA) and settled by its verified webhook (a paid charge that a newer one replaced becomes the fee if it is still unpaid, `SettleLateFee`, or is refunded through the family's `Refunder` if the fee was paid already; a charge paid after the order was cancelled is refunded too, and the fee recorded as `refunded`, migration 00023); once paid, each side sees the other's email and phone (read live from `users`, read-only) and ticks a 4-step checklist; when both have confirmed, `auction.Service.Sell` with the order's buyer and price (AwaitingCompletion → Sold, `AuctionSold`; a stale order of a buyer who backed out is refused with `auction.ErrNotParty`, 409) and the order is completed. Ports it owns: `Repository`, `FeeCalculator`, `Converter`, `Sales`. HTTP (`handler.go`): `GET /api/auctions/{id}/order`, `POST /api/orders/{id}/fee`, `PUT /api/orders/{id}/steps/{n}`, `POST /api/orders/{id}/confirm` (buyer or seller only), `POST /api/orders/{id}/back-out` (the buyer withdraws: `auction.Service.BuyerBackOut`, then the order is cancelled), `POST /api/payments/{provider}/webhook` (public, signed). On `BuyerBackedOut` (a moderator's back-out too) the buyer's order is cancelled (contacts hidden, fee kept); a later `AuctionWon` for the same auction (second chance) starts a new order. On `AuctionUnsold` (a moderator closed the deal) an open order is cancelled. `OverdueJob` (`overdue.go`, every minute, migration 00020) flags open orders past their deadline once (`orders.overdue_at`, set by the same UPDATE that finds them) and publishes `DealOverdue`. Not yet: refunds other than of a fee paid twice or after a cancellation | implemented |
 | `shipping` | Out of MVP scope | planned |
@@ -106,14 +106,18 @@ subscribers. On shutdown the bus refuses new events and drains the queues (bound
 notifications and live updates, not for state that must survive (that is written to Postgres by
 the publishing module before it publishes). A full queue makes `Publish` wait (back-pressure)
 until the caller's context ends, after it has queued the event for every subscriber with room,
-so one slow subscriber never delays the others. Handlers that do slow I/O (`notification`)
+so one slow subscriber never delays the others. The exception is a `SubscribeEvery` subscriber
+(the event log): it watches the whole app, so it never holds up a publisher; an event that finds
+its queue full is dropped for it, with a warning. Handlers that do slow I/O (`notification`)
 return quickly and do it in the background, so their queue doesn't fill.
 
 **Conventions.** An event is a Go struct declared in the publishing module's `events.go`, passed
 by value, with a value-receiver `EventName()` returning a constant `"<module>.<snake_case>"`
 (e.g. `"auction.bid_placed"`). Payloads carry IDs and the few values subscribers need, never
 whole aggregates; money is minor units + currency code; times are UTC `time.Time`.
-Subscribers register at startup with `eventbus.On`.
+Subscribers register at startup with `eventbus.On`. `admin` also receives **every** event through
+`SubscribeEvery` and stores its name and fields in `event_log` (except `messaging.message_sent`:
+message text stays in its thread), so the rows below don't list it as a subscriber.
 
 Rows move from "planned" to "implemented" in the commit that adds the event; an implemented
 row's payload matches its struct.
@@ -143,8 +147,10 @@ row's payload matches its struct.
 | `AuctionRelisted` (`auction.relisted`) | `auction`, Unsold → Relisted (`Service.Relist`, from `POST /api/listings/{id}/relist`) | planned: search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
 | `AuctionCancelled` (`auction.cancelled`) | `auction`, Scheduled → Cancelled | planned: notification, search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
 | `MessageSent` (`messaging.message_sent`) | `messaging` (`internal/messaging/events.go`), a party's or a moderator's post (`POST /api/threads/{id}/messages`, and the note of every moderator action) | `messaging.Push` (`message` to the WebSocket topic `thread:<id>`); planned: notification (email the other party) | MessageID, ThreadID, AuctionID, SellerID, BuyerID, AuthorID, AuthorRole, Body, At | implemented |
-| `MessageReported` (`messaging.message_reported`) | `messaging`, a party's first report of a message | planned: admin (moderation queue; today moderators filter `GET /api/admin/threads?reported=true`), audit | MessageID, ThreadID, AuctionID, AuthorID, ReporterID, Reason, At | implemented |
+| `MessageReported` (`messaging.message_reported`) | `messaging`, a party's first report of a message | admin (the deal shows as reported in `GET /api/admin/deals`, read from `message_reports`); planned: audit | MessageID, ThreadID, AuctionID, AuthorID, ReporterID, Reason, At | implemented |
 | `DealOverdue` (`checkout.deal_overdue`) | `checkout` (`OverdueJob`), an order still open at its deadline (7 days after the win), once per order | `messaging` (flags the thread; `GET /api/admin/threads?overdue=true`); planned: notification | OrderID, AuctionID, ListingID, BuyerID, SellerID, DeadlineAt, At | implemented |
+| `UserSuspended` (`admin.user_suspended`) | `admin` (`internal/admin/events.go`), a moderator suspended an account from the users list (`POST /api/admin/users/{id}/suspend`), after `user` set `suspended_until` and deleted the sessions | admin (event log); planned: notification | UserID, ModeratorID, Until, Note, At | implemented |
+| `UserReactivated` (`admin.user_reactivated`) | `admin`, a moderator ended a suspension (`POST /api/admin/users/{id}/reactivate`) | admin (event log) | UserID, ModeratorID, At | implemented |
 | `ModeratorActionTaken` (`messaging.moderator_action_taken`) | `messaging`, after a moderator's action (`POST /api/admin/threads/{id}/actions`) took effect and was recorded | planned: audit, notification | ActionID, ThreadID, AuctionID, ModeratorID, Action, TargetUserID, Note, Until (suspend), At | implemented |
 
 ### 4.1 Real-time updates (WebSocket)
@@ -248,6 +254,7 @@ own `repository.go`, so domain types never depend on sqlc/pgx types.
 | `deal_threads` | `messaging` | One per auction and buyer (migration 00021, unique `deal_threads_auction_buyer_key`; `OpenThread` upserts on it): `auction_id`, `listing_id`, `seller_id`, `buyer_id` (CHECK they differ), `opened_at`, `closed_at` (read-only for the parties), `overdue_at`; indexes by seller, by buyer and by `opened_at` (admin list) |
 | `messages` | `messaging` | `thread_id` → `deal_threads`, `author_id` → `users`, `author_role` enum `message_author_role` (`buyer`, `seller`, `moderator`), `body` (1–2000 characters, CHECK), `created_at`; index (`thread_id`, `created_at`, `id`) |
 | `message_reports` | `messaging` | Key (`message_id`, `reporter_id`): one report per message and user (`ON CONFLICT DO NOTHING`), `reason` (1–500), `reported_at` |
+| `event_log` | `admin` | Every published event (migration 00025): `id` identity (the page cursor), `name` (e.g. `auction.ended`, non-empty), `payload` jsonb (the event struct as `encoding/json` writes it), `logged_at`; written by the admin subscriber with `eventbus.Retry`, read newest first by `GET /api/admin/events`. An audit trail, not a source of truth: an event lost by a crash is missing here too |
 | `moderator_actions` | `messaging` | The audit trail of moderators' actions: `thread_id`, `moderator_id`, `action` enum `moderator_action_kind` (`warn`, `suspend`, `back_out`, `second_chance`, `extend_negotiation`, `close`), `target_user_id` (CHECK: exactly for warn, suspend, back_out), `note` (≤ 500), `until_at` (CHECK: exactly for suspend), `taken_at` |
 
 Money is stored as integer minor units plus an ISO currency code (`EUR` default, `USD`, `MDL`): columns named `*_minor` (bigint) next to a `currency` column (enum `currency_code`); in Go, `money.Money` (`internal/platform/money`).
@@ -403,6 +410,18 @@ now routes frames by `threadId` as well as `auctionId`) and `/account` (`feature
 `/api/me/*`; log out is passed in by the route from `features/auth`). The watch heart is shared:
 `src/lib/watchlist-api.ts` + `src/hooks/use-watch-toggle.ts` (optimistic, reverted on error).
 
+Moderation (`/admin`, `app/routes/admin.tsx` → `features/admin`, behind `RequireAuth` and
+`RequireAdmin`, which sends other users to `/`; the account page links to it for admins): a dark
+admin header and four line tabs kept in `?tab=` — To review, Finished auctions, Users, Event log.
+Each tab is a master–detail layout (`components/master-detail.tsx`): on a phone the list, then the
+detail with "Back to list"; from `md:` both side by side. Review approves (asking for a new start
+when the proposed one has passed) or requests changes with reason chips joined into the existing
+free-text reason. A deal shows its facts, reports, the conversation (reported messages outlined)
+with a composer posting as Moderator, and the actions its auction state allows (`utils/actions.ts`)
+through the existing `POST /api/admin/threads/{id}/actions`. Users and the event log are RTK Query
+infinite queries ("Show more"). The moderator's conversation reuses `GET /api/threads/{id}` and its
+live `thread:<id>` topic.
+
 ## 8. Cross-cutting concerns
 
 _Stub._
@@ -513,15 +532,65 @@ _Stub._
 
 ## 9. Deployment
 
-_Stub._ Development: `docker-compose.yml` (Postgres, Mailpit, Adminer, backend, and the Vite dev
-server for the app). Production: Caddy as reverse proxy (TLS) in front of one backend
-container, which serves the built SPA from `WEB_DIR` (§7.6) along with `/api`, `/ws` and `/media`,
-so Caddy forwards every path to it. Production config needs `PUBLIC_URL` (absolute links in
-meta tags, sitemap and robots.txt; startup fails without it). The development hooks under
-`/api/dev/*` are never registered with `APP_ENV=production`.
+**Deployment-ready, not deployed** ([ADR 0015](adr/0015-production-setup-run-locally.md)). The
+production setup is in the repository and runs on one machine with `make prod-up`
+(`http://localhost`), but there is no live server, no public domain, no TLS certificate and no
+backups. Diagram: [`diagrams/architecture/deployment.puml`](diagrams/architecture/deployment.puml).
 
-Uploaded photos live on the backend's disk (`MEDIA_DIR`; in docker-compose the named volume
-`media` mounted at `/data/media`, owned by the image's non-root user) and are served by the
-backend at `/media/*`. The Vite dev server proxies `/media` like `/api`; Caddy must proxy it
-too. A single backend instance is assumed while storage is local; more instances need shared
-(S3-compatible) storage behind the same `Storage` interface.
+### 9.1 Environments
+
+| | Development (`docker-compose.yml`, `make dev`) | Production build (`docker-compose.prod.yml`, `make prod-up`) |
+|---|---|---|
+| Web app | Vite dev server (hot reload), proxies `/api`, `/ws`, `/media` | Built SPA inside the backend image (`WEB_DIR=/web`), meta tags per auction (§7.6, ADR 0013) |
+| Backend image | `backend/Dockerfile` (`/api` + `/seed`) | `deploy/Dockerfile` (`/api` + `/migrate`, no seed) |
+| Entry point | `localhost:5173` (Vite), backend also on `localhost:8080` | Caddy on `localhost:80` (`HTTP_PORT`); the backend has no published port |
+| `APP_ENV` | `development`: text logs, cookie without `Secure`, `/api/dev/*` hooks | `production`: JSON logs, `Secure` cookie, no dev hooks, `PUBLIC_URL` required |
+| Migrations | `make migrate` (goose CLI) | one-shot `migrate` container (`cmd/migrate`, migrations embedded with `go:embed`) before the backend starts |
+| Email | Mailpit (`localhost:8025`) | Mailpit (`localhost:8026`) standing in for an SMTP relay |
+| Extras | Adminer | none |
+
+### 9.2 Production topology
+
+- **Caddy** (`caddy:2.11.9`, `deploy/Caddyfile`) is the only published port. It forwards every
+  path to the backend (`reverse_proxy backend:8080`; WebSocket upgrades on `/ws` pass through) and
+  compresses responses. It listens on plain HTTP (`auto_https off`); a real deployment puts the
+  domain in place of `:80` and Caddy obtains and renews the Let's Encrypt certificate itself.
+- **Backend** (`deploy/Dockerfile`): stage 1 builds the SPA with Node and pnpm from
+  `pnpm-lock.yaml` (`--frozen-lockfile`), stage 2 compiles static Go binaries
+  (`CGO_ENABLED=0`, `-mod=readonly`), stage 3 is `gcr.io/distroless/static-debian13:nonroot`
+  (no shell, no package manager, non-root).
+- **Networks:** `edge` (Caddy ↔ backend, fixed subnet `172.30.10.0/24`, which is the
+  backend's `TRUSTED_PROXIES`, so only Caddy's `X-Forwarded-For` is believed and per-IP rate limits
+  can't be dodged with a forged header); `data` (`internal`: backend ↔ Postgres and Mailpit, no
+  internet access). The backend reaches BNM through `edge`.
+- **State:** the `pgdata` volume (Postgres) and the `media` volume (uploaded photos, §6). Both
+  would need backups in a live deployment (not done).
+- **Going live** is configuration only: DNS for `auto.bidding.md`, the domain in the Caddyfile,
+  `PUBLIC_URL=https://auto.bidding.md`, passwords from secrets, a real SMTP relay, backups.
+
+Uploaded photos live on the backend's disk (`MEDIA_DIR`, the named volume `media` mounted at
+`/data/media`, owned by the image's non-root user) and are served by the backend at `/media/*`.
+
+### 9.3 Scalability path
+
+Today one backend instance runs everything: the event bus is in-process, photos are on local
+disk, rate limits and WebSocket subscriptions are in memory; bids are serialised per auction by
+a row lock (ADR 0005). No load test has been run yet. The steps below are **planned**, in the
+order they would be needed:
+
+1. **Vertical scaling and the database:** a bigger VM; Postgres on its own host or managed, with
+   backups and a read replica for search (the read side is already separate, ADR 0001).
+2. **Shared state, then several backend instances:** photos to S3-compatible storage behind the
+   same `Storage` interface; rate limits and WebSocket fan-out moved out of memory. Caddy
+   load-balances several backend containers (`reverse_proxy` with more upstreams). The
+   scheduler's transitions are already safe on several instances (`Advance` locks the auction row
+   and re-checks its state, ADR 0003), but every instance would sweep; a leader lock avoids the
+   duplicate work.
+3. **NATS instead of the in-process bus:** `eventbus.Bus` is an interface; a NATS implementation
+   lets every instance receive every event (WebSocket pushes, notifications) and makes events
+   durable (JetStream) instead of lost on a crash.
+4. **Splitting modules into services:** modules already talk only through events and small
+   interfaces, so a busy one (bidding + auction, or notification) can become its own service
+   with its own tables, subscribed to NATS, without changing the others' code.
+5. **The market app:** `web/apps/market` (ADR 0011) is built like `apps/auto` and served for
+   `bidding.md` by the same Caddy (one site block per domain), against the same API.

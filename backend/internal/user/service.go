@@ -133,6 +133,12 @@ func (s *Service) Suspend(ctx context.Context, userID string, until time.Time) e
 	return s.repo.DeleteUserSessions(ctx, userID)
 }
 
+// Reactivate ends a suspension early (a moderator's action, from admin): the user can log in
+// again. Their sessions were deleted when they were suspended, so nothing else changes.
+func (s *Service) Reactivate(ctx context.Context, userID string) error {
+	return s.repo.ReactivateUser(ctx, userID)
+}
+
 // Logout ends the session behind token. An empty or unknown token is not an error.
 func (s *Service) Logout(ctx context.Context, token string) error {
 	if token == "" {

@@ -1,0 +1,21 @@
+# Reverse proxy for the production build run locally (docker-compose.prod.yml, ADR 0015).
+# The backend serves everything (the SPA with its meta tags, /api, /ws, /media, sitemap.xml,
+# robots.txt; ADR 0013), so Caddy forwards every path to it. WebSocket upgrades on /ws pass
+# through reverse_proxy as they are.
+#
+# Not deployed: plain HTTP on localhost. A real deployment replaces ":80" with the domain
+# (auto.bidding.md) and removes auto_https off; Caddy then gets and renews the certificate.
+{
+	auto_https off
+	# No admin API: the config only changes by restarting the container.
+	admin off
+}
+
+:80 {
+	# Compresses responses the backend sent uncompressed.
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For to the client's address and drops a client-sent one (the
+	# client is not in Caddy's trusted_proxies), so the backend's ClientIPFromXFF can trust it.
+	reverse_proxy backend:8080
+}

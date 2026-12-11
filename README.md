@@ -12,6 +12,7 @@ Go 1.27+, Node 26 LTS + pnpm 10 (pinned for Volta in `web/package.json`), Docker
 ```sh
 make dev       # postgres + mailpit + adminer, apply migrations, run backend + web (Ctrl-C to stop)
 make down      # stop containers (DB data is kept in the pgdata volume)
+make seed      # demo data: 17 accounts, 30 car listings, live / ending-soon / upcoming auctions
 make test      # go test -race ./... + web unit tests (Vitest)
 make test-e2e  # Playwright smoke tests (web, /api mocked)
 make test-e2e-stack  # Playwright full stack: register → list → approve → bid → win (phone + desktop)
@@ -64,6 +65,23 @@ Listings API (session needed; documented in `api/openapi.yaml`):
   `POST /api/listings/{id}/submit` (needs verified email + phone and ≥ 5 photos);
 - admin: `GET /api/admin/listings` (review queue), `POST /api/admin/listings/{id}/approve`,
   `POST /api/admin/listings/{id}/reject` (`{"reason": "…"}`).
+
+Demo data: `make seed` (with or without `make dev` running) registers 17 verified accounts
+and 30 Moldovan car listings through the real services: 19 auctions taking bids (4 end within
+3 hours, 3 later today), 9 upcoming, 2 waiting for review, prices mostly in EUR with a few in USD
+and MDL. Log in with any `…@example.md` account from `backend/cmd/seed/data.go` (e.g.
+`ion.rusu@example.md`) and the password `bidding-seed-2026`; `moderator@example.md` is the admin.
+The photos are drawn placeholders, not real cars. The auction times are relative to when you seed,
+so the ending-soon auctions end for real: to seed again, wipe the database first
+(`make down && docker volume rm biddingmd_pgdata biddingmd_media`), since the seed does nothing
+when its accounts already exist. It refuses to run with `APP_ENV=production`.
+
+Moderation screen: log in as an admin and open http://localhost:5173/admin (also linked from
+My account). Its API (admins only): `GET /api/admin/review-queue` (pending listings with
+automated checks), `GET /api/admin/deals`, `GET /api/admin/deals/{threadId}/reports`,
+`GET /api/admin/users?q=&page=`, `POST /api/admin/users/{id}/suspend` (`{"days": 7, "note": "…"}`;
+ends their sessions), `POST /api/admin/users/{id}/reactivate`, `GET /api/admin/events?before=`
+(every published event, from the `event_log` table).
 
 Uploaded photos are stored in `MEDIA_DIR` (docker-compose: the `media` volume; outside Docker:
 `backend/data/media`) and served at `/media/…`.
@@ -161,6 +179,38 @@ To run the backend outside Docker (DB from `make dev` still running):
 cd backend
 DATABASE_URL='postgres://bidding:bidding@localhost:5432/bidding?sslmode=disable' go run ./cmd/api
 ```
+
+## Run the production build locally
+
+The production setup (ADR 0015) runs on your machine; nothing is deployed. It builds one image
+from `deploy/Dockerfile` (the SPA built with Node, the Go server and migration runner, a
+distroless runtime) and starts `docker-compose.prod.yml`: Postgres, a one-shot `migrate`,
+the backend with `APP_ENV=production`, Mailpit, and Caddy (`deploy/Caddyfile`) in front.
+
+```sh
+make prod-up                    # build + start; open http://localhost
+HTTP_PORT=8088 make prod-up     # if port 80 is taken: http://localhost:8088 (use it for prod-down too)
+make prod-logs                  # follow the logs
+make prod-down                  # stop (data stays in the bidding-prod_* volumes)
+```
+
+| Service | URL |
+|---|---|
+| App, API, WebSocket (through Caddy) | http://localhost (`/api/health` → `{"status":"ok","db":"ok"}`) |
+| Mailpit inbox (verification emails) | http://localhost:8026 |
+
+What differs from `make dev`:
+- Only Caddy has a port; the backend, which serves the built SPA with per-auction meta tags,
+  is reachable only through it, and trusts only Caddy's `X-Forwarded-For` (`TRUSTED_PROXIES`).
+- No `/api/dev/*` hooks, no `make seed` (the image has no seed binary), no Adminer. Phone codes
+  are in the backend log: `docker compose -f docker-compose.prod.yml logs backend | grep 'sms (mock'`.
+- The session cookie is `Secure`. Chrome and Firefox accept it on `http://localhost`; other
+  browsers or another host name need HTTPS.
+- Its own Compose project (`bidding-prod`), so it can run next to `make dev` without sharing
+  containers or data.
+- Not production-hardened: plain HTTP, local-only passwords in the compose file, no backups.
+  Going live means a domain in the Caddyfile (Caddy then gets the TLS certificate),
+  `PUBLIC_URL`, secrets and backups (`docs/architecture.md` §9).
 
 ## Frontend (`web/`, pnpm workspaces)
 

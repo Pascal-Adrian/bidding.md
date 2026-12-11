@@ -120,6 +120,19 @@ func (r *fakeRepo) SuspendUser(_ context.Context, userID string, until time.Time
 	return ErrNotFound
 }
 
+func (r *fakeRepo) ReactivateUser(_ context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for email, u := range r.users {
+		if u.ID == userID {
+			u.SuspendedUntil = nil
+			r.users[email] = u
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
 func (r *fakeRepo) SaveVerificationCode(_ context.Context, c VerificationCode) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

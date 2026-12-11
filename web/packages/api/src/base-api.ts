@@ -13,6 +13,7 @@ export const tagTypes = [
   'Sessions',
   'Deal',
   'Thread',
+  'Admin',
 ] as const
 
 // baseApi is the single RTK Query API of the app. It has no endpoints of its own:

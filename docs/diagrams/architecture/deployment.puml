@@ -1,0 +1,70 @@
+@startuml deployment
+' Production topology of bidding.md (docs/architecture.md §9, ADR 0013, ADR 0015).
+' What docker-compose.prod.yml runs today on localhost, plus what a live deployment adds
+' (marked "not done"): the domain, the TLS certificate, a real SMTP relay and backups.
+' The system is deployment-ready but not deployed.
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam node {
+  BackgroundColor<<not done>> #F4F4F4
+  BorderColor<<not done>> #999999
+  FontColor<<not done>> #777777
+}
+skinparam database {
+  BackgroundColor<<not done>> #F4F4F4
+  BorderColor<<not done>> #999999
+  FontColor<<not done>> #777777
+}
+left to right direction
+
+title Deployment — production build (docker-compose.prod.yml)
+
+actor "Visitor\n(browser: phone · tablet · desktop)" as visitor
+node "Crawler / link preview\n(no JavaScript)" as crawler
+
+node "Docker host (one VM)\nproject bidding-prod" as host {
+  node "caddy\n«container» caddy:2.11.9\nport 80 (localhost); 443 + TLS when deployed" as caddy {
+    artifact "deploy/Caddyfile\nreverse_proxy backend:8080\nencode zstd gzip" as caddyfile
+  }
+
+  node "backend\n«container» distroless/static, non-root\nimage built from deploy/Dockerfile" as backend {
+    artifact "/api\nGo modular monolith\nAPP_ENV=production" as api
+    artifact "/web\nbuilt SPA (apps/auto/dist)\nmeta tags per auction" as web
+  }
+
+  node "migrate\n«container, one-shot»\nsame image, /migrate" as migrate
+
+  database "postgres\n«container» postgres:16.16-alpine" as postgres
+  node "mailpit\n«container» stands in for SMTP" as mailpit
+
+  folder "volume media\n/data/media (photos)" as media
+  folder "volume pgdata" as pgdata
+}
+
+node "SMTP relay" <<not done>> as smtp
+node "Backups\n(pg_dump + media, off-site)" <<not done>> as backups
+node "DNS auto.bidding.md\n+ Let's Encrypt (Caddy ACME)" <<not done>> as dns
+node "BNM\nofficial exchange rates (XML)" as bnm
+
+visitor --> caddy : HTTP(S)\n/ · /api · /ws (WebSocket) · /media
+crawler --> caddy : HTTP(S)\n/auctions/{id} · sitemap.xml
+dns ..> caddy : when deployed
+caddy --> backend : HTTP :8080, network edge\nX-Forwarded-For (TRUSTED_PROXIES)
+api --> web : serves (ADR 0013)
+api --> postgres : pgx pool :5432\nnetwork data (internal)
+migrate --> postgres : goose, embedded migrations\n(runs before backend)
+api --> mailpit : SMTP :1025
+api ..> smtp : when deployed
+api --> bnm : HTTPS (cached 1 h)
+backend --> media
+postgres --> pgdata
+backups ..> pgdata : when deployed
+backups ..> media : when deployed
+
+note bottom of backend
+  One instance while photos are on local disk and the
+  event bus is in-process. Scaling path (§9): S3 storage,
+  NATS instead of the in-process bus, modules split into
+  services, apps/market behind the same Caddy.
+end note
+@enduml

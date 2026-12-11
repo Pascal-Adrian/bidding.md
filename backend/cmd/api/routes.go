@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/go-chi/httplog/v3"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/admin"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/bidding"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
@@ -30,6 +31,7 @@ type routerDeps struct {
 	Users         *user.Handler         // /api/auth/*; RequireAuth for the other protected routes
 	Account       *user.AccountHandler  // /api/me/* (profile, photo, switches, password, devices, watchlist writes)
 	Catalog       *catalog.Handler      // /api/categories, listing delete/submit/photos, /api/admin/listings
+	Admin         *admin.Handler        // /api/admin/review-queue, deals, users, events
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
 	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids
@@ -410,13 +412,25 @@ func notificationRoutes(r chi.Router, deps routerDeps) {
 	})
 }
 
-// adminRoutes registers /api/admin/* (admins only).
+// adminRoutes registers /api/admin/* (admins only): catalog's review actions and the admin
+// module's screens (deal threads and moderator actions are in threadRoutes).
 func adminRoutes(r chi.Router, deps routerDeps) {
+	jsonOnly := middleware.AllowContentType("application/json")
 	r.Route("/admin/listings", func(r chi.Router) {
 		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
 		r.Get("/", deps.Catalog.ReviewQueue)
 		r.Post("/{listingID}/approve", deps.Catalog.Approve)
-		r.With(middleware.AllowContentType("application/json")).Post("/{listingID}/reject", deps.Catalog.Reject)
+		r.With(jsonOnly).Post("/{listingID}/reject", deps.Catalog.Reject)
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(deps.Users.RequireAuth, auth.RequireRole(auth.RoleAdmin))
+		r.Get("/admin/review-queue", deps.Admin.ReviewQueue)
+		r.Get("/admin/deals", deps.Admin.Deals)
+		r.Get("/admin/deals/{threadID}/reports", deps.Admin.DealReports)
+		r.Get("/admin/users", deps.Admin.Users)
+		r.With(jsonOnly).Post("/admin/users/{userID}/suspend", deps.Admin.Suspend)
+		r.Post("/admin/users/{userID}/reactivate", deps.Admin.Reactivate)
+		r.Get("/admin/events", deps.Admin.Events)
 	})
 }
 

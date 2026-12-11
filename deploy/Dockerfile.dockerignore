@@ -1,0 +1,13 @@
+# Build context of deploy/Dockerfile is the repository root; send only what the stages copy.
+.git
+.github
+docs
+api
+**/node_modules
+**/dist
+**/test-results
+**/playwright-report
+backend/data
+**/*.test
+**/*.out
+.env

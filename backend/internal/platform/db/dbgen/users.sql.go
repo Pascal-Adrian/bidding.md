@@ -81,6 +81,20 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 	return i, err
 }
 
+const reactivateUser = `-- name: ReactivateUser :execrows
+UPDATE users SET suspended_until = NULL WHERE id = $1
+`
+
+// Ends a suspension early (a moderator's Reactivate in admin). A user who isn't suspended is
+// still a match (no-op), so only an unknown ID returns 0 rows.
+func (q *Queries) ReactivateUser(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, reactivateUser, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setUserRole = `-- name: SetUserRole :execrows
 UPDATE users SET role = $1 WHERE email = $2 AND deleted_at IS NULL
 `

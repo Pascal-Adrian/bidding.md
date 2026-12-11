@@ -120,6 +120,21 @@ func (r *PostgresRepository) SuspendUser(ctx context.Context, userID string, unt
 	return nil
 }
 
+func (r *PostgresRepository) ReactivateUser(ctx context.Context, userID string) error {
+	var id pgtype.UUID
+	if err := id.Scan(userID); err != nil {
+		return ErrNotFound
+	}
+	n, err := r.q.ReactivateUser(ctx, id)
+	if err != nil {
+		return fmt.Errorf("user: reactivate: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *PostgresRepository) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	if err := r.q.DeleteSession(ctx, tokenHash); err != nil {
 		return fmt.Errorf("user: delete session: %w", err)

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { Button } from '@bidding/ui/components/button'
 import { Skeleton } from '@bidding/ui/components/skeleton'
 import { useGetAccountQuery } from '@/features/account/api/account-api'
@@ -101,6 +102,11 @@ export function AccountPage({ onLogOut, onDeleted }: AccountPageProps) {
         </Section>
 
         <div className="flex flex-col items-start gap-1 border-t border-line pt-6">
+          {account.role === 'admin' && (
+            <Button asChild variant="link" className="px-0">
+              <Link to="/admin">{t('settings.moderation')}</Link>
+            </Button>
+          )}
           <Button variant="outline" onClick={onLogOut}>
             {t('settings.logOut')}
           </Button>

@@ -19,3 +19,8 @@ UPDATE users SET role = @role WHERE email = @email AND deleted_at IS NULL;
 -- Suspends the user until @until, or keeps a running suspension that lasts longer: a shorter
 -- suspension never cuts a longer one.
 UPDATE users SET suspended_until = GREATEST(suspended_until, @until::timestamptz) WHERE id = @id;
+
+-- name: ReactivateUser :execrows
+-- Ends a suspension early (a moderator's Reactivate in admin). A user who isn't suspended is
+-- still a match (no-op), so only an unknown ID returns 0 rows.
+UPDATE users SET suspended_until = NULL WHERE id = @id;
