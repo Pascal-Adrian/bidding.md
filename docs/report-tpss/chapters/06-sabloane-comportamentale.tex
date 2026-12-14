@@ -1,21 +1,546 @@
+% Source of truth: docs/patterns.md, "Behavioral". Excerpts are shortened with "// ..." only.
 \chapter{ȘABLOANE COMPORTAMENTALE}
+\label{ch:comportamentale}
 
+Șabloanele comportamentale descriu cum colaborează obiectele și cum sunt împărțite responsabilitățile. În proiect, ele formează
+nucleul licitației: \textit{State} conduce ciclul ei de viață, \textit{Command}, \textit{Chain of Responsibility} și
+\textit{Strategy} prelucrează ofertele, iar \textit{Observer} anunță restul sistemului. Ultima secțiune arată cum lucrează
+toate cinci la plasarea unei oferte.
+
+% ---------------------------------------------------------------------------
 \section{Observer}
-% platform/eventbus și abonații.
-De completat.
 
+\subsection{Problema}
+La plasarea unei oferte, mai multe module trebuie să reacționeze: utilizatorul depășit primește o notificare, browserele
+deschise afișează noul preț, iar jurnalul de evenimente reține acțiunea. Dacă modulul \texttt{bidding} le-ar apela direct, ar
+depinde de toate, iar o reacție lentă ar întârzia răspunsul către cel care a licitat.
+
+\subsection{Localizare}
+Evenimentele trec printr-o magistrală internă, din fișierul \path{backend/internal/platform/eventbus/eventbus.go}. Fiecare
+modul își declară evenimentele în propriul fișier \texttt{events.go}.
+
+\subsection{Realizare}
+Rolurile sunt prezentate în tabelul~\ref{tbl:observer}. Observatorul este o funcție, nu o interfață cu o singură metodă, ceea ce
+este forma obișnuită în Go.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Observer}\label{tbl:observer}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Subject & Interfața \texttt{eventbus.Bus}, formată din \texttt{Publisher} și \texttt{Subscriber} \\ \hline
+    ConcreteSubject & \texttt{eventbus.InProcessBus} \\ \hline
+    Observer & Tipul funcție \texttt{eventbus.Handler} \\ \hline
+    ConcreteObserver & Funcțiile din \texttt{live}, \texttt{notification}, \texttt{checkout}, \texttt{messaging},
+      \texttt{admin}, \texttt{auction} și \texttt{user} \\ \hline
+  \end{tabular}
+\end{table}
+
+Notificarea este asincronă: fiecare abonat are propria coadă și propria gorutină. Metoda \texttt{Publish}
+(listingul~\ref{lst:observer}) pune evenimentul în cozi și revine, fără să aștepte prelucrarea lui.
+
+\begin{lstlisting}[caption={Publicarea unui eveniment și un abonat},label={lst:observer}]
+type Handler func(ctx context.Context, e Event) error
+
+func (b *InProcessBus) Publish(ctx context.Context, e Event) error {
+	// ... subs: the subscriptions for e.EventName()
+	d := delivery{ctx: context.WithoutCancel(ctx), event: e}
+	var full []*subscription
+	for _, s := range subs {
+		select {
+		case s.queue <- d: // read by the subscription's own goroutine
+		default:
+			// ... (a subscriber to all events, the event log, skips it instead)
+			full = append(full, s)
+		}
+	}
+	// ... wait for room in the full queues, or until ctx is done
+	return nil
+}
+
+// package live: pushes auction events to browsers
+eventbus.OnAny(sub, subscriberName, func(_ context.Context, e eventbus.Event) error {
+	switch e := e.(type) {
+	case bidding.BidPlaced:
+		return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
+	// ... AuctionExtended, AuctionEnded
+	}
+}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+\end{lstlisting}
+
+Un abonat primește evenimentele în ordinea publicării, iar eroarea lui nu îi afectează pe ceilalți. La oprirea serverului,
+evenimentele aflate deja în cozi sunt prelucrate înainte de închidere, în limita unui timp maxim.
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:observer} arată că magistrala cunoaște doar tipul \texttt{Handler}, nu și modulele abonate. Sunt desenați cinci
+dintre abonați.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{patterns/observer}
+  \caption{Observer: magistrala de evenimente}\label{fig:observer}
+\end{figure}
+
+\subsection{Testare}
+Primele trei teste se află în \texttt{eventbus\_test.go}, iar ultimul în \texttt{live\_test.go}:
+\begin{itemize}
+  \item \texttt{TestPublishRoutesByEventName}: evenimentul ajunge doar la abonații săi;
+  \item \texttt{TestDeliveryOrderPerSubscriber}: ordinea publicării este păstrată;
+  \item \texttt{TestHandlerFailuresAreIsolated}: eroarea unui abonat nu îi afectează pe ceilalți;
+  \item \texttt{TestSubscribe\_BroadcastsAuctionEvents}: evenimentele ajung la browsere.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{apelurile directe între module}: cel care publică ar depinde de toți cei care reacționează;
+  \item \textbf{notificarea sincronă}: un server de e-mail lent ar bloca plasarea ofertei;
+  \item \textbf{câte o gorutină pentru fiecare eveniment}: s-ar pierde ordinea, iar un client ar putea vedea o ofertă mai mică
+    după una mai mare;
+  \item \textbf{un sistem extern de mesaje}: adaugă infrastructură de care un singur server nu are nevoie; interfața permite
+    introducerea lui ulterioară.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{State}
-% auction: ciclul de viață al licitației.
-De completat.
 
+\subsection{Problema}
+O licitație trece prin douăsprezece stări: programată, activă, prelungită, încheiată, apoi una dintre variantele de finalizare.
+Există 17 operații, fiecare permisă doar în câteva stări și cu efecte diferite. O ofertă prelungește o licitație activă, dar
+trebuie refuzată după încheiere. Cu un câmp pentru stare și câte un \texttt{switch} în fiecare operație, regulile unei stări ar
+fi împrăștiate în 17 funcții.
+
+\subsection{Localizare}
+Stările se află în \path{backend/internal/auction/state.go}. Structura \texttt{Auction}, contextul, se află în
+\texttt{domain.go} și este folosit de serviciul și de planificatorul din același pachet.
+
+\subsection{Realizare}
+Rolurile sunt prezentate în tabelul~\ref{tbl:state}. Fiecare stare este un tip separat, iar trecerea la altă stare este
+decisă chiar de starea curentă.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului State}\label{tbl:state}
+  \begin{tabular}{|p{3.6cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.6cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Context & \texttt{Auction}: datele licitației, starea curentă și evenimentele produse \\ \hline
+    State & Interfața \texttt{State}, cu câte o metodă pentru fiecare operație \\ \hline
+    ConcreteState & Douăsprezece tipuri, de la \texttt{scheduled} la \texttt{cancelled} \\ \hline
+    Comportament implicit & \texttt{refuseAll}, inclus în fiecare stare \\ \hline
+  \end{tabular}
+\end{table}
+
+În Go nu există clase abstracte, de aceea comportamentul implicit este un tip inclus: \texttt{refuseAll} refuză toate
+operațiile, iar o stare le scrie doar pe cele permise (listingul~\ref{lst:state}). Regulile unei stări pot fi citite astfel
+într-un singur loc.
+
+\begin{lstlisting}[caption={Contextul, comportamentul implicit și starea programată},label={lst:state}]
+// the context only delegates
+func (a *Auction) Start(now time.Time) error { return a.state.start(a, now.UTC()) }
+
+func (a *Auction) moveTo(next State, e eventbus.Event) {
+	a.state = next
+	a.events = append(a.events, e)
+}
+
+type refuseAll struct{}
+
+func (refuseAll) start(a *Auction, _ time.Time) error { return a.refuse("start") }
+// ... the other 16 operations
+
+type scheduled struct{ refuseAll }
+
+func (scheduled) start(a *Auction, now time.Time) error {
+	if now.Before(a.details.StartsAt) {
+		return fmt.Errorf("%w: starts at %s", ErrTooEarly,
+			a.details.StartsAt.Format(time.RFC3339))
+	}
+	a.moveTo(active{}, AuctionStarted{
+		Ref: a.ref(), StartedAt: now, EndsAt: a.details.EndsAt})
+	return nil
+}
+// ... cancel is the only other operation allowed here
+\end{lstlisting}
+
+Fiecare schimbare de stare înregistrează un eveniment, pe care serviciul îl publică abia după salvarea în baza de date. În
+acest mod, State produce evenimentele pe care le distribuie Observer.
+
+\subsection{Diagrama de stări}
+Figura~\ref{fig:lifecycle} prezintă ciclul de viață complet. Pe săgeți apar operația, condiția între paranteze drepte și, după
+bara oblică, evenimentul publicat; trecerile spre \texttt{Unsold} publică toate \texttt{AuctionUnsold}.
+
+Trei reguli ale platformei sunt vizibile în diagramă:
+\begin{itemize}
+  \item o ofertă din \textbf{ultimele două minute} prelungește licitația cu două minute, pentru ca ceilalți să poată răspunde;
+  \item dacă \textbf{rezerva nu este atinsă}, vânzătorul și cel mai bun ofertant pot negocia timp de 72 de ore;
+  \item dacă \textbf{cumpărătorul renunță}, moderatorul poate oferi mașina următorului ofertant, care are 48 de ore pentru a
+    răspunde. Sub prețul de rezervă este necesar și acordul vânzătorului.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.88\linewidth]{state/auction-lifecycle}
+  \caption{Ciclul de viață al licitației}\label{fig:lifecycle}
+\end{figure}
+
+\subsection{Diagrama de clase}
+În figura~\ref{fig:state}, fiecare stare afișează doar operațiile pe care le permite. Cele două săgeți ale
+grupului de stări sunt valabile pentru toate tipurile din el.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{patterns/state}
+  \caption{State: stările licitației}\label{fig:state}
+\end{figure}
+
+Aceeași operație are efecte diferite: \texttt{accept} într-o negociere acceptă propunerea celeilalte părți, iar la a doua șansă
+confirmă cumpărarea la prețul oferit.
+
+\subsection{Testare}
+Testele se află în \texttt{state\_test.go} și \texttt{scheduler\_test.go}:
+\begin{itemize}
+  \item \texttt{TestTransitions}: toate cele 17 operații sunt încercate în toate cele 12 stări; din 204 combinații, 25 sunt
+    permise, iar celelalte trebuie refuzate fără nicio modificare;
+  \item \texttt{TestOnBidAntiSniping}: prelungirea, inclusiv la limita de două minute;
+  \item \texttt{TestEndAndSettle}: rezultatul în funcție de rezervă;
+  \item \texttt{TestSchedulerEndsAuctions}: pornirea și încheierea automată, cu un ceas simulat.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{un câmp pentru stare și \texttt{switch}}: potrivit pentru puține stări; verificarea anunțurilor, care are doar
+    patru, folosește chiar această soluție;
+  \item \textbf{un tabel de tranziții}: trecerile verifică timpul și sumele și modifică date, deci fiecare celulă ar avea nevoie
+    de o funcție;
+  \item \textbf{stări fără comportament implicit}: ar fi necesare aproape 180 de metode care doar refuză operația.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Strategy}
-% bidding: pași de supralicitare; catalog: comisioane.
-De completat.
 
+\subsection{Problema}
+Două reguli de calcul depind de categoria produsului:
+\begin{itemize}
+  \item \textbf{comisionul} este un procent din preț la automobile, dar o sumă fixă este mai potrivită pentru produse ieftine;
+  \item \textbf{pasul de supralicitare} trebuie să crească odată cu prețul: 100 EUR sunt potriviți la o mașină de 12\,000 EUR,
+    dar prea puțin la una de 150\,000 EUR.
+\end{itemize}
+
+Codul care are nevoie de rezultat nu trebuie să știe ce regulă se aplică, iar o regulă nouă nu trebuie să modifice codul
+existent.
+
+\subsection{Localizare}
+Comisioanele se află în \path{backend/internal/catalog/fee.go}, iar pașii de supralicitare în
+\path{backend/internal/bidding/increment.go}.
+
+\subsection{Realizare}
+Ambele cazuri au aceeași formă, prezentată în tabelul~\ref{tbl:strategy}: o interfață cu o singură metodă, câteva tipuri mici
+și un obiect care alege strategia după categorie.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Strategy}\label{tbl:strategy}
+  \begin{tabular}{|p{3.3cm}|>{\RaggedRight\arraybackslash}p{5.6cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.3cm+5.6cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Comision} & \textbf{Pas de supralicitare} \\ \hline
+    Strategy & Interfața \texttt{FeeStrategy} & Interfața \texttt{IncrementStrategy} \\ \hline
+    ConcreteStrategy & \texttt{PercentFee}, \texttt{FlatFee} & \texttt{TieredIncrement}, \texttt{FixedIncrement} \\ \hline
+    Context & \texttt{FeeSchedule}, \texttt{Service.SaleFee} & \texttt{IncrementSchedule}, \texttt{MinimumBid} \\ \hline
+    Client & \texttt{checkout.CheckoutFacade} & \texttt{MinimumIncrement}, din lanțul de validare \\ \hline
+  \end{tabular}
+\end{table}
+
+Listingul~\ref{lst:strategy} arată comisioanele. Asocierea dintre categorie și regulă este o configurare, nu o ramură de cod.
+
+\begin{lstlisting}[caption={Strategiile de calcul al comisionului},label={lst:strategy}]
+type FeeStrategy interface {
+	Fee(price money.Money) (money.Money, error)
+}
+
+func (f PercentFee) Fee(price money.Money) (money.Money, error) {
+	// ... checks: EUR price, valid rate, no overflow
+	fee := (price.Amount*f.BasisPoints + basisPoints/2) / basisPoints
+	fee = max(fee, f.Min)
+	if f.Max > 0 {
+		fee = min(fee, f.Max)
+	}
+	return money.Money{Amount: fee, Currency: money.EUR}, nil
+}
+
+func DefaultFeeSchedule() *FeeSchedule {
+	return NewFeeSchedule(
+		FlatFee{Amount: 2500}, // EUR 25, anything without its own rule
+		map[string]FeeStrategy{
+			// 3 %, at least EUR 50, at most EUR 500
+			"cars": PercentFee{BasisPoints: 300, Min: 5000, Max: 50000},
+		},
+	)
+}
+
+func (s *Service) SaleFee(ctx context.Context, categoryID int32,
+	priceEUR money.Money) (money.Money, error) {
+	// ... root: the category tree
+	strategy, err := s.fees.For(root, categoryID)
+	if err != nil {
+		return money.Money{}, err
+	}
+	return strategy.Fee(priceEUR)
+}
+\end{lstlisting}
+
+O categorie fără regulă proprie o moștenește pe cea a părintelui, folosind arborele realizat cu Composite: un sedan plătește
+comisionul pentru automobile. La licitare se aplică același principiu: pasul pentru automobile este de 100 EUR, de 250 EUR de
+la 50\,000 EUR și de 500 EUR de la 100\,000 EUR. Sumele sunt orientative, până la stabilirea lor definitivă.
+
+\subsection{Diagrama de clase}
+Figurile~\ref{fig:strategy-fees} și~\ref{fig:strategy-increments} prezintă cele două aplicări ale șablonului.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{patterns/strategy-fees}
+  \caption{Strategy: comisionul pe categorii}\label{fig:strategy-fees}
+\end{figure}
+
+La pașii de supralicitare, strategia în trepte păstrează câte un tabel pentru fiecare valută, deoarece pașii trebuie să fie
+sume rotunde în valuta licitației.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{patterns/strategy-increments}
+  \caption{Strategy: pasul de supralicitare}\label{fig:strategy-increments}
+\end{figure}
+
+\subsection{Testare}
+Testele se află în \texttt{fee\_test.go} și \texttt{increment\_test.go}:
+\begin{itemize}
+  \item \texttt{TestFeeStrategies}: procentul, minimul, maximul, rotunjirea și suma fixă;
+  \item \texttt{TestFeeScheduleFor}: regula proprie, cea moștenită și cea implicită;
+  \item \texttt{TestIncrementStrategies}: pașii, inclusiv exact la limita dintre trepte;
+  \item \texttt{TestMinimumBid}: oferta minimă calculată cu strategia aleasă.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{un \texttt{switch} după categorie}: ar fi modificat la fiecare regulă nouă;
+  \item \textbf{o coloană în baza de date}: potrivită pentru valori diferite, nu pentru calcule diferite;
+  \item \textbf{o constantă pentru pas}: greșită la prețuri foarte mari sau mici și în alte valute;
+  \item \textbf{Decorator}: regulile nu se cumulează; pentru fiecare vânzare se aplică exact una.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Command}
-% bidding: PlaceBid, RetractBid.
-De completat.
 
+\subsection{Problema}
+Ofertele au consecințe financiare, deci pot apărea dispute: cine a licitat, când și de ce a pierdut. Platforma trebuie să
+păstreze fiecare modificare, nu doar lista curentă de oferte. Plasarea și retragerea unei oferte au verificări diferite, dar
+sunt executate la fel: licitația este blocată, oferta este verificată, modificarea și jurnalul sunt salvate împreună, iar
+evenimentul este publicat după salvare.
+
+\subsection{Localizare}
+Comenzile se află în \path{backend/internal/bidding/command.go}, iar serviciul care le execută, în
+fișierul \texttt{service.go}. Jurnalul este tabelul \texttt{bid\_commands} din PostgreSQL.
+
+\subsection{Realizare}
+Tabelul~\ref{tbl:command} prezintă rolurile. Fiecare comandă este un obiect care conține datele cererii și propriile verificări.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Command}\label{tbl:command}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Command & Interfața \texttt{Command} \\ \hline
+    ConcreteCommand & \texttt{PlaceBid}, \texttt{RetractBid} \\ \hline
+    Receiver & \texttt{Book}, ofertele unei licitații, și \texttt{Store}, care le salvează \\ \hline
+    Invoker & \texttt{Service.Execute} \\ \hline
+    Client & \texttt{bidding.Handler}, care creează comanda din cererea HTTP \\ \hline
+    Istoric & \texttt{Record}, comanda executată, așa cum apare în jurnal \\ \hline
+  \end{tabular}
+\end{table}
+
+Metoda \texttt{Execute} a serviciului este aceeași pentru orice comandă (listingul~\ref{lst:command}). O comandă refuzată
+anulează tranzacția, deci nu lasă urme nici în oferte, nici în jurnal.
+
+\Needspace{31\baselineskip}
+\begin{lstlisting}[caption={Interfața comenzilor și executarea lor},label={lst:command}]
+type Command interface {
+	AuctionID() string
+	Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error)
+	lock(a Auctions) lockFunc
+}
+
+func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
+	var (
+		rec   Record
+		event eventbus.Event
+	)
+	_, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(),
+		func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
+			// ... ex: the locked auction and its bids, read in this transaction
+			if rec, event, err = cmd.Execute(ctx, ex); err != nil {
+				return err // rolled back: nothing saved, nothing logged
+			}
+			return s.store.save(ctx, q, rec) // the bid and its bid_commands row
+		})
+	// ...
+	if err := s.bus.Publish(ctx, event); err != nil {
+		// ... logged: the bid is already saved
+	}
+	return rec, nil
+}
+\end{lstlisting}
+
+Efectul unei comenzi este scris separat de verificări, în metoda \texttt{Record.apply}. Ea este folosită atât la executare, cât
+și de \texttt{Service.Replay}, care reface lista de oferte din jurnal. Deocamdată, refacerea este apelată doar din teste; nu
+există încă o pagină sau un instrument pentru moderatori.
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:command} arată că serviciul cunoaște doar interfața \texttt{Command}, deci o comandă nouă nu îl modifică.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\linewidth]{patterns/command}
+  \caption{Command: plasarea și retragerea ofertelor}\label{fig:command}
+\end{figure}
+
+\subsection{Testare}
+Testele se află în \texttt{command\_test.go} și \texttt{service\_test.go}; ultimele două folosesc o bază de date PostgreSQL:
+\begin{itemize}
+  \item \texttt{TestPlaceBid} și \texttt{TestRetractBid}: efectul și refuzurile fiecărei comenzi;
+  \item \texttt{TestReplayRebuildsTheBook}: cinci comenzi reluate din jurnal dau aceleași oferte;
+  \item \texttt{TestExecuteLogsAndReplays}: oferta, jurnalul și evenimentele, prin serviciu;
+  \item \texttt{TestConcurrentBidsAreSerialized}: din două oferte identice simultane, una singură este acceptată.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{metode obișnuite ale serviciului}: fiecare ar repeta blocarea, salvarea, jurnalul și publicarea;
+  \item \textbf{păstrarea exclusivă a evenimentelor} (\textit{event sourcing}): orice citire ar reface lista, ceea ce este
+    mai mult decât are nevoie proiectul;
+  \item \textbf{anularea comenzii} (\textit{undo}): retragerea este o decizie nouă, cu reguli proprii, nu ștergerea celei vechi.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Chain of Responsibility}
-% bidding: lanțul de validare a ofertei.
-De completat.
+
+\subsection{Problema}
+Înainte de a fi acceptată, o ofertă trebuie să respecte mai multe reguli independente, cu date din locuri diferite: contul
+utilizatorului, starea licitației, pasul de supralicitare, cursul valutar. Fiecare regulă are propriul mesaj de refuz, iar
+verificarea trebuie să se oprească la prima greșeală, pentru ca utilizatorul să primească motivul cel mai relevant. Într-o
+singură funcție, ordinea ar fi ascunsă, iar fiecare regulă nouă ar modifica-o.
+
+\subsection{Localizare}
+Șablonul se află în \path{backend/internal/bidding/chain.go}. Lanțul este apelat de comanda \texttt{PlaceBid}.
+
+\subsection{Realizare}
+Rolurile sunt prezentate în tabelul~\ref{tbl:chain}. Legătura către următorul obiect este scrisă o singură dată, în
+structura \texttt{link}, inclusă în fiecare verificare.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Chain of Responsibility}\label{tbl:chain}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Handler & Interfața \texttt{BidHandler} \\ \hline
+    ConcreteHandler & \texttt{BidderVerified}, \texttt{NotSeller}, \texttt{AuctionOpen}, \texttt{MinimumIncrement},
+      \texttt{BidLimit} \\ \hline
+    Successor & \texttt{link}, care păstrează următoarea verificare \\ \hline
+    Cerere & \texttt{BidAttempt}: oferta, ofertantul și licitația \\ \hline
+    Client & \texttt{PlaceBid.Execute} \\ \hline
+  \end{tabular}
+\end{table}
+
+O verificare fie refuză oferta, fie o transmite mai departe; sfârșitul lanțului înseamnă acceptare. Ordinea este stabilită
+într-un singur loc, în funcția \texttt{DefaultChain} (listingul~\ref{lst:chain}).
+
+\begin{lstlisting}[caption={O verificare și construirea lanțului},label={lst:chain}]
+type link struct {
+	next BidHandler
+}
+
+func (l *link) passOn(ctx context.Context, b BidAttempt) error {
+	if l.next == nil {
+		return nil // the end of the chain accepts the bid
+	}
+	return l.next.Handle(ctx, b)
+}
+
+type NotSeller struct{ link }
+
+func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
+	if b.Bidder.ID == b.Auction.SellerID {
+		return ErrOwnAuction
+	}
+	return h.passOn(ctx, b)
+}
+
+func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
+	return Chain(
+		&BidderVerified{},
+		&NotSeller{},
+		&AuctionOpen{},
+		&MinimumIncrement{Increments: increments},
+		&BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
+	)
+}
+\end{lstlisting}
+
+Verificările privesc, în ordine, utilizatorul, licitația și suma. \texttt{MinimumIncrement} folosește strategia de supralicitare
+prezentată anterior. \texttt{BidLimit} limitează conturile noi la 100\,000 EUR până la prima cumpărare finalizată; deoarece
+numărul cumpărărilor nu este încă transmis modulului, limita se aplică în prezent tuturor.
+
+\subsection{Diagrama de clase}
+În figura~\ref{fig:chain}, cifrele arată ordinea verificărilor.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{patterns/chain-of-responsibility}
+  \caption{Chain of Responsibility: validarea unei oferte}\label{fig:chain}
+\end{figure}
+
+\subsection{Testare}
+Testele din \texttt{chain\_test.go} nu au nevoie de baza de date:
+\begin{itemize}
+  \item \texttt{TestHandlersAlone}: fiecare verificare, separat, cu oferte acceptate și refuzate;
+  \item \texttt{TestChainOrder}: când există mai multe greșeli, răspunde prima verificare, iar următoarele nu mai rulează;
+  \item \texttt{TestChainCanBeReordered}: ordinea depinde doar de construirea lanțului.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{o singură funcție de validare}: mai scurtă, dar regulile nu ar putea fi testate separat;
+  \item \textbf{o listă de funcții parcursă într-o buclă}: o variantă apropiată și corectă în Go; lanțul permite în plus unei
+    verificări să acționeze și după răspunsul următoarelor;
+  \item \textbf{Decorator}: are aceeași structură, dar apelează de regulă obiectul învelit, pe când aici oprirea este chiar
+    scopul;
+  \item \textbf{verificări în stările licitației}: licitația nu cunoaște contul utilizatorului sau limitele lui.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
+\section{Colaborarea șabloanelor la plasarea unei oferte}
+Cele cinci șabloane se întâlnesc în operația principală a platformei, prezentată în figura~\ref{fig:place-bid}:
+\begin{enumerate}
+  \item handlerul creează comanda \texttt{PlaceBid}, iar serviciul o execută (\textbf{Command});
+  \item licitația este blocată în baza de date, iar starea ei curentă acceptă sau refuză oferta și, dacă este cazul, prelungește
+    licitația (\textbf{State});
+  \item oferta trece prin lanțul de validare (\textbf{Chain of Responsibility});
+  \item suma minimă este calculată după regula categoriei (\textbf{Strategy});
+  \item după salvare, evenimentul \texttt{BidPlaced} este publicat pentru celelalte module (\textbf{Observer}).
+\end{enumerate}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{sequence/place-bid}
+  \caption{Plasarea unei oferte}\label{fig:place-bid}
+\end{figure}
+
+Dacă oferta este refuzată, tranzacția este anulată, inclusiv eventuala prelungire, și nu se publică niciun eveniment. Fiecare
+șablon rezolvă o singură problemă, de aceea o regulă nouă de validare sau o nouă reacție la ofertă poate fi adăugată fără
+modificarea celorlalte părți.

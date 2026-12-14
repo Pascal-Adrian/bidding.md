@@ -1,71 +1,41 @@
 @startuml strategy-fees
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Strategy pattern — sale fee per category (backend/internal/catalog/fee.go).
 ' Roles: Strategy = FeeStrategy, ConcreteStrategies = PercentFee, FlatFee,
 ' Context = FeeSchedule (chooses) + Service.SaleFee (uses).
 ' Go → UML: interface → «interface»; map field → association with a qualifier.
-skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 40
+skinparam ranksep 40
+skinparam classAttributeIconSize 0
 hide empty members
+hide circle
 
-title Strategy — sale fee per category (catalog)
-
-interface FeeStrategy <<interface>> <<Strategy>> {
-  +Fee(price money.Money) (money.Money, error)
+class "Service" as Svc <<Context>> {
+  -fees *FeeSchedule
+  +SaleFee(ctx, categoryID, priceEUR) (money.Money, error)
 }
-
-class PercentFee <<ConcreteStrategy>> {
-  +BasisPoints int64
-  +Min int64
-  +Max int64
-  --
-  +Fee(price) (money.Money, error)
-}
-note bottom of PercentFee
-  fee = price × BasisPoints / 10 000
-  (rounded half up), then at least Min,
-  at most Max (0 = no cap).
-  Cars: 3 %, €50–€500
-end note
-
-class FlatFee <<ConcreteStrategy>> {
-  +Amount int64
-  --
-  +Fee(price) (money.Money, error)
-}
-note bottom of FlatFee
-  same fee whatever the price.
-  Fallback: €25
-end note
-
-class FeeSchedule <<Context>> {
+class "FeeSchedule" as Sch <<Context>> {
   -bySlug map[string]FeeStrategy
   -fallback FeeStrategy
-  --
   +For(root Category, categoryID int32) (FeeStrategy, error)
 }
-note right of FeeSchedule
-  walks from the category up to the root:
-  sedan → cars → vehicles; the first slug
-  with a rule wins, else the fallback
-end note
-
-class Service <<Context>> {
-  -fees *FeeSchedule
-  --
-  +SaleFee(ctx, categoryID int32, priceEUR money.Money) (money.Money, error)
+interface "FeeStrategy" as St <<interface, Strategy>> {
+  +Fee(price money.Money) (money.Money, error)
 }
-
-interface Category <<interface>> <<Composite>> {
-  +ID() int32
-  +Slug() string
-  +Children() []Category
+class "PercentFee" as P <<ConcreteStrategy>> {
+  +BasisPoints int64
+  +Min, Max int64
+  +Fee(price) (money.Money, error)
 }
-
-PercentFee ..|> FeeStrategy
-FlatFee ..|> FeeStrategy
-FeeSchedule [slug] --> "0..1" FeeStrategy : bySlug
-FeeSchedule --> "1" FeeStrategy : fallback
-FeeSchedule ..> Category : finds the path in
-Service --> FeeSchedule
-Service ..> FeeStrategy : Fee(priceEUR)
+class "FlatFee" as F <<ConcreteStrategy>> {
+  +Amount int64
+  +Fee(price) (money.Money, error)
+}
+Svc -right-> Sch
+Sch --> St : picks by category
+Svc ..> St : uses
+St <|.. P
+St <|.. F
 @enduml

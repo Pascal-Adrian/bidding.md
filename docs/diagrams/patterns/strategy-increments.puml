@@ -1,71 +1,43 @@
 @startuml strategy-increments
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Strategy pattern — bid increment per category (backend/internal/bidding/increment.go).
 ' Roles: Strategy = IncrementStrategy, ConcreteStrategies = TieredIncrement, FixedIncrement,
 ' Context = IncrementSchedule (chooses) + MinimumBid (uses).
 ' Go → UML: interface → «interface»; map field → association with a qualifier;
 ' package-level func → class with a «func» stereotype.
-skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 40
+skinparam ranksep 40
+skinparam classAttributeIconSize 0
 hide empty members
+hide circle
 
-title Strategy — bid increment per category (bidding)
-
-interface IncrementStrategy <<interface>> <<Strategy>> {
-  +Increment(current money.Money) (money.Money, error)
+class "MinimumBid" as M <<Context, func>> {
+  +MinimumBid(s, start, high, hasBids) (money.Money, error)
 }
-
-class TieredIncrement <<ConcreteStrategy>> {
-  -tiers map[money.Currency][]Tier
-  --
-  +NewTieredIncrement(tiers) (TieredIncrement, error)
-  +Increment(current) (money.Money, error)
-}
-note bottom of TieredIncrement
-  the highest tier with From ≤ current.
-  Cars (EUR): €100 below €50 000,
-  €250 from €50 000, €500 from €100 000;
-  USD and MDL have their own round amounts
-end note
-
-class Tier {
-  +From int64
-  +Step int64
-}
-
-class FixedIncrement <<ConcreteStrategy>> {
-  +Steps map[money.Currency]int64
-  --
-  +Increment(current) (money.Money, error)
-}
-note bottom of FixedIncrement
-  same step at any price.
-  Fallback: €10 / $10 / 200 lei
-end note
-
-class IncrementSchedule <<Context>> {
+class "IncrementSchedule" as Sch <<Context>> {
   -bySlug map[string]IncrementStrategy
   -fallback IncrementStrategy
-  --
   +For(categoryPath []string) IncrementStrategy
 }
-note right of IncrementSchedule
-  walks the slug path from the category up:
-  sedan → cars → vehicles; the first slug
-  with a rule wins, else the fallback
-end note
-
-class MinimumBid <<func>> <<Context>> {
-  +MinimumBid(s IncrementStrategy, start, high money.Money, hasBids bool) (money.Money, error)
+interface "IncrementStrategy" as St <<interface, Strategy>> {
+  +Increment(current money.Money) (money.Money, error)
 }
-note right of MinimumBid
-  no bids yet: the start price;
-  then high bid + s.Increment(high)
-end note
-
-TieredIncrement ..|> IncrementStrategy
-FixedIncrement ..|> IncrementStrategy
-TieredIncrement *-- "1..*" Tier : per currency
-IncrementSchedule [slug] --> "0..1" IncrementStrategy : bySlug
-IncrementSchedule --> "1" IncrementStrategy : fallback
-MinimumBid ..> IncrementStrategy : Increment(high)
+class "TieredIncrement" as T <<ConcreteStrategy>> {
+  -tiers map[money.Currency][]Tier
+  +Increment(current) (money.Money, error)
+}
+class "FixedIncrement" as F <<ConcreteStrategy>> {
+  +Steps map[money.Currency]int64
+  +Increment(current) (money.Money, error)
+}
+class "Tier" as Tier {
+  +From, Step int64
+}
+Sch --> St : picks by category
+M ..> St : uses
+St <|.. T
+St <|.. F
+T *-left- "1..*" Tier
 @enduml

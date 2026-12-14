@@ -1202,7 +1202,7 @@ against a fake BNM server).
 **Problem:** many parts of bidding.md must react when something happens in another module. When a
 bid is placed, the outbid user gets an in-app notification (an email is planned), every browser
 watching the auction gets the new price over WebSocket, and the moderators' event log records it. If
-`bidding` called each of them directly it would import `notification`, `ws`, `audit`… — the
+`bidding` called each of them directly it would import `notification`, `ws`, `admin`… — the
 modular monolith forbids modules importing each other, and every new listener would mean editing
 the publisher. The publisher must not know who is listening, and a slow listener (sending email)
 must not slow down the HTTP request that placed the bid.
@@ -1233,7 +1233,7 @@ module declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `AuctionStarted`, `BidPlaced`, `BidRetracted`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `NegotiationOfferMade`, `SecondChanceOffered`, `SecondChanceAccepted`, `AuctionUnsold` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`); planned: `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `AuctionStarted`, `BidPlaced`, `BidRetracted`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `NegotiationOfferMade`, `SecondChanceOffered`, `SecondChanceAccepted`, `AuctionUnsold` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`), `auction` (on `ListingApproved` → creates the auction) |
 | attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)`, `SubscribeEvery(subscriber, h)` (all events, whatever the name) / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
@@ -1969,7 +1969,7 @@ func (r Record) apply(b *Book) error {
 ```
 
 Execute and replay share the effect code, so replaying the log rebuilds exactly the `bids`
-table. The log is the history, and `bids` is the view that queries read: the high bid
+table. (`Service.Replay` is called only by tests for now: no endpoint or tool runs it.) The log is the history, and `bids` is the view that queries read: the high bid
 (`PostgresRepository.HighBid`, which the auction module reads when an auction ends, through
 `auction.Outcomes`) and the history. A rejected command isn't logged. It never executed, and
 its transaction is rolled back, the anti-sniping extension included.

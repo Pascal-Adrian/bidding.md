@@ -1,109 +1,54 @@
 @startuml observer
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Observer pattern in bidding.md: backend/internal/platform/eventbus.
 ' Roles: Subject = Bus / InProcessBus, Observer = Handler,
 ' ConcreteObserver = a module's handler func registered with Subscribe / On / OnAny,
 ' state passed to observers = the Event value (push model).
-skinparam classAttributeIconSize 0
+' Not drawn: the auction and user subscribers, the typed helpers On / OnAny, and the ws hub, a
+' second Subject for browsers fed by live and messaging.
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 15
+skinparam ranksep 40
+skinparam classAttributeIconSize 0
 hide empty members
+hide circle
 
-title Observer — platform/eventbus, live → platform/ws hub
-
-interface "Publisher" as Publisher <<interface>> {
+interface "Publisher" as Pub <<interface>> {
   +Publish(ctx, e Event) error
 }
-interface "Subscriber" as Subscriber <<interface>> {
-  +Subscribe(eventName, subscriber string, h Handler) error
-  +SubscribeAll(eventNames []string, subscriber string, h Handler) error
+interface "Subscriber" as Sub <<interface>> {
+  +Subscribe(eventName, subscriber, h) error
+  +SubscribeAll(eventNames, subscriber, h) error
+  +SubscribeEvery(subscriber, h) error
 }
-interface "Bus" as Bus <<interface>> <<Subject>> {
+interface "Bus" as Bus <<interface, Subject>> {
   +Shutdown(ctx) error
 }
-class "InProcessBus" as InProcessBus <<ConcreteSubject>> {
+class "InProcessBus" as IPB <<ConcreteSubject>> {
   -subs map[string][]*subscription
-  +Publish(ctx, e Event) error
-  +Subscribe(eventName, subscriber string, h Handler) error
-  +SubscribeAll(eventNames []string, subscriber string, h Handler) error
-  +Shutdown(ctx) error
+  -every []*subscription
 }
-class "Handler" as Handler <<func type>> <<Observer>> {
-  +(ctx, e Event) error
+class "Handler" as H <<Observer, func type>> {
+  +Handler(ctx, e Event) error
 }
-interface "Event" as Event <<interface>> {
+interface "Event" as E <<interface>> {
   +EventName() string
 }
-class "OnAny" as OnAny <<func>> {
-  several event types → one SubscribeAll
-  (one queue: publish order kept)
-}
-class "On[E Event]" as On <<generic func>> {
-  wraps func(ctx, E) error into a Handler
-}
-class "module handler" as Concrete <<ConcreteObserver>> {
-  +func(ctx, e E) error
-}
+class "live" as Live <<ConcreteObserver>>
+class "notification" as Notif <<ConcreteObserver>>
+class "checkout" as Check <<ConcreteObserver>>
+class "messaging" as Msg <<ConcreteObserver>>
+class "admin.event_log" as Log <<ConcreteObserver>>
 
-package "live" {
-  class "Subscribe" as LiveSubscribe <<ConcreteObserver>> {
-    on AuctionStarted, BidPlaced, BidRetracted,
-    AuctionExtended, AuctionEnded → Broadcast
-    (one subscription, type switch)
-  }
-  interface "Broadcaster" as Broadcaster <<interface>> {
-    +Broadcast(topic string, msg any) error
-  }
-}
-
-package "messaging" {
-  class "Service.Subscribe" as MsgSubscribe <<ConcreteObserver>> {
-    on ReserveNotMet, AuctionWon → open thread;
-    BuyerBackedOut, AuctionUnsold → close;
-    DealOverdue → flag (one subscription)
-  }
-  class "Push" as MsgPush <<ConcreteObserver>> {
-    on MessageSent → Broadcast("thread:<id>")
-  }
-}
-
-package "platform/ws" {
-  class "Hub" as Hub <<Subject for browsers>> {
-    -topics map[string]map[*client]struct{}
-    +Broadcast(topic string, msg any) error
-    +ServeHTTP(w, r)
-    +Shutdown(ctx) error
-  }
-  class "client" as WSClient <<Observer>> {
-    -send chan []byte
-    -topics map[string]struct{}
-  }
-}
-
-Bus *-- Publisher
-Bus *-- Subscriber
-InProcessBus ..|> Bus
-InProcessBus "1" o-- "*" Handler : notifies (one goroutine each)
-Handler ..> Event : receives (push)
-Concrete ..> On : registered via
-On ..> Handler : adapts to
-LiveSubscribe ..> OnAny : registered via
-OnAny ..> Handler : registers
-LiveSubscribe ..> Broadcaster : forwards to
-MsgSubscribe ..> OnAny : registered via
-MsgPush ..> On : registered via
-MsgPush ..> Hub : Broadcast
-Hub ..|> Broadcaster
-Hub "1" o-- "*" WSClient : notifies (own queue each;\nfull queue → disconnected)
-
-note right of Concrete
-  e.g. user.verification emails a code on
-  UserRegistered; live forwards BidPlaced to
-  the ws hub; notification stores in-app
-  notifications; messaging opens deal threads.
-end note
-
-note bottom of InProcessBus
-  Publish(e): for each handler subscribed to
-  e.EventName(), queue e and return
-  without waiting (async).
-end note
+Pub --* Bus
+Sub --* Bus
+Bus <|.. IPB
+IPB "1" o-right- "*" H : notifies
+H .right.> E : receives
+H <|.. Live
+H <|.. Notif
+H <|.. Check
+H <|.. Msg
+H <|.. Log
 @enduml
