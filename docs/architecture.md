@@ -28,7 +28,8 @@ marketplace later (`bidding.md`).
 Diagrams (`diagrams/architecture/`, rendered by `make diagrams` into `figures/architecture/`):
 [`c4-context.puml`](diagrams/architecture/c4-context.puml) (users and external systems),
 [`c4-container.puml`](diagrams/architecture/c4-container.puml) (what runs where),
-[`component.puml`](diagrams/architecture/component.puml) (backend modules, §3),
+[`component.puml`](diagrams/architecture/component.puml) (backend modules and their calls, §3),
+[`component-events.puml`](diagrams/architecture/component-events.puml) (who publishes and who subscribes, §4),
 [`deployment.puml`](diagrams/architecture/deployment.puml) (§9) and
 [`frontend-architecture.puml`](diagrams/architecture/frontend-architecture.puml) (§7).
 
@@ -63,7 +64,7 @@ measure without a test or a run behind it is a **target**.
 
 Backend: `backend/` (Go). A business module has `domain.go`, `service.go`, `handler.go`,
 `repository.go`, `events.go` and tests, as far as it needs them (`live` and `payment` have no tables).
-Diagram of the modules, their calls and events:
+Diagram of the modules and their calls:
 [`diagrams/architecture/component.puml`](diagrams/architecture/component.puml); one class diagram
 per module in `diagrams/class/`.
 
@@ -251,7 +252,8 @@ messaging ─────────Publish──▶ eventbus ──▶ messagi
   ping every 30 s closes sockets whose browser is gone. Neither the bus nor other watchers
   are held up.
 - **Delivery:** at most once, like the bus. A client that reconnects (network drop, kick,
-  deploy) refetches the auction and its bids, then subscribes again. Postgres is the source of
+  deploy) subscribes again, but doesn't refetch the auction: a bid missed while offline shows with
+  the next message or page load (refetching on reconnect is **planned**). Postgres is the source of
   truth; messages are hints carrying the new values. Messages for one auction arrive in the
   order their events were published (one bus subscription in `live`, one queue per socket).
   Publish order isn't commit order across publishers: the bid request publishes `BidPlaced`
@@ -378,6 +380,8 @@ Forms keep their own state in react-hook-form with zod schemas that repeat the s
 (the server still validates; its `fields` errors are mapped back onto the inputs).
 
 ### 7.4 Real time
+
+Sequence, from the bid to the page: [`diagrams/sequence/live-bid.puml`](diagrams/sequence/live-bid.puml).
 
 `src/lib/live-socket.ts` keeps **one** `/ws` connection per tab (partysocket: reconnects with a
 growing, jittered delay; subscriptions are sent again after every reconnect) and routes frames

@@ -1,94 +1,60 @@
 @startuml frontend-architecture
 ' Frontend architecture of web/apps/auto (docs/architecture.md §7): Bulletproof React layers,
 ' the RTK Query cache, the live socket, and how the app reaches the Go backend.
-' Arrows inside the app are imports; ESLint (import/no-restricted-paths) allows them only
-' downwards: app → features → shared → packages. Features never import each other.
+' Solid arrows between the layers are imports; ESLint (import/no-restricted-paths) allows them
+' only downwards: app → features → shared → packages. Features never import each other.
+' Laid out to stay readable at A4 width. The live flow: sequence/live-bid.puml.
 skinparam componentStyle rectangle
 skinparam shadowing false
 skinparam packageStyle rectangle
 skinparam defaultFontName Helvetica
-left to right direction
+skinparam defaultFontSize 15
+skinparam nodesep 25
+skinparam ranksep 45
+top to bottom direction
 
 title Frontend — web/apps/auto (React 19 SPA, Vite + React Compiler)
 
-actor "Visitor\n(phone · tablet · desktop)" as visitor
-
 package "web/apps/auto/src" as appsrc {
-  package "app (composition)" as app {
-    [router.tsx\nlazy routes, RequireAuth, RequireAdmin] as router
-    [routes/*\nhome · auction · sell · activity\nnotifications · deal · account · admin · auth\nlegal · how-it-works · not-found (*)] as routes
-    [provider.tsx + store.ts\nRedux store, error boundary, Suspense] as provider
-    [hooks/use-header-parts\naccount link + unread dot] as headerparts
+  package "app — composition" as app {
+    [router.tsx\nlazy routes, RequireAuth,\nRequireAdmin] as router
+    [routes/*\npages compose features] as routes
+    [provider.tsx · store.ts\nRedux store, error\nboundary, Suspense] as provider
   }
-
-  package "features (one folder each: api · components · hooks · types · utils)" as features {
-    [auth] as f_auth
-    [search] as f_search
-    [auction] as f_auction
-    [sell-car] as f_sell
-    [activity] as f_activity
-    [notifications] as f_notif
-    [deals] as f_deals
-    [admin] as f_admin
-    [account] as f_account
-    [legal] as f_legal
-    [how-it-works] as f_how
-    [health] as f_health
+  package "features — api · components · hooks · types · utils" as features {
+    [auction · deals · admin\nlive data] as f_live
+    [search · sell-car · activity · notifications\naccount · auth · legal · how-it-works · health] as f_other
   }
-
   package "shared" as shared {
-    [components\nlayout/app-shell · listing-card · errors] as s_components
-    [lib/live-socket\none /ws per tab (partysocket),\ntopics auction:<id> · thread:<id>] as s_live
-    [lib/rates-api · lib/watchlist-api\nendpoints every feature needs] as s_libapi
-    [lib/i18n (i18next) · locales/en.json] as s_i18n
-    [lib/money · lib/timer\nIntl formatting, EUR + ≈ MDL] as s_format
-    [hooks/use-now · use-watch-toggle] as s_hooks
-    [config · stores · types · utils] as s_misc
+    [lib/live-socket\none /ws per tab] as s_live
+    [lib/rates-api\nlib/watchlist-api] as s_libapi
+    [components · hooks · config\nlib/money · lib/timer · lib/i18n] as s_components
   }
 }
 
 package "web/packages" as packages {
-  [@bidding/api\nbase createApi (fetchBaseQuery,\nbaseUrl /api, credentials: include, tagTypes)] as p_api
-  [@bidding/ui\nshadcn/ui primitives by hand on radix-ui:\nButton · Input · Sheet · Tabs · Dialog · Switch …] as p_ui
+  [@bidding/api\nbase createApi\n+ RTK Query cache] as p_api
+  [@bidding/ui\nshadcn/ui primitives\non radix-ui] as p_ui
 }
 
-database "Redux store\nRTK Query cache\n(queries, infinite queries,\noptimistic patches)" as cache
-
-node "Go backend (cmd/api), same origin" as backend {
-  [/api/*  JSON API (chi)] as b_api
-  [/ws  WebSocket hub] as b_ws
-  [/media/*  photos] as b_media
-  [SPA handler (internal/platform/spa)\nbuilt files + index.html with\ntitle · description · Open Graph;\n/sitemap.xml · /robots.txt] as b_spa
+node "Go backend, same origin (Vite proxy in development, Caddy in production)" as backend {
+  [/ws\nWebSocket hub] as b_ws
+  [/api/*\nJSON API] as b_api
+  [/*\nbuilt SPA + meta tags,\n/media photos] as b_spa
 }
 
-node "Vite dev server (development only)" as vite
-
-visitor --> b_spa : production:\nGET /auctions/{id} …
-visitor ..> vite : development:\nlocalhost:5173
-vite ..> b_api : proxy /api, /ws, /media
-
-router --> routes
-routes --> features : compose
-provider --> cache
-headerparts --> f_auth
-headerparts --> f_notif
-
-features --> shared
-features --> p_ui
-features --> p_api : injectEndpoints\n(own types + cache tags)
-s_components --> p_ui
+router -> routes
+routes --> f_live
+routes --> f_other
+f_live --> s_live : onCacheEntryAdded
+f_other --> s_components
+f_live --> s_components
+f_other --> s_libapi
 s_libapi --> p_api
-
-p_api --> cache : results and tags
-p_api --> b_api : fetch, session cookie
-s_live --> b_ws : subscribe topics
-f_auction ..> s_live : onCacheEntryAdded:\nfold bid_placed / extended / ended\ninto getAuction
-f_admin ..> s_live : the moderator's conversation:\nappend messages to its thread
-f_deals ..> s_live : onCacheEntryAdded:\nappend messages to getThread
-s_components ..> b_media : <img> listing photos
-
-note bottom of features
-  No cross-feature imports: a page needing two features
-  (e.g. the header: auth + notifications) is composed in app/.
-end note
+s_components --> p_ui
+f_live --> p_api : injectEndpoints
+f_other --> p_api
+p_api --> b_api : fetch + session cookie
+s_live --> b_ws : auction:<id>, thread:<id>
+p_ui -[hidden]-> b_spa
 @enduml

@@ -1,24 +1,240 @@
+% Source of truth: docs/architecture.md §3 (module map), §4 (event catalog), §5, §8.
 \chapter{ARHITECTURA SISTEMULUI}
+\label{ch:arhitectura}
+
+Arhitectura este prezentată cu modelul C4, care descrie un sistem pe niveluri de detaliu: contextul,
+containerele, componentele și codul~\cite{brown_c4}. Capitolul folosește primele trei niveluri. Etichetele
+diagramelor sunt în limba engleză, la fel ca în cod.
 
 \section{Context (C4 nivel 1)}
-% docs/diagrams/architecture/c4-context.puml
-De completat.
+Figura~\ref{fig:c4-context} prezintă platforma ca pe un singur sistem, împreună cu utilizatorii și
+serviciile externe.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\linewidth]{architecture/c4-context}
+  \caption{Contextul sistemului}\label{fig:c4-context}
+\end{figure}
+
+Cumpărătorii, vânzătorii și moderatorii folosesc aceeași aplicație web. Motoarele de căutare și
+aplicațiile de mesagerie citesc paginile fără a executa JavaScript, de aceea serverul scrie titlul și
+imaginea licitației direct în HTML (ADR 0013). Dintre serviciile externe, doar cursul Băncii Naționale
+este consultat real. E-mailurile ajung într-un server local de test, iar SMS-urile, plățile și decodarea VIN
+sunt simulate în spatele interfețelor definitive.
 
 \section{Containere (C4 nivel 2)}
-% docs/diagrams/architecture/c4-container.puml
-De completat.
+Un container este o unitate care rulează separat: o aplicație, un proces sau o bază de date.
+Figura~\ref{fig:c4-container} arată containerele variantei de producție.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\linewidth]{architecture/c4-container}
+  \caption{Containerele sistemului}\label{fig:c4-container}
+\end{figure}
+
+Containerele și rolurile lor sunt:
+\begin{itemize}
+  \item \textbf{aplicația web} rulează în browser și comunică cu serverul prin HTTP și WebSocket;
+  \item \textbf{Caddy} este singurul port publicat și redirecționează toate cererile către server;
+  \item \textbf{serverul Go} conține toată logica: API-ul, conexiunile WebSocket, magistrala de
+    evenimente și planificatorul licitațiilor; tot el livrează aplicația web construită;
+  \item \textbf{PostgreSQL} păstrează datele, iar \textbf{volumul de fotografii} fișierele încărcate;
+  \item \textbf{migrările} rulează o singură dată, înaintea serverului, și actualizează schema bazei de date.
+\end{itemize}
 
 \section{Module și componente}
-% Harta modulelor din docs/architecture.md.
-De completat.
+La nivelul al treilea, serverul este împărțit în module, câte unul pentru fiecare domeniu
+(figura~\ref{fig:component}). Săgețile reprezintă apeluri sincrone și poartă numele interfeței folosite.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\linewidth]{architecture/component}
+  \caption{Modulele serverului și apelurile dintre ele}\label{fig:component}
+\end{figure}
+
+Responsabilitățile modulelor sunt rezumate în tabelul~\ref{tbl:module}. Modulul \texttt{catalog} cunoaște
+doar ceea ce are orice anunț, iar \texttt{vehicle} adaugă atributele automobilului. Dependența merge într-un
+singur sens, ceea ce permite adăugarea altor categorii.
+
+\begin{longtable}{|p{2.6cm}|p{\LTrest{2}{2.6cm}}|}
+  \longtablecaption{Modulele serverului}\label{tbl:module}\\
+  \hline
+  \textbf{Modul} & \textbf{Responsabilitate} \\ \hline
+\endfirsthead
+  \tablecontinuation{2}
+  \hline
+  \textbf{Modul} & \textbf{Responsabilitate} \\ \hline
+\endhead
+  \texttt{user} & Conturi, sesiuni, verificarea e-mailului și a telefonului, lista de mașini urmărite. \\ \hline
+  \texttt{catalog} & Anunțuri generice, categorii, fotografii, verificarea de către moderator, comisioane. \\ \hline
+  \texttt{vehicle} & Atributele automobilului, construirea anunțului auto, completarea după VIN. \\ \hline
+  \texttt{auction} & Ciclul de viață al licitației și planificatorul. \\ \hline
+  \texttt{bidding} & Plasarea și retragerea ofertelor, validarea, pasul minim, jurnalul comenzilor. \\ \hline
+  \texttt{checkout} & Finalizarea vânzării: comision, contacte, lista de pași, confirmări. \\ \hline
+  \texttt{payment} & Furnizorii de plăți MAIB, Paynet și MIA (simulați). \\ \hline
+  \texttt{messaging} & Mesajele dintre părți, raportări, acțiunile moderatorului. \\ \hline
+  \texttt{notification} & Notificările din aplicație. \\ \hline
+  \texttt{live} & Trimiterea ofertelor și a încheierii licitației către browser. \\ \hline
+  \texttt{search} & Căutarea, pagina licitației, activitatea utilizatorului (numai citire). \\ \hline
+  \texttt{admin} & Ecranele moderatorului și jurnalul evenimentelor. \\ \hline
+  \texttt{platform} & Infrastructura comună: magistrala, baza de date, WebSocket, valute, fișiere, e-mail. \\ \hline
+\end{longtable}
+
+\subsection{Limitele dintre module}
+Un modul nu folosește detaliile interne ale altuia. Comunicarea are trei forme permise:
+\begin{enumerate}
+  \item \textbf{evenimentul}, când un modul doar anunță ce s-a întâmplat;
+  \item \textbf{apelul printr-o interfață}, când răspunsul este necesar imediat; interfața este definită de
+    modulul care apelează, iar \texttt{cmd/api} îi conectează implementarea;
+  \item \textbf{citirea directă a tabelelor}, permisă pentru ecranele care combină date din mai multe module
+    (\texttt{search}, \texttt{admin}) și pentru câteva citiri punctuale (\texttt{notification},
+    \texttt{checkout}); niciodată pentru scriere (ADR 0001, ADR 0014).
+\end{enumerate}
+
+Plasarea ofertei este cazul cel mai strâns. Modulul \texttt{bidding} apelează \texttt{auction} prin interfața
+\texttt{Auctions} și lucrează în tranzacția acestuia, iar la încheierea licitației \texttt{auction} cere
+cea mai mare ofertă prin interfața \texttt{Outcomes} (ADR 0005).
 
 \section{Magistrala de evenimente}
-% internal/platform/eventbus
-De completat.
+Magistrala se află în \texttt{internal/platform/eventbus}. Modulele nu depind de implementare, ci de două
+interfețe mici, din care listingul~\ref{lst:bus} redă partea esențială.
+
+\begin{lstlisting}[caption={Interfețele magistralei de evenimente (fragment)},label={lst:bus}]
+type Publisher interface {
+	Publish(ctx context.Context, e Event) error
+}
+
+type Subscriber interface {
+	Subscribe(eventName, subscriber string, h Handler) error
+	SubscribeAll(eventNames []string, subscriber string, h Handler) error
+	SubscribeEvery(subscriber string, h Handler) error
+}
+\end{lstlisting}
+
+Fiecare abonament are propria coadă, implicit de 64 de evenimente, și propria gorutină. De aici rezultă
+comportamentul magistralei:
+\begin{itemize}
+  \item \textbf{livrare asincronă}: cel care publică nu așteaptă prelucrarea evenimentului;
+  \item \textbf{ordine păstrată} în cadrul unui abonament; un modul care are nevoie de ordinea mai multor tipuri
+    de evenimente le primește pe același abonament;
+  \item \textbf{izolare}: eroarea unui abonat este înregistrată și nu îi afectează pe ceilalți;
+  \item \textbf{livrare cel mult o dată}: evenimentele din memorie se pierd la o cădere, de aceea starea este
+    scrisă în baza de date înainte de publicare;
+  \item \textbf{limitarea ritmului}: dacă o coadă este plină, publicarea așteaptă; excepție face jurnalul de
+    administrare, care pierde evenimentul în loc să întârzie platforma.
+\end{itemize}
+
+Figura~\ref{fig:evenimente} arată modulele care publică și modulele abonate. Jurnalul modulului
+\texttt{admin} primește toate evenimentele, dar nu înregistrează conținutul mesajelor private.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{architecture/component-events}
+  \caption{Fluxul evenimentelor între module}\label{fig:evenimente}
+\end{figure}
 
 \section{Catalogul de evenimente}
-De completat.
+Tabelul~\ref{tbl:evenimente} conține cele 26 de evenimente publicate de sistem. Un eveniment este o
+structură Go care transportă identificatori și câteva valori, nu obiecte întregi. Coloana abonaților omite
+jurnalul de administrare, comun tuturor; o liniuță înseamnă că evenimentul ajunge doar acolo.
+
+% Keep in sync with docs/architecture.md §4. AuctionCancelled is declared but never published.
+\begin{longtable}{|>{\RaggedRight\arraybackslash}p{5.3cm}|p{\LTrest{3}{5.3cm+4.6cm}}|>{\RaggedRight\arraybackslash}p{4.6cm}|}
+  \longtablecaption{Catalogul de evenimente}\label{tbl:evenimente}\\
+  \hline
+  \textbf{Eveniment} & \textbf{Când este publicat} & \textbf{Abonați} \\ \hline
+\endfirsthead
+  \tablecontinuation{3}
+  \hline
+  \textbf{Eveniment} & \textbf{Când este publicat} & \textbf{Abonați} \\ \hline
+\endhead
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{user}} \\* \hline
+  \texttt{UserRegistered} & A fost creat un cont. & \texttt{user} (codul de verificare) \\ \hline
+  \texttt{PasswordResetRequested} & S-a cerut resetarea parolei. & \texttt{user} (codul de resetare) \\ \hline
+  \texttt{PasswordReset} & Parola a fost resetată. & -- \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{catalog}} \\* \hline
+  \texttt{ListingApproved} & Moderatorul a aprobat anunțul. & \texttt{auction} (creează licitația) \\ \hline
+  \texttt{ListingRejected} & Moderatorul a respins anunțul. & -- \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{bidding}} \\* \hline
+  \texttt{BidPlaced} & O ofertă a fost acceptată. & \texttt{live}, \texttt{notification} \\ \hline
+  \texttt{BidRetracted} & O ofertă a fost retrasă. & -- \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{auction}} \\* \hline
+  \texttt{AuctionStarted} & Licitația a început. & -- \\ \hline
+  \texttt{AuctionExtended} & O ofertă din ultimele 2 minute a prelungit licitația. & \texttt{live} \\ \hline
+  \texttt{AuctionEnded} & Licitația s-a încheiat. & \texttt{live} \\ \hline
+  \texttt{AuctionWon} & Există un cumpărător: la încheiere sau după o înțelegere. &
+    \texttt{checkout}, \texttt{messaging}, \texttt{notification} \\ \hline
+  \texttt{ReserveNotMet} & Rezerva nu a fost atinsă și începe negocierea. &
+    \texttt{messaging}, \texttt{notification} \\ \hline
+  \texttt{NegotiationOfferMade} & S-a făcut o ofertă sau o contraofertă. & -- \\ \hline
+  \texttt{NegotiationExtended} & Moderatorul a prelungit negocierea. & -- \\ \hline
+  \texttt{BuyerBackedOut} & Cumpărătorul a renunțat. & \texttt{checkout}, \texttt{messaging} \\ \hline
+  \texttt{SecondChanceOffered} & Mașina este oferită următorului ofertant. & \texttt{notification} \\ \hline
+  \texttt{SecondChanceAccepted} & Prima dintre cele două părți a acceptat o ofertă sub rezervă. & -- \\ \hline
+  \texttt{AuctionSold} & Ambele părți au confirmat vânzarea. & \texttt{notification} \\ \hline
+  \texttt{AuctionUnsold} & Licitația s-a închis fără vânzare. & \texttt{checkout}, \texttt{messaging} \\ \hline
+  \texttt{AuctionRelisted} & Mașina nevândută a fost relistată. & -- \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{checkout}} \\* \hline
+  \texttt{DealOverdue} & Termenul de 7 zile a fost depășit. & \texttt{messaging} \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{messaging}} \\* \hline
+  \texttt{MessageSent} & A fost trimis un mesaj. & \texttt{messaging} (trimiterea prin WebSocket) \\ \hline
+  \texttt{MessageReported} & Un mesaj a fost raportat. & -- \\ \hline
+  \texttt{ModeratorActionTaken} & Moderatorul a intervenit într-o tranzacție. & -- \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{admin}} \\* \hline
+  \texttt{UserSuspended} & Un cont a fost suspendat din lista utilizatorilor. & -- \\ \hline
+  \texttt{UserReactivated} & O suspendare a fost ridicată. & -- \\ \hline
+\end{longtable}
+
+Evenimentele fără abonați proprii nu sunt inutile: apar în jurnal și sunt puncte de extindere. De exemplu,
+notificarea vânzătorului despre respingerea anunțului va fi un abonat nou la \texttt{ListingRejected}, fără
+modificarea modulului \texttt{catalog}.
 
 \section{Pattern-uri arhitecturale}
-% Publish-subscribe, monolit modular, module stratificate, ports & adapters, repository, client-server SPA, reverse proxy.
-De completat.
+Pattern-urile arhitecturale organizează sistemul în ansamblu și sunt diferite de șabloanele de proiectare,
+tratate în raportul la disciplina \enquote{Tehnici și practici de proiectare software}.
+Tabelul~\ref{tbl:patternuri} arată unde este folosit fiecare.
+
+\begin{table}[H]
+  \caption{Pattern-urile arhitecturale folosite}\label{tbl:patternuri}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{3.9cm}|>{\RaggedRight\arraybackslash}p{6.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.9cm+6.2cm}}|}
+    \hline
+    \textbf{Pattern} & \textbf{Unde} & \textbf{Ce rezolvă} \\ \hline
+    Monolit modular & \texttt{backend/internal}, câte un pachet pentru fiecare domeniu &
+      Tranzacții locale și o singură instalare, cu limite între domenii. \\ \hline
+    Orientat pe evenimente, publish--subscribe & \texttt{platform/eventbus} &
+      Reacții noi fără modificarea celui care publică. \\ \hline
+    Module stratificate & \texttt{handler.go}, \texttt{service.go}, \texttt{repository.go} &
+      Separă HTTP, regulile și accesul la date. \\ \hline
+    Ports \& adapters & \texttt{payment}, \texttt{vehicle.VINDecoder}, \texttt{money.RateProvider},
+      \texttt{mail.Sender}, \texttt{sms.Sender}, \texttt{storage.Storage} &
+      Furnizorii externi pot fi înlocuiți sau simulați. \\ \hline
+    Repository & Interfața \texttt{Repository} a modulelor, cu implementare PostgreSQL &
+      Regulile nu conțin SQL și pot fi testate separat. \\ \hline
+    Client--server cu SPA & \texttt{web/apps/auto} și API-ul JSON &
+      Interfața evoluează separat, pe baza unui contract. \\ \hline
+    Reverse proxy & Caddy, \texttt{deploy/Caddyfile} &
+      Un singur punct de intrare, aceeași origine pentru aplicație și API. \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsection{Evenimente și monolit modular}
+Modulele stabilesc cine deține datele, iar evenimentele evită dependențele directe pentru reacții
+(capitolul~\ref{ch:stiluri}).
+
+\subsection{Module stratificate și repository}
+O cerere traversează trei straturi. \textit{Handlerul} citește cererea HTTP și o validează,
+\textit{serviciul} aplică regulile de afaceri, iar \textit{repository-ul} execută interogările SQL, din care codul Go
+este generat cu sqlc. Serviciul cunoaște doar interfața repository-ului, deci testele îl pot rula cu o
+implementare în memorie. Modulele folosesc doar straturile necesare: \texttt{live}, de exemplu, nu are tabele.
+
+\subsection{Ports \& adapters}
+Modulul definește interfața de care are nevoie (portul), iar un adaptor o implementează pentru un furnizor
+concret. Cursul valutar folosește un adaptor real pentru fișierul XML al Băncii Naționale, iar plățile, SMS-urile și
+decodorul VIN au adaptoare simulate. Trecerea la un furnizor real înseamnă un adaptor nou, conectat în
+\texttt{cmd/api}.
+
+\subsection{Client--server și reverse proxy}
+Aplicația web comunică cu serverul doar prin API-ul documentat în fișierul
+\texttt{openapi.yaml}. Caddy face ca aplicația, API-ul și conexiunea WebSocket să aibă aceeași origine, astfel
+încât cookie-ul de sesiune funcționează fără reguli CORS. Tot el transmite adresa reală a clientului,
+necesară limitelor de frecvență. Varianta actuală rulează local, prin HTTP (ADR 0015).

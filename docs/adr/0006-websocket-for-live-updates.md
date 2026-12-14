@@ -61,6 +61,8 @@ Live updates go over **one WebSocket per browser tab** at `GET /ws`, built on
   slow-client kick, deploy) misses what happened meanwhile. So the client **refetches the
   auction and bid history after every (re)connect** and treats messages only as
   "something changed" hints with the new values. Postgres stays the source of truth.
+  (Checked 2026-12-14: the client subscribes again after a reconnect but the refetch is not built
+  yet; a missed bid shows with the next message.)
 - Messages carry no bidder IDs. Bidder numbers come from the history endpoint, refetched on
   `bid_placed` and `bid_retracted` (pushed since 2026-12-16, as is `auction_started`).
 - The hub keeps everything in one process's memory. With more than one backend instance, a

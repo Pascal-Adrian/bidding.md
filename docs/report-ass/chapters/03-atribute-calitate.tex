@@ -79,7 +79,9 @@ Tabelul~\ref{tbl:sc-latenta} descrie drumul unei oferte până la ceilalți priv
 
 Serverul trimite actualizările printr-o conexiune WebSocket, în locul interogării periodice, care ar
 fi adus prețul cu întârziere de până la un interval. Livrarea este de tip \enquote{cel mult o dată}:
-după o întrerupere, aplicația recitește licitația, iar baza de date rămâne sursa adevărului.
+după o
+întrerupere, aplicația se abonează din nou, dar o ofertă ratată devine vizibilă abia la următoarea actualizare. Baza
+de date rămâne sursa adevărului, iar serverul verifică fiecare ofertă față de prețul real.
 
 \subsection{Disponibilitatea}
 Tabelul~\ref{tbl:sc-disponibilitate} tratează situația în care serverul este oprit exact când o licitație

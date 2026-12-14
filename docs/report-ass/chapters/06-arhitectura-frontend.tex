@@ -1,17 +1,174 @@
+% Source of truth: docs/architecture.md §7, docs/design.md, docs/adr/0011.
+% Screenshots (docs/figures/screens): the built app served by the Go backend on the demo data of
+% cmd/seed, at 390×844, 834×1112 and 1440×900.
 \chapter{ARHITECTURA FRONTEND}
+\label{ch:frontend}
 
 \section{Structura monorepo}
-% pnpm workspaces: apps/auto, packages/ui, packages/api.
-De completat.
+Partea web se află în directorul \texttt{web}, un spațiu de lucru pnpm cu o aplicație și două pachete:
+\begin{itemize}
+  \item \texttt{apps/auto}, aplicația de licitații auto;
+  \item \texttt{packages/ui}, componentele vizuale de bază;
+  \item \texttt{packages/api}, configurarea comună a accesului la API.
+\end{itemize}
+
+\subsection{De ce o singură aplicație pentru MVP}
+Planul prevede două site-uri: licitații auto și, ulterior, un marketplace general. Pentru MVP a fost
+construită doar aplicația auto, iar \texttt{apps/market} nu există nici ca director gol (ADR 0011). A doua
+aplicație ar fi trebuit construită, testată și întreținută fără să aibă utilizatori, înainte ca prima să fie
+gata.
+
+Alternativa opusă, un proiect fără spațiu de lucru, ar fi fost mai simplă, dar extragerea ulterioară a codului
+comun ar fi modificat toate importurile. Soluția aleasă păstrează limita dintre codul comun și aplicație cu un cost
+mic: două pachete care, deocamdată, au un singur consumator. Nu se folosește Turborepo, deoarece la o singură
+aplicație nu există construcții de coordonat.
+
+\subsection{Vite și React Compiler}
+Aplicația este un SPA scris în React 19 și TypeScript. Vite pornește serverul de dezvoltare, redirecționează
+\texttt{/api}, \texttt{/ws} și \texttt{/media} către serverul Go și construiește fișierele pentru producție.
+Fiecare pagină este încărcată la cerere, deci vizitatorul nu descarcă, de exemplu, ecranele moderatorului.
+
+React Compiler optimizează componentele în etapa de construire, memorând automat
+rezultatele~\cite{reactcompiler}. Din acest motiv, codul nu conține \texttt{useMemo}, \texttt{useCallback} sau
+\texttt{React.memo}. Condiția este respectarea regulilor React, de exemplu componente fără efecte la
+afișare; regulile sunt verificate de ESLint.
 
 \section{Bulletproof React}
-% Feature-uri, reguli de import impuse de ESLint.
-De completat.
+Codul aplicației urmează structura Bulletproof React, în care dependențele merg într-un singur sens: codul
+comun, apoi funcționalitățile, apoi aplicația~\cite{bulletproof}. Figura~\ref{fig:frontend} arată straturile și
+legătura lor cu serverul.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.74\linewidth]{architecture/frontend-architecture}
+  \caption{Arhitectura aplicației web}\label{fig:frontend}
+\end{figure}
+
+Straturile au următoarele roluri:
+\begin{itemize}
+  \item \texttt{app} conține rutele, magazia Redux și paginile care combină funcționalitățile;
+  \item \texttt{features} conține câte un director pentru fiecare funcționalitate, cu propriile apeluri API,
+    componente, hook-uri și tipuri;
+  \item codul comun (\texttt{components}, \texttt{hooks}, \texttt{lib}) și pachetele nu cunosc
+    funcționalitățile.
+\end{itemize}
+
+O funcționalitate nu o poate importa pe alta. Dacă o pagină are nevoie de două, acestea sunt combinate în
+\texttt{app}: antetul, de exemplu, unește contul și indicatorul de notificări. Regulile sunt impuse de
+ESLint, care rulează și în integrarea continuă: \texttt{import/no-restricted-paths} pentru direcția importurilor și
+\texttt{check-file} pentru numele fișierelor. Este aceeași idee ca la modulele serverului, dar cu verificare
+automată.
 
 \section{Starea și datele}
-% Redux Toolkit + RTK Query, WebSocket în cache.
-De completat.
+Aproape toată starea aplicației provine de la server, deci este gestionată de RTK Query. Pachetul
+\texttt{packages/api} definește un singur API de bază, cu adresa \texttt{/api} și cookie-ul de sesiune, iar fiecare
+funcționalitate își adaugă apelurile prin \texttt{injectEndpoints}. Mecanismele folosite sunt:
+\begin{itemize}
+  \item \textbf{etichetele}: după o modificare, datele afectate sunt marcate și citite din nou;
+  \item \textbf{interogările infinite}, pentru listele încărcate pe pagini;
+  \item \textbf{actualizările optimiste}, pentru acțiuni simple, precum urmărirea unei mașini, anulate dacă
+    serverul răspunde cu eroare;
+  \item \textbf{adresa paginii}, care păstrează filtrele și filele, astfel încât o căutare poate fi trimisă ca
+    link.
+\end{itemize}
+
+Formularele își păstrează starea în react-hook-form și sunt validate cu zod, dar serverul validează din nou
+fiecare cerere. Tipurile TypeScript sunt scrise manual, după \texttt{api/openapi.yaml}, fără generare de cod.
+
+\subsection{Fluxul în timp real}
+Datele în timp real nu au o magazie separată. Mesajele WebSocket modifică aceeași intrare din cache pe care
+pagina o afișează deja, ca în figura~\ref{fig:live-bid}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{sequence/live-bid}
+  \caption{Propagarea unei oferte până la paginile deschise}\label{fig:live-bid}
+\end{figure}
+
+Abonarea este legată de durata de viață a intrării din cache, prin \texttt{onCacheEntryAdded}
+(listingul~\ref{lst:cache}). Pagina nu gestionează conexiunea: o folosește doar prin interogarea licitației.
+
+\Needspace{15\baselineskip}
+\begin{lstlisting}[language={},caption={Abonarea la o licitație, din auction-api.ts (simplificat)},label={lst:cache}]
+async onCacheEntryAdded(id, api) {
+  const { updateCachedData, cacheDataLoaded, cacheEntryRemoved } = api
+  await cacheDataLoaded
+  const unsubscribe = subscribeTopic(`auction:${id}`, (message) => {
+    updateCachedData((draft) => {
+      applyLiveMessage(draft, message)
+    })
+  })
+  await cacheEntryRemoved
+  unsubscribe()
+}
+\end{lstlisting}
+
+O filă a browserului folosește o singură conexiune, împărțită între licitație și mesajele tranzacției. Mesajele nu
+conțin identitatea ofertantului; numerele ofertanților și următoarea ofertă minimă sunt recitite prin API. Timpul
+rămas este calculat din ora de încheiere, deci o prelungire apare imediat. Notificările nu sunt încă trimise prin
+WebSocket: antetul verifică o dată pe minut dacă există unele necitite.
+
+Conexiunea întreruptă este refăcută automat, cu pauze crescătoare, iar abonamentele sunt trimise din nou. O ofertă
+plasată în timpul întreruperii devine însă vizibilă abia la următoarea actualizare sau la reîncărcarea paginii,
+deoarece aplicația nu recitește licitația la reconectare. Este o limitare cunoscută; corectitudinea nu este
+afectată, fiindcă serverul verifică fiecare ofertă față de prețul real.
+
+\section{Stratul de componente}
+Componentele de bază provin din shadcn/ui, care nu este o bibliotecă instalată, ci cod sursă copiat în proiect și
+modificat liber~\cite{shadcn}. Proiectul le păstrează în \texttt{packages/ui}: \texttt{button},
+\texttt{dialog}, \texttt{input}, \texttt{label}, \texttt{native-select}, \texttt{password-input},
+\texttt{popover}, \texttt{sheet}, \texttt{skeleton}, \texttt{switch}, \texttt{tabs} și \texttt{textarea}.
+
+Comportamentul dificil, precum focalizarea, tastatura și accesibilitatea, este asigurat de Radix UI. Aspectul
+aparține proiectului: clasele Tailwind au fost rescrise cu valorile de design ale platformei (culori,
+dimensiuni, raze), definite în \texttt{index.css}. Componentele specifice, precum cardul unui anunț sau panoul de
+licitare, sunt construite din acestea și rămân în aplicație.
+
+Avantajul este controlul complet asupra aspectului, fără a rescrie reguli impuse de o bibliotecă. Costul este că
+îmbunătățirile din shadcn/ui nu vin automat, ci trebuie preluate manual.
 
 \section{Design responsiv}
-% Mobil întâi, docs/design.md.
-De completat.
+Interfața este proiectată întâi pentru telefon. Clasele Tailwind fără prefix descriu ecranul mic, iar prefixele
+adaugă modificări pentru ecrane mai mari, conform tabelului~\ref{tbl:breakpoints}.
+
+\begin{table}[H]
+  \caption{Dispunerea pe dimensiuni de ecran}\label{tbl:breakpoints}
+  \begin{tabular}{|p{2.2cm}|p{2.6cm}|p{2.4cm}|>{\RaggedRight\arraybackslash}p{4.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{5}{2.2cm+2.6cm+2.4cm+4.4cm}}|}
+    \hline
+    \textbf{Ecran} & \textbf{Prefix} & \textbf{Proiectat la} & \textbf{Lista de mașini} & \textbf{Licitarea} \\ \hline
+    Telefon & fără & 390 px & O coloană, navigare în partea de jos & Bară fixă și foaie glisantă \\ \hline
+    Tabletă & \texttt{md} (768 px) & 834 px & Două coloane, buton de filtre & Panou lateral \\ \hline
+    Calculator & \texttt{lg} (1024 px) & 1440 px & Patru coloane, filtre în antetul listei & Panou lateral \\ \hline
+  \end{tabular}
+\end{table}
+
+Figura~\ref{fig:ecran-lista} prezintă pagina principală la cele trei dimensiuni. Capturile folosesc datele
+demonstrative ale proiectului, iar fotografiile mașinilor sunt ilustrații generate.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[height=8.2cm]{screens/home-phone}\hspace{0.8cm}%
+  \includegraphics[height=8.2cm]{screens/home-tablet}
+
+  \vspace{0.4cm}
+  \includegraphics[width=13cm]{screens/home-desktop}
+  \caption{Lista licitațiilor pe telefon, tabletă și calculator}\label{fig:ecran-lista}
+\end{figure}
+
+Cardul unui anunț este aceeași componentă pe toate ecranele; se schimbă doar numărul de coloane și modul de acces
+la filtre. Diferențele sunt mai mari la pagina licitației, din figura~\ref{fig:ecran-licitatie}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[height=8.2cm]{screens/auction-phone}\hspace{0.5cm}%
+  \includegraphics[height=8.2cm]{screens/bid-sheet-phone}\hspace{0.5cm}%
+  \includegraphics[height=8.2cm]{screens/auction-tablet}
+
+  \vspace{0.4cm}
+  \includegraphics[width=13cm]{screens/auction-desktop}
+  \caption{Pagina licitației: telefon, foaia de licitare, tabletă și calculator}\label{fig:ecran-licitatie}
+\end{figure}
+
+Pe telefon, oferta minimă și butonul de licitare rămân vizibile în partea de jos, iar suma se alege prin butoane mari,
+fără tastatură. Pe tabletă și calculator există loc pentru un panou lateral cu un câmp de introducere. Regulile
+sunt aceleași în ambele variante, iar fluxul complet este verificat automat pe telefon și pe calculator.

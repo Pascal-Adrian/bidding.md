@@ -1,62 +1,50 @@
 @startuml component
-' C4 level 3 in UML component notation — the modules of the backend monolith
-' (docs/architecture.md §3, §4, §8). Solid arrows: synchronous calls through a port (interface)
-' owned by the caller, wired in cmd/api. Dashed arrows: domain events on the bus.
+' C4 level 3 in UML component notation: the modules of the backend monolith and the
+' synchronous calls between them (docs/architecture.md §3, §8). Every arrow goes through a port
+' (interface) owned by the caller and wired in cmd/api. Events: component-events.puml.
+' Laid out to stay readable at A4 width.
 ' Not drawn: every module uses platform/httpx, platform/auth, platform/db and its own tables.
 skinparam componentStyle rectangle
 skinparam shadowing false
 skinparam defaultFontName Helvetica
+skinparam defaultFontSize 15
 skinparam packageStyle rectangle
-skinparam nodesep 45
-skinparam ranksep 60
+skinparam nodesep 30
+skinparam ranksep 45
 top to bottom direction
 
-title Components — Go backend (cmd/api, modular monolith)
+title Components — Go backend (synchronous calls)
 
-component "cmd/api\nrouter (chi), middleware, wiring,\nSPA + meta tags, scheduler and overdue job" as api
+component "cmd/api\nrouter (chi), middleware, wiring, SPA + meta tags, scheduler" as api
 
-package "Selling" {
+package "Business modules" as modules {
   component "vehicle\ncar fields, builder,\nVIN decoder port" as vehicle
-  component "catalog\nlistings, categories,\nreview, photos, fees" as catalog
-}
-package "Auction engine" {
-  component "bidding\nbid commands, validation\nchain, increments" as bidding
-  component "auction\nlifecycle (State),\nscheduler" as auction
-}
-package "After the auction" {
-  component "checkout\norder, buyer fee,\nchecklists (Facade)" as checkout
-  component "payment\nMAIB · Paynet · MIA\n(mock gateways)" as payment
+  component "bidding\nbid commands,\nvalidation chain" as bidding
+  component "checkout\norder, buyer fee,\nchecklists" as checkout
   component "messaging\ndeal threads, reports,\nmoderator actions" as messaging
-}
-package "Accounts and reactions" {
-  component "user\naccounts, sessions,\ncodes, watchlist" as user
-  component "notification\nin-app" as notification
-  component "live\nevents → socket messages" as live
-}
-package "Read sides (SQL over other modules' tables)" {
-  component "search\nbrowse, auction page,\nmy activity" as search
   component "admin\nreview queue, deals,\nusers, event log" as admin
+  component "catalog\nlistings, review,\nphotos, fees" as catalog
+  component "auction\nlifecycle (State),\nscheduler" as auction
+  component "payment\nMAIB · Paynet · MIA\n(mock gateways)" as payment
+  component "user\naccounts, sessions,\ncodes, watchlist" as user
+  component "search\nbrowse, auction page\n(read only)" as search
+  component "notification\nin-app" as notification
+  component "live\nevents → sockets" as live
 }
-package "platform" {
-  component "eventbus\nin-process, async" as bus
-  component "ws\nWebSocket hub" as ws
-  component "money\nrates cache + BNM adapter" as money
+
+package "platform" as platform {
+  component "money\nrates cache,\nBNM adapter" as money
   component "storage · imageproc\nmail · sms" as infra
+  component "ws\nWebSocket hub" as ws
+  component "eventbus\nin-process" as bus
 }
-database "PostgreSQL" as db
 
-api --> vehicle
-api --> bidding
-api --> checkout
-api --> messaging
-api --> user
-api --> search
-api --> admin
+api --> modules : HTTP handlers
 
-vehicle --> catalog : Catalog, ListingStore
-vehicle --> auction : Auctions (relist)
-bidding --> auction : Auctions\n(under the row lock)
-auction --> bidding : Outcomes\n(high bid, next bid)
+vehicle --> catalog : Catalog,\nListingStore
+vehicle --> auction : Auctions
+bidding --> auction : Auctions
+auction --> bidding : Outcomes
 checkout --> auction : Sales
 checkout --> catalog : FeeCalculator
 checkout --> payment : Providers
@@ -64,26 +52,15 @@ checkout --> money : Converter
 messaging --> auction : Deals
 messaging --> user : Accounts
 admin --> user : Accounts
-catalog --> infra : photos
-user --> infra : codes, photos
-live --> ws : auction:<id>
-messaging --> ws : thread:<id>
+catalog --> infra
+user --> infra
+live --> ws
+messaging --> ws
 
-catalog ..> bus
-auction <..> bus
-bidding ..> bus
-checkout <..> bus
-messaging <..> bus
-user <..> bus
-bus ..> live
-bus ..> notification
-admin <..> bus : every event
-
-search --> db : read only
-admin --> db
-
-note bottom of bus
-  dashed arrow into the bus = publishes; out of it = subscribes;
-  both ends = both (auction, checkout, messaging, user, admin).
-end note
+auction -[hidden]-> search
+payment -[hidden]-> notification
+user -[hidden]-> live
+search -[hidden]-> money
+notification -[hidden]-> infra
+live -[hidden]-> bus
 @enduml
