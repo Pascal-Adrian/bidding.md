@@ -363,6 +363,7 @@
   urlseen   = {Accesat\addcolon},
   url       = {Disponibil},
 }
+\DeclareFieldFormat{urldate}{\bibstring{urlseen}\space#1}
 \renewbibmacro*{url+urldate}{%
   \iffieldundef{url}{}{%
     \printtext{[Online]}%

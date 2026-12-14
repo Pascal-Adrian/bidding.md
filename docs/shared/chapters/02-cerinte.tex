@@ -1,19 +1,166 @@
-% Shared by both reports (ASS and TPSS).
+% Shared by both reports (ASS and TPSS). Values come from the code; sources are noted per table.
 \chapter{CERINȚE}
+\label{ch:cerinte}
 
 \section{Actori}
-% Vizitator, cumpărător, vânzător, moderator, administrator.
-De completat.
+Platforma are două roluri de cont, utilizator și administrator. Cumpărătorul și vânzătorul nu sunt
+conturi diferite: același utilizator poate vinde o mașină și licita pentru alta. Actorii sunt:
+\begin{itemize}
+  \item \textbf{vizitatorul}, fără cont, caută mașini și urmărește licitațiile;
+  \item \textbf{cumpărătorul}, utilizator cu e-mail și telefon verificate, licitează;
+  \item \textbf{vânzătorul}, utilizator cu e-mail și telefon verificate, publică mașini;
+  \item \textbf{moderatorul}, utilizator cu rolul de administrator, aprobă anunțurile și supraveghează
+    tranzacțiile;
+  \item \textbf{sistemele externe}: Banca Națională a Moldovei (cursul valutar), serviciul de e-mail,
+    operatorul SMS, furnizorii de plăți și decodorul VIN.
+\end{itemize}
 
 \section{Cerințe funcționale}
-% Autentificare și verificare, listări auto, revizuire, licitații temporizate,
-% anti-sniping, preț de rezervă, notificări, căutare, mesagerie, administrare.
-De completat.
+Cerințele funcționale sunt prezentate în tabelul~\ref{tbl:cerinte-functionale}, grupate în ordinea
+în care o mașină parcurge platforma. Ultima coloană indică modulul din server care răspunde de
+fiecare cerință.
+
+% Keep in sync with docs/architecture.md §3 (module map).
+\begin{longtable}{|p{1.3cm}|p{\LTrest{3}{1.3cm+3cm}}|>{\RaggedRight\arraybackslash}p{3cm}|}
+  \longtablecaption{Cerințe funcționale}\label{tbl:cerinte-functionale}\\
+  \hline
+  \textbf{Cod} & \textbf{Cerință} & \textbf{Modul} \\
+  \hline
+\endfirsthead
+  \tablecontinuation{3}
+  \hline
+  \textbf{Cod} & \textbf{Cerință} & \textbf{Modul} \\
+  \hline
+\endhead
+  \multicolumn{3}{|l|}{\textbf{Conturi}} \\* \hline
+  CF1 & Utilizatorul își creează un cont, se autentifică, se deconectează și își poate reseta parola
+    printr-un cod primit pe e-mail. & \texttt{user} \\ \hline
+  CF2 & Utilizatorul își verifică adresa de e-mail și numărul de telefon mobil prin coduri valabile
+    15 minute. Fără ambele verificări nu poate licita și nu poate trimite o mașină la verificare.
+    & \texttt{user} \\ \hline
+  CF3 & Utilizatorul își administrează contul: fotografie, parolă, preferințe de notificare,
+    dispozitive conectate, ștergerea contului. & \texttt{user} \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Anunțuri}} \\* \hline
+  CF4 & Vânzătorul descrie mașina: marcă, model, an, rulaj, motor, cutie, tracțiune, caroserie,
+    culoare, VIN, volan, localitate, descriere. O parte din câmpuri pot fi completate după codul VIN.
+    & \texttt{vehicle} \\ \hline
+  CF5 & Vânzătorul încarcă între 5 și 30 de fotografii și le stabilește ordinea.
+    & \texttt{catalog} \\ \hline
+  CF6 & Vânzătorul alege o licitație fără preț de rezervă sau cu preț de rezervă ascuns și propune
+    perioada licitației, de la 1 la 14 zile. Prețurile pot fi în EUR, USD sau MDL.
+    & \texttt{catalog}, \texttt{vehicle} \\ \hline
+  CF7 & Moderatorul aprobă anunțul sau îl respinge cu un motiv; vânzătorul îl poate corecta și
+    retrimite. & \texttt{catalog}, \texttt{admin} \\ \hline
+  CF8 & Vânzătorul unei mașini nevândute o poate relista printr-o copie a anunțului.
+    & \texttt{catalog}, \texttt{vehicle} \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Căutare}} \\* \hline
+  CF9 & Vizitatorul caută după text și filtrează după marcă, model, an, preț, rulaj, combustibil,
+    cutie, tracțiune, regiune și lipsa prețului de rezervă, apoi sortează rezultatele.
+    & \texttt{search} \\ \hline
+  CF10 & Vizitatorul vede pagina licitației: fotografii, date tehnice, preț curent, timp rămas, istoricul
+    ofertelor și dacă rezerva a fost atinsă. & \texttt{search}, \texttt{bidding} \\ \hline
+  CF11 & Utilizatorul salvează mașini într-o listă și își vede ofertele și anunțurile proprii.
+    & \texttt{user}, \texttt{search} \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Licitații și oferte}} \\* \hline
+  CF12 & Licitația aprobată începe și se încheie automat, la orele stabilite.
+    & \texttt{auction} \\ \hline
+  CF13 & Cumpărătorul plasează o ofertă cel puțin egală cu prețul curent plus pasul minim, care
+    crește odată cu prețul. Vânzătorul nu poate licita pentru propria mașină, iar conturile noi au
+    o limită a ofertei. & \texttt{bidding} \\ \hline
+  CF14 & O ofertă primită în ultimele 2 minute prelungește licitația cu 2 minute.
+    & \texttt{auction} \\ \hline
+  CF15 & Cumpărătorul își poate retrage oferta cu cel puțin o oră înainte de încheiere.
+    & \texttt{bidding} \\ \hline
+  CF16 & Cei care privesc licitația văd ofertele noi, prelungirea și încheierea fără a reîncărca
+    pagina. & \texttt{live} \\ \hline
+  \multicolumn{3}{|l|}{\textbf{După licitație}} \\* \hline
+  CF17 & Dacă rezerva nu a fost atinsă, vânzătorul și cel mai mare ofertant pot negocia timp de 72
+    de ore, prin oferte și contraoferte. & \texttt{auction} \\ \hline
+  CF18 & Câștigătorul achită comisionul platformei, după care fiecare parte vede datele de contact ale
+    celeilalte. & \texttt{checkout}, \texttt{payment} \\ \hline
+  CF19 & Fiecare parte parcurge o listă de 4 pași; vânzarea se încheie când ambele o confirmă.
+    Termenul este de 7 zile. & \texttt{checkout} \\ \hline
+  CF20 & Părțile comunică printr-un fir privat de mesaje și pot raporta un mesaj.
+    & \texttt{messaging} \\ \hline
+  CF21 & Dacă un cumpărător renunță, moderatorul poate oferi mașina următorului ofertant, care are 48
+    de ore să răspundă. & \texttt{auction}, \texttt{messaging} \\ \hline
+  \multicolumn{3}{|l|}{\textbf{Notificări și administrare}} \\* \hline
+  CF22 & Utilizatorul primește notificări în aplicație când oferta îi este depășită, la rezultatul
+    unei licitații și când primește a doua șansă. & \texttt{notification} \\ \hline
+  CF23 & Moderatorul vede toate tranzacțiile, inclusiv cele întârziate sau raportate, scrie în firul
+    de mesaje, avertizează sau suspendă un utilizator și poate închide tranzacția.
+    & \texttt{messaging}, \texttt{admin} \\ \hline
+  CF24 & Moderatorul consultă lista utilizatorilor și jurnalul evenimentelor din sistem.
+    & \texttt{admin} \\ \hline
+\end{longtable}
 
 \section{Cerințe nefuncționale}
-% Concurență la plasarea ofertelor, timp real, mobil întâi, securitate, SEO.
-De completat.
+Cerințele nefuncționale din tabelul~\ref{tbl:cerinte-nefunctionale} sunt ordonate după prioritate.
+Pe primul loc se află corectitudinea licitației: o ofertă pierdută sau doi câștigători ar
+compromite încrederea în platformă mai mult decât o pagină lentă.
+
+% Keep in sync with docs/architecture.md §2 (quality scenarios) and §8.
+\begin{longtable}{|p{1.3cm}|>{\RaggedRight\arraybackslash}p{3cm}|p{\LTrest{3}{1.3cm+3cm}}|}
+  \longtablecaption{Cerințe nefuncționale}\label{tbl:cerinte-nefunctionale}\\
+  \hline
+  \textbf{Cod} & \textbf{Categorie} & \textbf{Cerință} \\
+  \hline
+\endfirsthead
+  \tablecontinuation{3}
+  \hline
+  \textbf{Cod} & \textbf{Categorie} & \textbf{Cerință} \\
+  \hline
+\endhead
+  CNF1 & Consistență & La 50 de oferte simultane pentru aceeași licitație, fiecare ofertă acceptată o
+    depășește pe precedenta cu cel puțin pasul minim. \\ \hline
+  CNF2 & Consistență & Sumele se păstrează ca numere întregi, în unități minore, împreună cu valuta;
+    nu se folosesc numere cu virgulă mobilă. \\ \hline
+  CNF3 & Timp real & O ofertă nouă apare la ceilalți privitori în mai puțin de o secundă, iar un client
+    lent nu îi întârzie pe ceilalți. \\ \hline
+  CNF4 & Disponibilitate & După o repornire a serverului, licitațiile al căror termen a trecut sunt
+    pornite sau încheiate automat. \\ \hline
+  CNF5 & Disponibilitate & Dacă Banca Națională nu răspunde, se folosește ultimul curs obținut, timp de
+    cel mult 72 de ore. \\ \hline
+  CNF6 & Securitate & Parolele au cel puțin 12 caractere și se păstrează ca rezumat argon2id. Sesiunea este
+    un cod aleatoriu într-un cookie \texttt{HttpOnly} și poate fi revocată. \\ \hline
+  CNF7 & Securitate & Acțiunile expuse abuzului sunt limitate: de exemplu, 10 autentificări pe minut de la o
+    adresă IP și 20 de oferte pe minut de la un utilizator. \\ \hline
+  CNF8 & Confidențialitate & Prețul de rezervă nu este transmis public; contactele și mesajele unei tranzacții sunt
+    vizibile doar celor două părți și moderatorilor. Datele de localizare sunt eliminate din fotografii. \\ \hline
+  CNF9 & Utilizabilitate & Toate ecranele funcționează pe telefon (de la 390~px), tabletă și calculator, cu zone de
+    atingere de cel puțin 44~px. \\ \hline
+  CNF10 & Utilizabilitate & Prețurile se afișează în EUR, cu echivalentul aproximativ în MDL la cursul Băncii
+    Naționale. \\ \hline
+  CNF11 & Modificabilitate & Modulele nu își accesează reciproc detaliile interne. Un modul nou poate reacționa
+    la evenimentele existente fără modificarea celui care le publică. \\ \hline
+  CNF12 & Modificabilitate & Serviciile externe se află în spatele unor interfețe, astfel încât un furnizor să
+    poată fi înlocuit fără schimbarea logicii de afaceri. \\ \hline
+  CNF13 & Testabilitate & Fiecare șablon de proiectare are cel puțin un test automat; testele serverului rulează
+    cu detectorul de accesări concurente. \\ \hline
+  CNF14 & Vizibilitate în căutare & Pagina fiecărei licitații conține în HTML titlul, descrierea și imaginea, iar
+    lista paginilor este publicată în \texttt{sitemap.xml}. \\ \hline
+  CNF15 & Portabilitate & Întregul sistem pornește în containere, pe o singură mașină, cu o singură comandă.
+    \\ \hline
+\end{longtable}
+
+Cerința CNF3 este o țintă: până în prezent nu a fost efectuat un test de încărcare care să o
+confirme.
 
 \section{Domeniul MVP}
-% Inclus / exclus (plăți reale, integrări VIN, transport, aplicația market).
-De completat.
+Produsul minim viabil include toate cerințele funcționale din tabelul~\ref{tbl:cerinte-functionale}.
+Interfața este în limba engleză. Trei servicii externe sunt simulate, în spatele interfețelor
+definitive: plata comisionului (MAIB, Paynet și MIA), trimiterea SMS-urilor și decodarea codului VIN.
+
+Nu fac parte din MVP:
+\begin{itemize}
+  \item plata mașinii prin platformă, care rămâne între cumpărător și vânzător;
+  \item istoricul oficial al vehiculului și transportul acestuia;
+  \item cumpărarea imediată la preț fix, pregătită în server, dar neoferită în aplicație;
+  \item notificările prin e-mail și cele trimise instantaneu prin WebSocket;
+  \item blocarea definitivă a cumpărătorilor care renunță; moderatorul îi poate suspenda;
+  \item interfața în română și rusă;
+  \item marketplace-ul general și aplicațiile mobile native.
+\end{itemize}
+
+Sistemul este pregătit pentru instalare, dar la data redactării rulează doar local, fără un server
+public.

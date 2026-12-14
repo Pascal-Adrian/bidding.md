@@ -2,15 +2,69 @@
 \utmchapter{INTRODUCERE}
 
 \section*{Contextul}
-% Piața licitațiilor online din Republica Moldova; de ce automobilele mai întâi.
-De completat.
+Automobilul este unul dintre cele mai scumpe bunuri pe care le cumpără o familie, iar piața auto
+din Republica Moldova este în creștere. În anul 2025 au fost importate aproape 64 000 de
+autovehicule, iar pentru 2026 erau așteptate peste 67 000~\cite{logos2026import}. Conform
+aceleiași prognoze, circa 35 400 de autoturisme din 2026 urmau să fie aduse de companii și 32 000 de
+persoane fizice, cu o valoare totală estimată la 1,14 miliarde de dolari~\cite{forbes2026piata}.
+Presa economică indică peste 1,38 milioane de vehicule înmatriculate în 2025, față de aproximativ
+1,17 milioane în 2022~\cite{logos2026trafic}.
+
+O mașină își schimbă proprietarul de obicei printr-un anunț cu preț fix, la care cumpărătorii
+răspund prin telefon sau mesaje. Pentru această formă de vânzare, proiectul pornește de la trei
+dificultăți:
+\begin{itemize}
+  \item prețul este greu de stabilit: vânzătorul îl estimează, iar negocierile se poartă separat
+    cu fiecare doritor, fără ca aceștia să vadă cât oferă ceilalți;
+  \item încrederea este redusă: părțile nu se cunosc, iar descrierea mașinii și identitatea
+    vânzătorului nu sunt neapărat verificate;
+  \item vânzarea nu are un termen: un anunț poate rămâne activ luni întregi, fără un rezultat.
+\end{itemize}
+
+Licitația online răspunde acestor dificultăți: prețul se formează public, din ofertele
+cumpărătorilor, iar vânzarea are o dată de încheiere cunoscută. Modelul este folosit în alte țări
+de platforme dedicate automobilelor, precum Cars~\&~Bids sau Bring a Trailer. Pe piața locală,
+portalul mobile.md oferă anunțuri auto și acces la licitații internaționale, din Statele Unite și
+Coreea de Sud~\cite{mobilemd}. Proiectul de față se adresează unei alte situații: mașina se află
+deja în Republica Moldova, iar proprietarul o vinde direct unui cumpărător local.
 
 \section*{Scopul proiectului}
-% bidding.md: platformă de licitații (auto.bidding.md, apoi bidding.md).
-De completat.
+Scopul proiectului este realizarea platformei \textbf{bidding.md}, pe care proprietarii de
+automobile din Republica Moldova își vând mașinile prin licitații online cu termen, iar cumpărătorii
+licitează în timp real, de pe telefon sau calculator. Platforma pune în legătură cele două părți și
+le însoțește până la predarea mașinii, dar nu intermediază plata acesteia.
+
+Prima versiune este dedicată automobilelor (\texttt{auto.bidding.md}), deoarece acestea au valoare
+mare și caracteristici bine definite, ușor de descris, filtrat și verificat. Nucleul platformei nu
+depinde însă de automobile, astfel încât același sistem să poată sta ulterior la baza unui
+marketplace general (\texttt{bidding.md}).
 
 \section*{Obiective}
-De completat.
+Pentru atingerea scopului au fost stabilite următoarele obiective:
+\begin{enumerate}
+  \item publicarea anunțurilor auto complete, verificate de un moderator înainte de licitație;
+  \item desfășurarea corectă a licitațiilor: oferte simultane fără conflicte, prelungire la ofertele
+    din ultimele minute, preț de rezervă ascuns;
+  \item actualizarea în timp real a prețului și a timpului rămas;
+  \item însoțirea părților după licitație: negociere, mesagerie, schimb de contacte și confirmarea
+    vânzării;
+  \item o interfață proiectată întâi pentru telefon, utilizabilă și pe tabletă și calculator;
+  \item o arhitectură modulară, în care modulele comunică prin evenimente și pot fi extinse separat;
+  \item aplicarea justificată a 14 șabloane de proiectare, fiecare demonstrat prin teste.
+\end{enumerate}
+
+\section*{Domeniul lucrării}
+Lucrarea acoperă analiza cerințelor, proiectarea, implementarea și testarea unui produs minim
+viabil (MVP): un server scris în Go, o aplicație web React și o bază de date PostgreSQL. Plata
+mașinii, transportul și istoricul oficial al vehiculului rămân în afara domeniului, iar serviciile
+externe pentru plata comisionului, SMS și decodarea codului VIN sunt simulate. Delimitarea completă
+este prezentată în capitolul~\ref{ch:cerinte}.
 
 \section*{Structura raportului}
-De completat.
+Proiectul este documentat în două rapoarte complementare, care au în comun introducerea și
+capitolul de cerințe. Raportul la disciplina \enquote{Arhitectura sistemelor software} tratează
+atributele de calitate, alegerea stilului arhitectural, structura sistemului, datele și integrările,
+aspectele transversale, instalarea și evaluarea soluției. Raportul la disciplina \enquote{Tehnici și
+practici de proiectare software} tratează șabloanele de proiectare creaționale, structurale și
+comportamentale, precum și testele care le demonstrează. Ambele se încheie cu concluzii și
+bibliografie.
