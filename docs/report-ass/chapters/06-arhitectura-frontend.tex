@@ -28,7 +28,7 @@ Aplicația este un SPA scris în React 19 și TypeScript. Vite pornește serveru
 \texttt{/api}, \texttt{/ws} și \texttt{/media} către serverul Go și construiește fișierele pentru producție.
 Fiecare pagină este încărcată la cerere, deci vizitatorul nu descarcă, de exemplu, ecranele moderatorului.
 
-React Compiler optimizează componentele în etapa de construire, memorând automat
+React Compiler optimizează componentele la construire, memorând automat
 rezultatele~\cite{reactcompiler}. Din acest motiv, codul nu conține \texttt{useMemo}, \texttt{useCallback} sau
 \texttt{React.memo}. Condiția este respectarea regulilor React, de exemplu componente fără efecte la
 afișare; regulile sunt verificate de ESLint.

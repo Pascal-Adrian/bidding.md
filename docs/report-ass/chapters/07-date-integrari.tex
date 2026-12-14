@@ -1,13 +1,148 @@
+% Source of truth: docs/architecture.md §5 (integrations), §6 (tables); ADR 0007, 0008, 0015.
 \chapter{DATE ȘI INTEGRĂRI}
+\label{ch:date}
 
 \section{Modelul de date}
-% PostgreSQL 16, migrații goose, interogări sqlc.
-De completat.
+Toate datele se află într-o singură bază PostgreSQL, dar fiecare tabel aparține unui singur modul, care este
+singurul ce scrie în el. Figura~\ref{fig:model-date} arată tabelele grupate pe module, cu principalele chei
+externe. Pentru claritate, sunt omise legăturile secundare către \texttt{users} și \texttt{listings}.
+
+Anunțul și licitația sunt separate: \texttt{listings} păstrează ce vinde utilizatorul și starea verificării, iar
+\texttt{auctions} păstrează desfășurarea vânzării. Atributele automobilului au propriul tabel, deci o altă
+categorie ar adăuga un tabel nou, fără a modifica anunțurile. Tabelul~\ref{tbl:tabele} rezumă conținutul.
+
+\begin{longtable}{|p{2.7cm}|>{\RaggedRight\arraybackslash}p{4.6cm}|p{\LTrest{3}{2.7cm+4.6cm}}|}
+  \longtablecaption{Tabelele fiecărui modul}\label{tbl:tabele}\\
+  \hline
+  \textbf{Modul} & \textbf{Tabele} & \textbf{Conținut} \\ \hline
+\endfirsthead
+  \tablecontinuation{3}
+  \hline
+  \textbf{Modul} & \textbf{Tabele} & \textbf{Conținut} \\ \hline
+\endhead
+  \texttt{user} & \texttt{users}, \texttt{sessions}, \texttt{verification\_codes}, \texttt{watchlist} &
+    Conturi, sesiuni, coduri de verificare și mașini urmărite. \\ \hline
+  \texttt{catalog} & \texttt{categories}, \texttt{listings}, \texttt{listing\_photos} &
+    Arborele categoriilor, anunțurile și fotografiile lor. \\ \hline
+  \texttt{vehicle} & \texttt{cars} & Atributele automobilului, câte un rând pentru fiecare anunț auto. \\ \hline
+  \texttt{auction} & \texttt{auctions}, \texttt{auction\_backouts} &
+    Starea, termenele și rezultatul licitației; cumpărătorii care au renunțat. \\ \hline
+  \texttt{bidding} & \texttt{bids}, \texttt{bid\_commands} &
+    Ofertele și jurnalul comenzilor din care pot fi reconstruite. \\ \hline
+  \texttt{checkout} & \texttt{orders} & Comisionul, pașii finalizării și confirmările părților. \\ \hline
+  \texttt{messaging} & \texttt{deal\_threads}, \texttt{messages}, \texttt{message\_reports},
+    \texttt{moderator\_actions} & Conversațiile, raportările și intervențiile moderatorilor. \\ \hline
+  \texttt{notification} & \texttt{notifications} & Notificările din aplicație. \\ \hline
+  \texttt{admin} & \texttt{event\_log} & Jurnalul evenimentelor publicate. \\ \hline
+\end{longtable}
+
+Modulele \texttt{live}, \texttt{search} și \texttt{payment} nu au tabele proprii.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\linewidth]{architecture/data-model}
+  \caption{Modelul de date pe module}\label{fig:model-date}
+\end{figure}
+
+\subsection{Reguli impuse de baza de date}
+Regulile de afaceri sunt scrise în Go, iar cele mai importante sunt repetate ca restricții în baza de date, astfel
+încât o eroare de programare să nu poată salva date invalide:
+\begin{itemize}
+  \item \textbf{tipurile enumerate} limitează stările licitației, ale anunțului și ale comenzii;
+  \item \textbf{restricțiile CHECK} leagă coloanele între ele: prețurile corespund tipului de licitație, iar o
+    comandă este finalizată doar dacă ambele părți au confirmat;
+  \item \textbf{indecșii unici parțiali} permit o singură comandă activă pentru o licitație, dar una nouă după ce
+    cumpărătorul a renunțat;
+  \item \textbf{cheile externe} împiedică ștergerea unui utilizator sau a unui anunț care are licitații.
+\end{itemize}
+
+\subsection{Accesul la date}
+Interogările sunt fișiere SQL în \texttt{db/queries}, din care sqlc generează funcții Go tipizate.
+Codul generat este folosit doar în repository-uri, deci tipurile domeniului nu depind de baza de date.
+Alternativa, un ORM, ar fi ascuns interogările de blocare și de căutare, care trebuie controlate exact.
+
+\section{Migrări}
+Schema evoluează prin 25 de migrări goose numerotate, în \texttt{db/migrations}. Fiecare fișier conține
+pasul de aplicare și pe cel de revenire, iar o migrare deja publicată nu se modifică: o corecție înseamnă o
+migrare nouă.
+
+În dezvoltare, migrările sunt aplicate cu \texttt{make migrate}. În producție, ele sunt incluse în
+executabilul \texttt{cmd/migrate}, care rulează înaintea serverului; serverul pornește doar dacă migrările au
+reușit (ADR 0015). Un blocaj PostgreSQL împiedică aplicarea lor simultană de către două procese, iar sqlc
+citește aceleași fișiere, deci codul generat corespunde mereu schemei.
 
 \section{Bani și valute}
-% Unități minore + cod ISO; afișare EUR ≈ MDL (cursuri BNM).
-De completat.
+O sumă este un număr întreg de unități minore, însoțit de codul ISO al valutei (listingul~\ref{lst:money}). De
+exemplu, 12\,500,00~EUR se păstrează ca \texttt{1250000} și \texttt{EUR}. Numerele cu virgulă mobilă nu sunt
+folosite pentru sumele păstrate, deoarece nu pot reprezenta exact valori precum 0,10.
+
+\begin{lstlisting}[caption={Tipul care reprezintă o sumă de bani},label={lst:money}]
+type Money struct {
+	Amount   int64 // minor units: cents, bani
+	Currency Currency
+}
+\end{lstlisting}
+
+În baza de date, coloanele sumelor au sufixul \texttt{\_minor} și tipul \texttt{bigint}. Vânzătorul alege EUR, USD
+sau MDL, iar ofertele se fac în valuta anunțului. Două sume în valute diferite nu pot fi comparate direct: codul
+returnează o eroare, în loc să compare numerele.
+
+\subsection{Afișarea în EUR și MDL}
+Interfața arată fiecare preț în EUR, urmat de echivalentul aproximativ în MDL. Cursul oficial provine de la Banca
+Națională și ajunge în browser ca în figura~\ref{fig:curs}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{sequence/exchange-rates}
+  \caption{Obținerea cursului valutar și afișarea prețului}\label{fig:curs}
+\end{figure}
+
+Conversia trece prin MDL, deoarece Banca Națională exprimă toate cursurile în lei. Pe server, calculul folosește
+numere întregi, rotunjește EUR la cent și MDL la 100 de lei. Browserul face aceeași conversie pentru afișare, astfel
+încât o ofertă primită în timp real nu necesită o cerere suplimentară (ADR 0007). Prețul acesta este orientativ;
+suma păstrată rămâne cea din valuta anunțului.
+
+Dacă Banca Națională nu răspunde, se folosește ultimul curs obținut, cel mult 72 de ore. O limitare
+actuală: filtrarea după preț și limita ofertelor pentru conturile noi folosesc încă un curs fix, aproximativ.
+Trecerea lor la cursul oficial cere recalcularea prețurilor deja salvate.
 
 \section{Integrări externe}
-% Curs BNM, decodor VIN (mock), e-mail, stocarea fotografiilor.
-De completat.
+Fiecare serviciu extern se află în spatele unei interfețe, implementată de un adaptor. Tabelul~\ref{tbl:integrari}
+arată interfețele și stadiul fiecărei integrări.
+
+\begin{table}[H]
+  \caption{Integrările externe}\label{tbl:integrari}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{3.2cm}|>{\RaggedRight\arraybackslash}p{5.5cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.2cm+5.5cm}}|}
+    \hline
+    \textbf{Serviciu} & \textbf{Interfață} & \textbf{Stadiu} \\ \hline
+    Curs valutar BNM & \texttt{money.RateProvider} & Real: citește documentul XML oficial. \\ \hline
+    E-mail & \texttt{mail.Sender} & SMTP real, către un server local de test. \\ \hline
+    Fotografii & \texttt{storage.Storage} & Disc local; S3 ar fi un alt adaptor. \\ \hline
+    SMS & \texttt{sms.Sender} & Simulat: mesajul este scris în jurnal. \\ \hline
+    Decodor VIN & \texttt{vehicle.VINDecoder} & Simulat, cu cinci coduri de exemplu. \\ \hline
+    MAIB, Paynet, MIA & \texttt{payment.ProviderFactory} & Simulate, cu formate și semnături proprii. \\ \hline
+  \end{tabular}
+\end{table}
+
+Adaptorul traduce atât datele, cât și erorile furnizorului. De exemplu, decodorul VIN transformă răspunsul
+furnizorului în tipurile platformei, iar un cod necunoscut devine \texttt{ErrVINNotFound}. Testele adaptorului BNM
+folosesc un server HTTP local, deci nu depind de rețea.
+
+\subsection{Plata comisionului}
+Plata comisionului cumpărătorului este integrarea cea mai complexă, deoarece confirmarea vine separat, printr-un
+apel al furnizorului către server (webhook). Figura~\ref{fig:checkout} prezintă activitatea completă, de la
+câștigarea licitației până la vânzare.
+
+Furnizorii diferă prin formatul sumelor, al semnăturii și al valutei: MAIB acceptă EUR, iar Paynet și MIA doar MDL.
+Aceste diferențe rămân în adaptoare. Modulul \texttt{checkout} încearcă plata în EUR și, dacă valuta este refuzată,
+convertește suma în MDL.
+
+Un webhook este acceptat doar dacă semnătura este validă, iar comanda și suma corespund. El poate fi primit de mai
+multe ori sau după ce cumpărătorul a început altă plată; de aceea, un apel repetat nu are efect, iar o plată în plus
+este returnată (ADR 0008). Plata mașinii nu trece prin platformă: ea are loc direct între părți.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[height=19.5cm]{activity/checkout}
+  \caption{Activitatea de finalizare a vânzării}\label{fig:checkout}
+\end{figure}

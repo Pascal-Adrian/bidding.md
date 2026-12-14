@@ -1,50 +1,35 @@
 @startuml auction-ends
 ' An auction ends: the scheduler's timer fires at EndsAt. Code: internal/auction/{scheduler,
-' service,repository,state}.go, internal/bidding/repository.go (PostgresRepository.HighBid). ADR 0003, 0005.
+' service,repository,state}.go, internal/bidding/repository.go (Store.HighBid). ADR 0003, 0005.
+' Sized for an A4 page.
 skinparam shadowing false
+skinparam defaultFontSize 14
 skinparam sequenceMessageAlign left
 autonumber
 
-participant "Scheduler\n(sweep every 30 s,\none AfterFunc per auction)" as Sch
+participant "Scheduler" as Sch
 participant "auction.Service" as Svc
-participant "Auction\n(State pattern)" as A
-participant "bidding.PostgresRepository\n(auction.Outcomes)" as Store
+participant "Auction\n(State)" as A
+participant "bidding.Store\n(Outcomes)" as Store
 database "Postgres" as DB
 participant "eventbus" as Bus
 
-Sch -> Sch : sweep: Due(now + 30 s)\narm time.AfterFunc(EndsAt)
+Sch -> Sch : every 30 s: arm a timer\nper auction coming due
 ... EndsAt ...
-Sch -> Svc : Advance(ctx, auctionID)
+Sch -> Svc : Advance(auctionID)
 Svc -> DB : BEGIN; SELECT … FOR UPDATE
-note right of DB
-  a bid holding the lock finishes first;
-  if it extended the auction, the end
-  sees the new EndsAt below
-end note
-Svc -> A : state = Active / Extended
-alt now < EndsAt (a late bid extended it)
+note left of DB : a bid holding the\nlock finishes first
+alt a late bid moved EndsAt
   Svc -> DB : COMMIT (nothing changed)
-  Svc --> Sch : next = new EndsAt
-  Sch -> Sch : re-arm the timer
+  Svc --> Sch : new EndsAt: arm again
 else the end has come
-  Svc -> Store : HighBid(ctx, tx, auctionID)
-  Store -> DB : highest standing bid (same tx)
-  Store --> Svc : Outcome{HighBidderID, HighBid}
-  Svc -> A : End(now, outcome)\n→ Ended, ReserveMet = high ≥ hidden reserve
-  Svc -> A : Settle(now)
-  alt no bids
-    A -> A : → Unsold
-  else reserve met or no reserve
-    A -> A : → AwaitingCompletion (buyer = high bidder)
-  else reserve not met
-    A -> A : → Negotiation (high bidder may negotiate)
-  end
+  Svc -> Store : HighBid(tx, auctionID)
+  Store -> DB : highest standing bid
+  Store --> Svc : Outcome
+  Svc -> A : End, then Settle
+  A -> A : no bids → Unsold\nreserve met or none → AwaitingCompletion\nreserve not met → Negotiation
   Svc -> DB : UPDATE auctions; COMMIT
-  Svc -> Bus : AuctionEnded, then AuctionWon /\nReserveNotMet / AuctionUnsold
-  Svc --> Sch : next = zero (no deadline left)
+  Svc -> Bus : AuctionEnded, then AuctionWon,\nReserveNotMet or AuctionUnsold
+  Svc --> Sch : next deadline, if any
 end
-note over Bus
-  AuctionEnded carries ReserveMet,
-  never the reserve itself
-end note
 @enduml

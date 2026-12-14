@@ -1,0 +1,122 @@
+@startuml data-model
+' The tables, grouped by the module that writes them, with the main foreign keys. Sized for one
+' A4 page; every column is in docs/architecture.md §6. Source: backend/db/migrations.
+' Not drawn: the foreign keys to users from watchlist, bids, notifications, orders,
+' deal_threads, messages and moderator_actions, and those to listings from orders,
+' notifications, watchlist and deal_threads.
+skinparam shadowing false
+skinparam defaultFontSize 13
+left to right direction
+skinparam nodesep 12
+skinparam ranksep 40
+skinparam packageStyle rectangle
+skinparam classAttributeIconSize 0
+skinparam ArrowColor #555555
+hide circle
+hide methods
+hide stereotype
+
+package "user" {
+  class users {
+    email, phone, role
+    suspended_until
+  }
+  class sessions {
+    token_hash, expires_at
+  }
+  class verification_codes {
+    channel, code_hash
+  }
+  class watchlist {
+    user_id, listing_id
+  }
+}
+package "catalog" {
+  class categories {
+    parent_id, slug
+  }
+  class listings {
+    seller_id, status
+    type, currency
+    start_price_minor
+    reserve_minor
+    buy_now_minor
+  }
+  class listing_photos {
+    storage_key, position
+  }
+}
+package "vehicle" {
+  class cars {
+    make, model, year
+    vin, mileage_km
+  }
+}
+package "auction" {
+  class auctions {
+    state, starts_at, ends_at
+    buyer_id, price_minor
+  }
+  class auction_backouts {
+    buyer_id
+  }
+}
+package "bidding" {
+  class bids {
+    amount_minor
+    placed_at, retracted_at
+  }
+  class bid_commands {
+    seq, kind
+  }
+}
+package "checkout" {
+  class orders {
+    status, fee_status
+    fee_minor, fee_currency
+  }
+}
+package "messaging" {
+  class deal_threads {
+    seller_id, buyer_id
+  }
+  class messages {
+    author_role, body
+  }
+  class message_reports {
+    reason
+  }
+  class moderator_actions {
+    action, note
+  }
+}
+package "notification" {
+  class notifications {
+    kind, read_at
+  }
+}
+package "admin" {
+  class event_log {
+    name, payload
+  }
+}
+
+users "1" <-- "*" sessions
+users "1" <-- "*" verification_codes
+users "1" <-- "*" watchlist
+users "1" <-- "*" listings
+categories "1" <-- "*" listings
+categories "0..1" <-- "*" categories
+listings "1" <-- "*" listing_photos
+listings "1" <-- "0..1" cars
+listings "1" <-- "0..1" auctions
+auctions "1" <-- "*" auction_backouts
+auctions "1" <-- "*" bids
+auctions "1" <-- "*" orders
+auctions "1" <-- "*" deal_threads
+auctions "1" <-- "*" notifications
+bids "1" <-- "1..2" bid_commands
+deal_threads "1" <-- "*" messages
+deal_threads "1" <-- "*" moderator_actions
+messages "1" <-- "*" message_reports
+@enduml

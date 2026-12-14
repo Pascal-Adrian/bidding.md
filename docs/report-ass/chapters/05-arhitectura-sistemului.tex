@@ -87,8 +87,8 @@ Un modul nu folosește detaliile interne ale altuia. Comunicarea are trei forme 
   \item \textbf{apelul printr-o interfață}, când răspunsul este necesar imediat; interfața este definită de
     modulul care apelează, iar \texttt{cmd/api} îi conectează implementarea;
   \item \textbf{citirea directă a tabelelor}, permisă pentru ecranele care combină date din mai multe module
-    (\texttt{search}, \texttt{admin}) și pentru câteva citiri punctuale (\texttt{notification},
-    \texttt{checkout}); niciodată pentru scriere (ADR 0001, ADR 0014).
+    (\texttt{search}, \texttt{admin}) și pentru citiri punctuale, precum datele anunțului la blocarea
+    licitației; niciodată pentru scriere (ADR 0001, ADR 0014).
 \end{enumerate}
 
 Plasarea ofertei este cazul cel mai strâns. Modulul \texttt{bidding} apelează \texttt{auction} prin interfața
