@@ -2,13 +2,16 @@
 ' Builder pattern in bidding.md: backend/internal/vehicle/builder.go.
 ' Roles: Builder/ConcreteBuilder = *CarListingBuilder, Product = CarListing,
 ' Director = vehicle.Service: the sell form's Create/Update and the VIN autofill drive the steps.
+' Setters only record values; Build() validates everything and doesn't change the builder.
 ' Build() also uses the catalog's Factory Method (NewListing) and Composite (Category).
 ' Go → UML: struct → class, interface → «interface», func field → operation.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 25
+skinparam ranksep 35
 hide empty members
-
-title Builder — vehicle CarListingBuilder
+hide circle
 
 class "CarListingBuilder" as Builder <<ConcreteBuilder>> {
   -cars catalog.Category
@@ -36,14 +39,11 @@ class "CarListing" as Product <<Product>> {
 }
 
 class "Car" as Car {
-  +Make, Model string
+  +Make, Model, Body, VIN string
   +Year, MileageKm int
-  +Fuel, Gearbox, Drivetrain
-  +Body string
   +EngineCC, PowerHP int
-  +Color, VIN, Steering
   +Location Location
-  +Highlights string
+  +…
 }
 
 class "Service" as Director <<Director>> {
@@ -57,12 +57,6 @@ class "Service" as Director <<Director>> {
 class "CarListingRequest" as Req {
   -apply(b *CarListingBuilder) *CarListingBuilder
 }
-note left of Director
-  sell form: newBuilder → req.apply(b)
-  → Seller → Build
-  VIN autofill: b.Prefill(decoded)
-end note
-
 interface "catalog.Listing" as Listing <<interface>>
 interface "catalog.Category" as Category <<interface>> <<Composite>> {
   +Find(slug) (Category, bool)
@@ -84,13 +78,4 @@ Builder ..> NewListing : generic core → listing
 NewListing ..> Listing : creates
 Builder ..> VErr : Build() returns all errors
 
-note right of Builder
-  Setters only record values (a half-filled
-  builder is fine: the sell form has 4 steps).
-  Build(): validate every field, derive the
-  title "2018 Volkswagen Passat B8", resolve
-  the body to a Cars leaf, call the factory
-  for the listing type, merge all errors.
-  Build doesn't change the builder.
-end note
 @enduml

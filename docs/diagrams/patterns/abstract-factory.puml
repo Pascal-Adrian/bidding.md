@@ -1,118 +1,71 @@
 @startuml abstract-factory
 ' Abstract Factory pattern in bidding.md: backend/internal/payment (abstract factory and
-' products) and the families backend/internal/payment/{maib,paynet,mia}.
+' products) and the families backend/internal/payment/{maib,paynet,mia}. Sized for an A4 page.
 ' Roles: AbstractFactory = payment.ProviderFactory, ConcreteFactory = maib/paynet/mia.Factory,
 ' AbstractProduct = payment.Processor / Refunder / WebhookVerifier, ConcreteProduct = the
 ' Processor, Refunder and WebhookVerifier of each family, Client = checkout.CheckoutFacade.
-' Paynet is drawn like MAIB and MIA; its products are left out to keep the diagram readable.
+' Paynet has the same four types as MAIB and MIA; it is left out to keep the diagram readable, as
+' are the mock gateway clients (class/payment.puml).
 ' Go → UML: interface → «interface», struct → class, field of another struct type → association.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 18
+skinparam ranksep 55
 hide empty members
-
-title Abstract Factory — payment provider families
-
-package payment {
-  interface ProviderFactory <<interface>> <<AbstractFactory>> {
-    +Provider() Provider
-    +NewProcessor() Processor
-    +NewRefunder() Refunder
-    +NewWebhookVerifier() WebhookVerifier
-  }
-  interface Processor <<interface>> <<AbstractProduct>> {
-    +Charge(ctx, req ChargeRequest) (Charge, error)
-  }
-  interface Refunder <<interface>> <<AbstractProduct>> {
-    +Refund(ctx, req RefundRequest) (Refund, error)
-  }
-  interface WebhookVerifier <<interface>> <<AbstractProduct>> {
-    +Verify(header http.Header, body []byte) (WebhookEvent, error)
-  }
-  class Providers <<map[Provider]ProviderFactory>> {
-    +Get(p Provider) (ProviderFactory, error)
-  }
-}
+hide circle
 
 class "checkout.CheckoutFacade" as Caller <<Client>> {
-  +PayFee(…) : Processor
-  +HandleWebhook(…) : WebhookVerifier, Refunder
+  +PayFee(…)
+  +HandleWebhook(…)
+}
+class "Providers" as Providers <<map[Provider]ProviderFactory>> {
+  +Get(p Provider) (ProviderFactory, error)
+}
+interface "ProviderFactory" as AF <<interface, AbstractFactory>> {
+  +Provider() Provider
+  +NewProcessor() Processor
+  +NewRefunder() Refunder
+  +NewWebhookVerifier() WebhookVerifier
+}
+class "maib.Factory" as MaibF <<ConcreteFactory>> {
+  -client *Client
+  -secret []byte
+}
+class "mia.Factory" as MiaF <<ConcreteFactory>> {
+  -client *Client
+  -secret []byte
+}
+class "maib.Processor" as MaibP <<ConcreteProduct>>
+class "maib.Refunder" as MaibR <<ConcreteProduct>>
+class "maib.WebhookVerifier" as MaibV <<ConcreteProduct>>
+class "mia.Processor" as MiaP <<ConcreteProduct>>
+class "mia.Refunder" as MiaR <<ConcreteProduct>>
+class "mia.WebhookVerifier" as MiaV <<ConcreteProduct>>
+interface "Processor" as P <<interface, AbstractProduct>> {
+  +Charge(ctx, req) (Charge, error)
+}
+interface "Refunder" as R <<interface, AbstractProduct>> {
+  +Refund(ctx, req) (Refund, error)
+}
+interface "WebhookVerifier" as V <<interface, AbstractProduct>> {
+  +Verify(header, body) (WebhookEvent, error)
 }
 
-package maib {
-  class "Factory" as MaibFactory <<ConcreteFactory>> {
-    -client *Client
-    -secret []byte
-  }
-  class "Processor" as MaibProcessor <<ConcreteProduct>> {
-    -client *Client
-  }
-  class "Refunder" as MaibRefunder <<ConcreteProduct>> {
-    -client *Client
-  }
-  class "WebhookVerifier" as MaibVerifier <<ConcreteProduct>> {
-    -secret []byte
-  }
-  class "Client" as MaibClient <<mock gateway>>
-}
-
-package mia {
-  class "Factory" as MiaFactory <<ConcreteFactory>> {
-    -client *Client
-    -secret []byte
-  }
-  class "Processor" as MiaProcessor <<ConcreteProduct>> {
-    -client *Client
-  }
-  class "Refunder" as MiaRefunder <<ConcreteProduct>> {
-    -client *Client
-  }
-  class "WebhookVerifier" as MiaVerifier <<ConcreteProduct>> {
-    -secret []byte
-  }
-  class "Client" as MiaClient <<mock gateway>>
-}
-
-package paynet {
-  class "Factory" as PaynetFactory <<ConcreteFactory>>
-}
-
-Caller --> Providers : picks a family
-Providers o-- ProviderFactory
-Caller ..> Processor
-Caller ..> Refunder
-Caller ..> WebhookVerifier
-
-MaibFactory ..|> ProviderFactory
-MiaFactory ..|> ProviderFactory
-PaynetFactory ..|> ProviderFactory
-
-MaibFactory ..> MaibProcessor : creates
-MaibFactory ..> MaibRefunder : creates
-MaibFactory ..> MaibVerifier : creates
-MaibProcessor ..|> Processor
-MaibRefunder ..|> Refunder
-MaibVerifier ..|> WebhookVerifier
-MaibProcessor --> MaibClient
-MaibRefunder --> MaibClient
-
-MiaFactory ..> MiaProcessor : creates
-MiaFactory ..> MiaRefunder : creates
-MiaFactory ..> MiaVerifier : creates
-MiaProcessor ..|> Processor
-MiaRefunder ..|> Refunder
-MiaVerifier ..|> WebhookVerifier
-MiaProcessor --> MiaClient
-MiaRefunder --> MiaClient
-
-note bottom of MaibFactory
-  Products of one factory share its
-  client and secret: a MAIB processor
-  is never paired with a Paynet verifier.
-end note
-
-note bottom of MiaVerifier
-  MAIB: signature in the body (HMAC-SHA256, base64)
-  Paynet: X-Paynet-Signature (HMAC-SHA256, hex)
-  MIA: X-MIA-Signature (HMAC-SHA512, base64)
-end note
+Caller -right-> Providers : picks a family
+Providers o-right- AF
+AF <|.. MaibF
+AF <|.. MiaF
+MaibF ..> MaibP : creates
+MaibF ..> MaibR : creates
+MaibF ..> MaibV : creates
+MiaF ..> MiaP : creates
+MiaF ..> MiaR : creates
+MiaF ..> MiaV : creates
+MaibP ..|> P
+MiaP ..|> P
+MaibR ..|> R
+MiaR ..|> R
+MaibV ..|> V
+MiaV ..|> V
 @enduml

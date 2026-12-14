@@ -20,7 +20,7 @@ it. A pattern is only described once it exists in the code.
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + buyer fee payment + contacts + checklist; shipping later) | implemented (order on `AuctionWon`, buyer fee through the payment families gates the contacts, both confirmations sell the auction; [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)) |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
-| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications, `checkout` orders, `messaging` deal threads and their WebSocket push); search, audit planned |
+| Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, checkout, messaging, admin event log) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications, `checkout` orders, `messaging` deal threads and their WebSocket push, `admin` event log) |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md); negotiation offers, back-outs and second-chance offers with deadlines and endpoints, [ADR 0009](adr/0009-deals-after-bidding.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
 | Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid`, `BuyNow` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`, `POST …/buy-now`) |
@@ -54,6 +54,7 @@ Go has no classes or inheritance, so diagrams follow one fixed mapping:
 | embedding (`type A struct { B }`) | composition | A is drawn as owning B (filled diamond on A's side) |
 | function-typed field (`Validate func(Bid) error`) | operation | listed with the operations, not the attributes |
 | field of another struct type | association | pointer field → navigable association |
+| package function with a role in a pattern | class with «func» stereotype | e.g. `NewListing` |
 | package | package | one box per Go package |
 | exported / unexported name | `+` public / `-` private | |
 
@@ -102,7 +103,7 @@ var factories = map[ListingType]ListingFactory{
 func NewListing(t ListingType, core Core, p Prices) (Listing, error) {
     f, ok := factories[t]
     if !ok {
-        return nil, ValidationError{"type": fmt.Sprintf("must be one of %v", ListingTypes())}
+        // … a ValidationError with "type" and the errors of the fields every type has
     }
     return f.New(core, p)
 }
@@ -123,6 +124,7 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
         errs["reservePrice"] = "must be higher than the start price"
     }
     requireUnset("buyNowPrice", p.BuyNow, TypeReserveAuction, errs)
+    checkScheduleShape(core.Schedule, errs)
     if err := errs.orNil(); err != nil {
         return nil, err
     }
@@ -348,6 +350,7 @@ func (b *CarListingBuilder) Build() (CarListing, error) {
     } else {
         errs["body"] = "must be a body type under Cars"
     }
+    // … catalog.CheckScheduleStart: a proposed window starts in the future …
 
     listing, err := catalog.NewListing(b.listingType, core, b.prices) // Factory Method
     // … catalog.ValidationError fields are merged into errs …
@@ -377,7 +380,7 @@ customs-cleared. All errors come back in one `ValidationError` keyed by JSON fie
 every field in one round trip. `Build` doesn't change the builder: the seller fixes one field
 and the form calls `Build` again.
 
-The three creational patterns meet here: the **Builder** collects the fields and finishes the
+Three patterns meet here: the **Builder** collects the fields and finishes the
 listing, the **Composite** category tree turns the body slug into a category id, and the
 **Factory Method** for the sale type makes the generic listing.
 
@@ -1219,7 +1222,7 @@ the thread's WebSocket topic); `backend/internal/admin/events.go` (`Service.Subs
 stores every event in `event_log` through `SubscribeEvery`). Subscribers whose work must not be lost wrap it in
 `eventbus.Retry` (`retry.go`), since the bus delivers each event once; for the events a sale
 depends on, sweeps also redo the work of an event lost in a crash
-([ADR 0016](adr/0016-recovery-sweeps-for-lost-events.md)). `audit` is planned; each
+([ADR 0016](adr/0016-recovery-sweeps-for-lost-events.md)). Each
 module declares its events in its own `events.go`.
 
 **How:**

@@ -2,12 +2,15 @@
 ' Prototype pattern in bidding.md: backend/internal/catalog/listing.go.
 ' Roles: Prototype = catalog.Listing (Clone), ConcretePrototype = *EnglishAuction,
 ' *ReserveAuction, *BuyItNow; Client = vehicle.Service.Relist (via catalog.CloneForRelist).
+' vehicle.Auctions is implemented in cmd/api over auction.Service: Unsold → Relisted.
 ' Go → UML: struct → class, interface → «interface», func field → operation.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 25
+skinparam ranksep 35
 hide empty members
-
-title Prototype — relisting an unsold car
+hide circle
 
 interface "catalog.Listing" as Listing <<Prototype>> {
   +Type() ListingType
@@ -38,13 +41,6 @@ class "BuyItNow" as BuyNow <<ConcretePrototype>> {
 class "catalog" as CatalogPkg <<package functions>> {
   +CloneForRelist(l Listing) Listing
 }
-note right of CatalogPkg
-  c := l.Clone()
-  reset ID, CreatedAt, Status (draft),
-  RejectionReason, Schedule
-  c.setCore(core)
-end note
-
 class "vehicle.CarListing" as CarListing {
   +Listing catalog.Listing
   +Car Car
@@ -58,11 +54,6 @@ class "vehicle.Service" as VehicleService <<Client>> {
 interface "vehicle.Auctions" as Auctions {
   +Relist(ctx, listingID, sellerID) error
 }
-note bottom of Auctions
-  cmd/api adapts auction.Service:
-  Unsold → Relisted (AuctionRelisted)
-end note
-
 Listing <|.. English
 Listing <|.. Reserve
 Listing <|.. BuyNow

@@ -1,17 +1,402 @@
+% Source of truth: docs/patterns.md, "Creational". Excerpts are shortened with "// ..." only.
 \chapter{ȘABLOANE CREAȚIONALE}
+\label{ch:creationale}
 
+Șabloanele creaționale separă codul care folosește un obiect de modul în care acesta este construit. În proiect, trei dintre
+ele contribuie la același obiect, anunțul de vânzare: \textit{Builder} îl asamblează, \textit{Factory Method} îl creează
+după tipul de licitație, iar \textit{Prototype} îl copiază la relistare.
+
+% ---------------------------------------------------------------------------
 \section{Factory Method}
-% catalog: tipuri de listări.
-De completat.
 
+\subsection{Problema}
+O mașină poate fi vândută în trei feluri, fiecare cu propriile prețuri și reguli:
+\begin{itemize}
+  \item licitația \textbf{fără rezervă} are doar un preț de pornire, iar vânzătorul este obligat să vândă;
+  \item licitația \textbf{cu rezervă} are și un preț minim ascuns, mai mare decât cel de pornire;
+  \item licitația \textbf{cu cumpărare imediată} are un preț public la care mașina poate fi luată înaintea primei oferte.
+\end{itemize}
+
+Anunțurile sunt create din formularul de vânzare, dar și la fiecare citire din baza de date. Ambele locuri trebuie să obțină un
+obiect care își cunoaște regulile, fără să repete câte un \texttt{switch} după tip.
+
+\subsection{Localizare}
+Șablonul se află în \path{backend/internal/catalog/listing.go}. Repository-ul din
+același pachet îl folosește la încărcarea anunțurilor.
+
+\subsection{Realizare}
+Rolurile șablonului sunt prezentate în tabelul~\ref{tbl:factory-method}. Deoarece Go nu are subclase care să suprascrie o
+metodă, fiecare creator concret este o structură fără câmpuri, care implementează \texttt{ListingFactory}.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Factory Method}\label{tbl:factory-method}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Product & Interfața \texttt{Listing} \\ \hline
+    ConcreteProduct & \texttt{EnglishAuction}, \texttt{ReserveAuction}, \texttt{BuyItNow} \\ \hline
+    Creator & Interfața \texttt{ListingFactory}, cu metoda fabrică \texttt{New} \\ \hline
+    ConcreteCreator & \texttt{EnglishAuctionFactory}, \texttt{ReserveAuctionFactory}, \texttt{BuyItNowFactory} \\ \hline
+    Client & Funcția \texttt{NewListing} și \texttt{PostgresRepository} \\ \hline
+  \end{tabular}
+\end{table}
+
+Clientul alege creatorul dintr-un tabel de corespondență și apelează metoda prin interfață. Listingul~\ref{lst:factory-method}
+arată alegerea și unul dintre creatori, care verifică prețurile cerute de tipul său.
+
+\begin{lstlisting}[caption={Alegerea fabricii și crearea unei licitații cu rezervă},label={lst:factory-method}]
+type ListingFactory interface {
+	Type() ListingType
+	New(core Core, p Prices) (Listing, error)
+}
+
+var factories = map[ListingType]ListingFactory{
+	TypeEnglishAuction: EnglishAuctionFactory{},
+	TypeReserveAuction: ReserveAuctionFactory{},
+	TypeBuyItNow:       BuyItNowFactory{},
+}
+
+func NewListing(t ListingType, core Core, p Prices) (Listing, error) {
+	f, ok := factories[t]
+	if !ok {
+		// ... returns a ValidationError
+	}
+	return f.New(core, p)
+}
+
+func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
+	errs := ValidationError{}
+	core = checkCore(core, errs)
+	cur := checkCurrency(p.Currency, errs)
+	checkPrice("startPrice", p.Start, errs)
+	checkPrice("reservePrice", p.Reserve, errs)
+	if p.Start > 0 && p.Reserve > 0 && p.Reserve <= p.Start {
+		errs["reservePrice"] = "must be higher than the start price"
+	}
+	// ... no buy-now price, valid schedule
+	if err := errs.orNil(); err != nil {
+		return nil, err
+	}
+	return &ReserveAuction{
+		core:    core,
+		start:   money.Money{Amount: p.Start, Currency: cur},
+		reserve: money.Money{Amount: p.Reserve, Currency: cur},
+	}, nil
+}
+\end{lstlisting}
+
+Câmpurile produselor sunt neexportate, deci din afara pachetului un anunț valid poate fi obținut doar prin fabrică. Produsele
+diferă prin comportament, nu doar prin date: \texttt{ReserveMet} compară oferta cu rezerva doar la licitația cu rezervă, iar
+la celelalte este mereu adevărată.
+
+\subsection{Diagrama de clase}
+Structura completă este redată în figura~\ref{fig:factory-method}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\linewidth]{patterns/factory-method}
+  \caption{Factory Method: tipurile de anunțuri}\label{fig:factory-method}
+\end{figure}
+
+Fiecare creator produce exact un tip de produs, iar clientul depinde doar de cele două interfețe.
+
+\subsection{Testare}
+Testele se află în \texttt{listing\_test.go} și \texttt{repository\_test.go}:
+\begin{itemize}
+  \item \texttt{TestNewListingPicksTheFactory}: fiecare tip produce propriul obiect concret;
+  \item \texttt{TestNewListingValidation}: regulile de preț ale fiecărei fabrici;
+  \item \texttt{TestReserveMet}: comportamentul diferit al produselor;
+  \item \texttt{TestPostgresRepositoryListings}: un anunț salvat este încărcat cu același tip concret.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Au fost respinse următoarele alternative:
+\begin{itemize}
+  \item \textbf{o structură unică, cu un câmp pentru tip}: regulile fiecărui tip ar fi împrăștiate în toate locurile care fac
+    diferența între ele;
+  \item \textbf{o singură funcție cu \texttt{switch}}: ar aduna regulile tuturor tipurilor și ar fi modificată la fiecare tip nou;
+  \item \textbf{Abstract Factory}: este util pentru familii de obiecte, iar aici se creează unul singur.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Abstract Factory}
-% payment: familii de furnizori.
-De completat.
 
+\subsection{Problema}
+Comisionul platformei poate fi plătit prin trei furnizori: MAIB, Paynet și MIA. De la fiecare sunt necesare trei operații:
+inițierea plății, returnarea ei și verificarea notificării prin care furnizorul confirmă rezultatul. Cele trei funcționează
+doar împreună: o notificare semnată de MIA nu poate fi verificată cu regulile MAIB. Codul care încasează trebuie deci să
+primească toate obiectele de la același furnizor, fără să îl cunoască.
+
+\subsection{Localizare}
+Interfețele se află în \path{backend/internal/payment/domain.go}. Fiecare familie are propriul pachet, \texttt{maib},
+\texttt{paynet} sau \texttt{mia}, cu fabrica și produsele în \texttt{factory.go}. Furnizorii sunt simulați, dar păstrează
+diferențele de format și de semnătură.
+
+\subsection{Realizare}
+Tabelul~\ref{tbl:abstract-factory} prezintă rolurile.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Abstract Factory}\label{tbl:abstract-factory}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    AbstractFactory & Interfața \texttt{payment.ProviderFactory} \\ \hline
+    ConcreteFactory & \texttt{maib.Factory}, \texttt{paynet.Factory}, \texttt{mia.Factory} \\ \hline
+    AbstractProduct & Interfețele \texttt{Processor}, \texttt{Refunder}, \texttt{WebhookVerifier} \\ \hline
+    ConcreteProduct & Tipurile cu aceleași nume din pachetul fiecărui furnizor \\ \hline
+    Client & \texttt{checkout.CheckoutFacade}, prin \texttt{payment.Providers} \\ \hline
+  \end{tabular}
+\end{table}
+
+Fabrica păstrează clientul și cheia secretă ale unui furnizor și le transmite produselor sale
+(listingul~\ref{lst:abstract-factory}). De aceea, produsele aceleiași fabrici se potrivesc întotdeauna între ele.
+
+\Needspace{20\baselineskip}
+\begin{lstlisting}[caption={Fabrica abstractă și familia MAIB},label={lst:abstract-factory}]
+// package payment
+type ProviderFactory interface {
+	Provider() Provider
+	NewProcessor() Processor
+	NewRefunder() Refunder
+	NewWebhookVerifier() WebhookVerifier
+}
+
+// package maib
+type Factory struct {
+	client *Client
+	secret []byte
+}
+
+func (f *Factory) NewProcessor() payment.Processor {
+	return &Processor{client: f.client}
+}
+
+// ... NewRefunder is like NewProcessor
+
+func (f *Factory) NewWebhookVerifier() payment.WebhookVerifier {
+	return &WebhookVerifier{secret: f.secret}
+}
+\end{lstlisting}
+
+Diferențele ascunse de produse sunt reale, după cum arată tabelul~\ref{tbl:furnizori}. Erorile proprii fiecărui
+furnizor sunt traduse în aceleași erori ale pachetului \texttt{payment}, astfel încât clientul le tratează o singură dată.
+
+\begin{table}[H]
+  \caption{Diferențele dintre familiile de furnizori}\label{tbl:furnizori}
+  \begin{tabular}{|p{2.6cm}|>{\RaggedRight\arraybackslash}p{4.8cm}|>{\RaggedRight\arraybackslash}p{4.8cm}|>{\RaggedRight\arraybackslash}p{\LTrest{4}{2.6cm+4.8cm+4.8cm}}|}
+    \hline
+    \textbf{Aspect} & \textbf{MAIB} & \textbf{Paynet} & \textbf{MIA} \\ \hline
+    Plata & Pagină pentru card & Pagina Paynet & Cod QR \\ \hline
+    Suma & Text zecimal, \texttt{"125.50"} & Unități minore, valuta 498 & Bani, fără valută \\ \hline
+    Valute & EUR, USD, MDL & MDL & MDL \\ \hline
+    Semnătura & În corp, HMAC-SHA256, base64 & În antet, HMAC-SHA256, hex & În antet, HMAC-SHA512, base64 \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:abstract-factory} arată două dintre cele trei familii; Paynet are aceeași structură și a fost omisă pentru
+claritate.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{patterns/abstract-factory}
+  \caption{Abstract Factory: familiile de furnizori de plăți}\label{fig:abstract-factory}
+\end{figure}
+
+Clientul cere o familie după nume, iar de acolo folosește doar interfețele.
+
+\subsection{Testare}
+Testele din \texttt{family\_test.go} rulează același cod client pentru fiecare familie:
+\begin{itemize}
+  \item \texttt{TestFamilyPaymentFlow}: plată, notificare verificată, returnare parțială și totală;
+  \item \texttt{TestFamiliesDoNotMix}: notificarea unui furnizor este refuzată de verificatorii celorlalți, chiar și cu
+    aceeași cheie;
+  \item \texttt{TestWebhookForgeries}: notificările modificate sau semnate greșit sunt refuzate;
+  \item \texttt{TestChargeCurrencies}: fiecare familie acceptă doar valutele sale.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{o singură interfață cu toate operațiile}: mai simplă, dar fiecare client ar primi mai mult decât îi trebuie;
+    verificarea notificărilor are nevoie doar de cheie, nu și de un client care poate muta bani;
+  \item \textbf{câte un Factory Method pentru fiecare produs}: nimic nu ar împiedica asocierea unor produse de la furnizori
+    diferiți;
+  \item \textbf{un \texttt{switch} după furnizor}: ar fi repetat în fiecare loc care încasează sau returnează bani.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Builder}
-% catalog/vehicle: CarListingBuilder.
-De completat.
 
+\subsection{Problema}
+Un anunț auto are aproximativ douăzeci de câmpuri, completate treptat: formularul de vânzare are patru pași, iar o parte din
+valori pot proveni din codul VIN. Un constructor cu douăzeci de parametri ar fi greu de citit și ar permite
+inversarea a două numere, de exemplu anul și rulajul. O structură completată direct ar permite, în schimb, un anunț
+incomplet. În plus, vânzătorul trebuie să primească toate erorile odată, nu câte una.
+
+\subsection{Localizare}
+Constructorul se află în \path{backend/internal/vehicle/builder.go}. În același pachet, produsul este definit în
+\texttt{domain.go}, iar pașii sunt apelați din \texttt{service.go} și \texttt{requests.go}.
+
+\subsection{Realizare}
+Rolurile sunt prezentate în tabelul~\ref{tbl:builder}. Interfața \textit{Builder} lipsește intenționat: există un singur
+produs, deci ar avea o singură implementare.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Builder}\label{tbl:builder}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    ConcreteBuilder & \texttt{CarListingBuilder} \\ \hline
+    Product & \texttt{CarListing}: anunțul generic și automobilul \\ \hline
+    Director & \texttt{vehicle.Service}, care apelează pașii pentru formular și pentru completarea după VIN \\ \hline
+  \end{tabular}
+\end{table}
+
+Fiecare pas reține o valoare și returnează constructorul, astfel încât apelurile pot fi înlănțuite în orice ordine. Validarea are loc
+doar în \texttt{Build}, singura metodă care finalizează produsul (listingul~\ref{lst:builder}).
+
+\begin{lstlisting}[caption={Un pas al constructorului și finalizarea anunțului},label={lst:builder}]
+func (b *CarListingBuilder) Year(year int) *CarListingBuilder {
+	b.car.Year = year
+	return b
+}
+
+func (b *CarListingBuilder) Build() (CarListing, error) {
+	errs := ValidationError{}
+	car := b.checkCar(errs) // a cleaned copy; b is not changed
+	core := b.core // copy
+	core.Title = strings.TrimSpace(
+		fmt.Sprintf("%d %s %s", car.Year, car.Make, car.Model))
+	if id, ok := b.bodyCategory(car.Body); ok {
+		core.CategoryID = id
+	} else {
+		errs["body"] = "must be a body type under Cars"
+	}
+	// ... the proposed schedule must start in the future
+	listing, err := catalog.NewListing(b.listingType, core, b.prices)
+	// ... the catalog's field errors are merged into errs
+	if err := errs.orNil(); err != nil {
+		return CarListing{}, err
+	}
+	return CarListing{Listing: listing, Car: car}, nil
+}
+\end{lstlisting}
+
+\texttt{Build} derivă titlul din datele mașinii, găsește categoria după tipul caroseriei și cere fabricii din
+\texttt{catalog} anunțul generic. Erorile mașinii și ale anunțului sunt reunite într-un singur răspuns, cu numele
+câmpurilor din formular. Constructorul nu este modificat, deci vânzătorul corectează un câmp, iar \texttt{Build} poate fi
+apelat din nou.
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:builder} include și cele două șabloane pe care constructorul le folosește: arborele de categorii
+(\textit{Composite}) și fabrica de anunțuri (\textit{Factory Method}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.73\linewidth]{patterns/builder}
+  \caption{Builder: construirea unui anunț auto}\label{fig:builder}
+\end{figure}
+
+Directorul cunoaște ordinea pașilor, dar nu și regulile de validare, care rămân în constructor.
+
+\subsection{Testare}
+Testele se află în \texttt{builder\_test.go}:
+\begin{itemize}
+  \item \texttt{TestBuildValidCarListing}: toți pașii produc un anunț complet, cu titlu și categorie derivate;
+  \item \texttt{TestBuildCollectsAllErrors}: un constructor gol raportează simultan toate cele 15 câmpuri greșite;
+  \item \texttt{TestBuildLeavesBuilderUnchanged}: după corectarea unui câmp, construirea poate fi reluată;
+  \item \texttt{TestBuildPerListingType}: fiecare tip de licitație dă produsul său.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{un constructor cu mulți parametri}: argumentele de același tip pot fi inversate fără ca programul să semnaleze;
+  \item \textbf{o structură cu metoda \texttt{Validate}}: validarea poate fi uitată, iar titlul și categoria ar trebui calculate
+    de fiecare apelant;
+  \item \textbf{opțiunile funcționale}, frecvente în Go: sunt potrivite pentru valori opționale, dar aici aproape toate câmpurile
+    sunt obligatorii.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Prototype}
-% catalog: Listing.Clone().
-De completat.
+
+\subsection{Problema}
+O mașină nevândută este de obicei relistată cu aceleași date, prețuri și fotografii, dar cu o altă perioadă. Codul care
+relistează are doar interfața \texttt{Listing}: nu știe și nu trebuie să știe ce tip de licitație copiază. Copia trebuie să
+fie și independentă, deoarece anunțul vechi și pagina lui se păstrează.
+
+\subsection{Localizare}
+Metodele \texttt{Clone} și funcția \texttt{CloneForRelist} se află în \path{backend/internal/catalog/listing.go}. Clientul
+este \texttt{Service.Relist}, din \path{backend/internal/vehicle/service.go}.
+
+\subsection{Realizare}
+Tabelul~\ref{tbl:prototype} prezintă rolurile. Metoda de clonare face parte din aceeași interfață \texttt{Listing} care este
+produsul fabricii.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Prototype}\label{tbl:prototype}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Prototype & Interfața \texttt{catalog.Listing}, prin metoda \texttt{Clone} \\ \hline
+    ConcretePrototype & \texttt{EnglishAuction}, \texttt{ReserveAuction}, \texttt{BuyItNow} \\ \hline
+    Client & \texttt{vehicle.Service.Relist}, prin \texttt{CloneForRelist} \\ \hline
+  \end{tabular}
+\end{table}
+
+Toate câmpurile sunt valori, fără pointeri, liste sau dicționare, deci copierea structurii este o copie completă. După clonare,
+\texttt{CloneForRelist} șterge ceea ce aparținea anunțului vechi (listingul~\ref{lst:prototype}).
+
+\Needspace{17\baselineskip}
+\begin{lstlisting}[caption={Clonarea unui anunț pentru relistare},label={lst:prototype}]
+func (a *ReserveAuction) Clone() Listing { c := *a; return &c }
+
+func CloneForRelist(l Listing) Listing {
+	c := l.Clone()
+	core := c.Core()
+	core.ID, core.CreatedAt = "", time.Time{}
+	core.Status, core.RejectionReason = StatusDraft, ""
+	core.Schedule = Schedule{}
+	c.setCore(core)
+	return c
+}
+\end{lstlisting}
+
+Clona este salvată ca ciornă, iar fișierele foto sunt copiate separat, astfel încât ștergerea unei fotografii noi să nu o
+afecteze pe cea veche. Apoi licitația veche trece în starea \textit{Relisted}. Dacă licitația nu poate fi relistată, ciorna
+este ștearsă.
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:prototype} arată drumul de la serviciu la prototipurile concrete.
+Serviciul nu depinde de niciun tip concret, deci un nou tip de licitație devine relistabil prin simpla implementare a metodei
+\texttt{Clone}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.6\linewidth]{patterns/prototype}
+  \caption{Prototype: relistarea unei mașini nevândute}\label{fig:prototype}
+\end{figure}
+
+\subsection{Testare}
+Șablonul este verificat de două teste:
+\begin{itemize}
+  \item \texttt{TestCloneForRelist} (\texttt{prototype\_test.go}): clona păstrează tipul și prețurile, este o ciornă nouă, iar
+    modificarea ei nu schimbă originalul;
+  \item \texttt{TestRelist} (\texttt{relist\_test.go}): mașina, prețurile și fotografiile sunt copiate, iar ciorna dispare dacă
+    relistarea este refuzată.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{recrearea prin fabrică}: funcționează astăzi, dar ar pierde în tăcere orice informație care nu face parte din
+    prețuri sau din datele comune;
+  \item \textbf{un \texttt{switch} după tip}: ar muta cunoașterea tipurilor în modulul \texttt{vehicle};
+  \item \textbf{copierea rândurilor în SQL}: ar ascunde într-o interogare regulile despre ce se păstrează și ar ignora
+    fișierele foto.
+\end{itemize}
