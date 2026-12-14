@@ -8,4 +8,15 @@ conține introducere, nouă capitole (Cerințe, Atribute de calitate și scenari
 
 \keywords{arhitectură software, monolit modular, arhitectură bazată pe evenimente, licitații online, timp real}
 
-De completat.
+Lucrarea are ca scop proiectarea și evaluarea arhitecturii unei platforme de licitații auto pentru piața din Republica
+Moldova. Problema principală este desfășurarea corectă și în timp real a licitațiilor, inclusiv atunci când mai mulți
+cumpărători oferă simultan sau când serverul repornește înaintea încheierii.
+
+Sunt definite șase scenarii de calitate și sunt comparate patru stiluri arhitecturale, dintre care este ales monolitul modular
+orientat pe evenimente. Arhitectura este descrisă cu modelul C4, iar deciziile sunt justificate prin 16 înregistrări ADR.
+Implementarea cuprinde un server Go, o aplicație web React și o bază de date PostgreSQL.
+
+Evaluarea, bazată pe teste automate și pe rularea locală a construcției de producție, arată că scenariile de
+consistență, recuperare după repornire și protecție a datelor sunt îndeplinite. Celelalte trei sunt îndeplinite parțial,
+deoarece cer măsurători sub încărcare, teste cu utilizatori și o a doua categorie de bunuri. Sunt prezentate și
+compromisurile, riscurile și pașii necesari pentru scalare.

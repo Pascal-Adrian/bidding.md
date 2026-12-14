@@ -1,7 +1,145 @@
+% Source of truth: docs/architecture.md §2, docs/adr/. The results below were obtained on
+% 14.12.2026: go test -race ./... on a fresh database, make test-e2e-stack, and
+% docker-compose.prod.yml started from the image built on 11.12.2026.
 \chapter{EVALUARE}
+\label{ch:evaluare}
+
+\section{Metoda}
+Evaluarea pornește de la scenariile din capitolul~\ref{ch:atribute} și compară măsura cerută cu dovada existentă. Au fost
+folosite trei surse, rulate la 14 decembrie 2026, pe o singură mașină:
+\begin{itemize}
+  \item testele serverului, cu detectorul de accesări concurente și o bază PostgreSQL nouă: toate au trecut;
+  \item fluxul complet în browser, de la înregistrare la câștigarea licitației: a trecut pe telefon și pe calculator;
+  \item construcția de producție, pornită local în spatele Caddy, din imaginea construită la 11 decembrie.
+\end{itemize}
+
+Nu au fost efectuate teste de încărcare, teste cu utilizatori reali și nici un audit extern de securitate. Acolo unde
+lipsa lor contează, scenariul este considerat îndeplinit doar parțial.
 
 \section{Evaluarea scenariilor de calitate}
-De completat.
+Tabelul~\ref{tbl:evaluare} rezumă rezultatul pentru fiecare scenariu.
 
-\section{Riscuri și compromisuri}
-De completat.
+\begin{table}[H]
+  \caption{Rezultatul scenariilor de calitate}\label{tbl:evaluare}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{3.3cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.3cm+2.4cm}}|p{2.4cm}|}
+    \hline
+    \textbf{Scenariu} & \textbf{Ce a fost demonstrat} & \textbf{Rezultat} \\ \hline
+    S1. Oferte simultane & La 50 de oferte simultane, fiecare ofertă acceptată respectă pasul minim, iar ofertele coincid
+      cu jurnalul și cu reluarea lui. & Îndeplinit \\ \hline
+    S2. Latența ofertelor & Actualizarea ajunge la browser, iar un client lent este deconectat fără a-i întârzia pe
+      ceilalți. Pragul de o secundă nu a fost măsurat. & Parțial \\ \hline
+    S3. Repornirea & Termenele depășite sunt tratate la prima verificare, iar o tranziție eșuată este reluată. & Îndeplinit \\ \hline
+    S4. Date private & Accesul străin este refuzat, dreptul retras produce efect, iar contactele apar după plata
+      comisionului. & Îndeplinit \\ \hline
+    S5. Ofertă de pe telefon & Fluxul complet funcționează pe ecranul de telefon. Ușurința de folosire nu a fost
+      verificată cu utilizatori. & Parțial \\ \hline
+    S6. O categorie nouă & \texttt{catalog}, \texttt{auction} și \texttt{bidding} nu depind de \texttt{vehicle}. Nicio a
+      doua categorie nu a fost construită. & Parțial \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsection{Consistența (S1)}
+Scenariul cu prioritatea cea mai mare este și cel mai bine acoperit. Testul lansează cele 50 de oferte din conexiuni
+diferite la o bază de date reală, iar un al doilea test verifică întâlnirea dintre ultima ofertă și încheierea licitației.
+Dacă blocarea rândului este eliminată din interogare, testele ofertelor concurente eșuează, deci ele verifică mecanismul,
+nu doar rezultatul obișnuit.
+
+\subsection{Latența (S2)}
+Mecanismul este verificat, dar cifra nu: lipsește o măsurătoare cu sute de privitori conectați, inclusiv prin rețele
+mobile. În plus, după o întrerupere a conexiunii, pagina nu recitește licitația, deci poate
+afișa temporar un preț vechi. Un test de încărcare și această recitire sunt primele îmbunătățiri necesare.
+
+\subsection{Disponibilitatea (S3)}
+Repornirea nu pierde termenele licitațiilor. Nu același lucru este valabil pentru evenimentele aflate în memorie la o
+cădere bruscă. Cazul cel mai grav apare la aprobarea unui anunț: dacă evenimentul se pierde, anunțul rămâne aprobat, dar
+fără licitație, iar sistemul nu corectează singur situația.
+
+\subsection{Securitatea (S4)}
+Pe lângă teste, construcția de producție a fost verificată direct. Din 12 autentificări consecutive, primele 10 au
+primit răspunsul 401, iar următoarele 429, deși fiecare cerere declara altă adresă în \texttt{X-Forwarded-For}. Rutele
+auxiliare de dezvoltare răspund cu 404, iar serverul nu poate fi accesat ocolind Caddy.
+
+\subsection{Utilizabilitatea și extensibilitatea (S5, S6)}
+Ambele scenarii sunt susținute de structura sistemului, dar nu de experiență. Testele automate arată că o ofertă poate fi
+plasată de pe telefon, nu și că un cumpărător neinstruit o face fără ezitare. La fel, lipsa dependențelor față de
+\texttt{vehicle} arată că o categorie nouă este posibilă, dar costul ei real se va vedea abia la prima construită.
+
+\section{Compromisuri}
+Fiecare decizie importantă a favorizat un atribut în dauna altuia. Tabelul~\ref{tbl:compromisuri} le prezintă pe cele cu
+efect asupra scenariilor.
+
+\begin{table}[H]
+  \caption{Compromisurile arhitecturale}\label{tbl:compromisuri}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{4.2cm}|>{\RaggedRight\arraybackslash}p{5.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{4.2cm+5.2cm}}|}
+    \hline
+    \textbf{Decizie} & \textbf{Câștig} & \textbf{Cost} \\ \hline
+    Un singur proces & Tranzacții locale, operare simplă & Un singur punct de defectare \\ \hline
+    Blocarea rândului licitației & Oferte corecte, ușor de demonstrat & Ofertele pentru aceeași mașină așteaptă pe rând \\ \hline
+    Magistrală în memorie & Fără infrastructură, latență mică & Evenimentele se pot pierde la o cădere \\ \hline
+    Sesiuni în baza de date & Anulare imediată & O interogare la fiecare cerere autentificată \\ \hline
+    Citirea tabelelor altor module & Ecrane rapide, fără date duplicate & Schema devine comună și îngreunează separarea \\ \hline
+    Conversia valutei în browser & Ofertele live nu cer calcule pe server & Aceeași regulă, scrisă în Go și în TypeScript \\ \hline
+  \end{tabular}
+\end{table}
+
+Primele trei compromisuri se susțin reciproc: un singur proces face posibile atât tranzacția locală, cât și magistrala din
+memorie. Renunțarea la el le-ar afecta pe toate, motiv pentru care scalarea este planificată în pași.
+
+\section{Riscuri}
+Riscurile din tabelul~\ref{tbl:riscuri} sunt ordonate după importanță. Probabilitatea și impactul reprezintă evaluarea
+autorului, pe scara ridicat (R), mediu (M), scăzut (S).
+
+\begin{table}[H]
+  \caption{Riscurile identificate}\label{tbl:riscuri}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{5.8cm}|p{1.2cm}|p{1.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{4}{5.8cm+1.2cm+1.2cm}}|}
+    \hline
+    \textbf{Risc} & \textbf{Prob.} & \textbf{Impact} & \textbf{Măsură} \\ \hline
+    Pierderea datelor, în lipsa copiilor de siguranță & M & R & Copii externe, obligatorii înaintea lansării. \\ \hline
+    Anunț aprobat fără licitație, după pierderea evenimentului & S & R & Crearea licitației în tranzacția aprobării sau o
+      verificare periodică. \\ \hline
+    Căderea procesului în ultimele minute ale unei licitații & S & R & Termenele se recuperează, dar în acest timp nu se
+      poate licita; prelungirea manuală ar fi utilă. \\ \hline
+    Încărcare mai mare decât cea presupusă & M & M & Test de încărcare și metrici înaintea lansării. \\ \hline
+    Diferențe între furnizorii reali și cei simulați & R & M & Adaptoare izolate și teste comune tuturor
+      furnizorilor. \\ \hline
+    Slăbirea limitelor dintre module & M & M & Revizuirea codului; o verificare automată a importurilor. \\ \hline
+    Curs valutar fix la filtrarea după preț & R & S & Trecerea la cursul oficial, cu recalcularea prețurilor. \\ \hline
+  \end{tabular}
+\end{table}
+
+\section{Sumarul deciziilor de arhitectură}
+Fiecare decizie este înregistrată împreună cu alternativele respinse.
+Tabelul~\ref{tbl:adr-sumar} le enumeră pe toate; toate sunt acceptate.
+
+% Keep in sync with docs/adr/.
+\begin{longtable}{|p{1.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{1.2cm+5.8cm}}|>{\RaggedRight\arraybackslash}p{5.8cm}|}
+  \longtablecaption{Sumarul înregistrărilor ADR}\label{tbl:adr-sumar}\\
+  \hline
+  \textbf{ADR} & \textbf{Decizia} & \textbf{Efectul principal} \\ \hline
+\endfirsthead
+  \tablecontinuation{3}
+  \hline
+  \textbf{ADR} & \textbf{Decizia} & \textbf{Efectul principal} \\ \hline
+\endhead
+  0001 & Căutarea citește direct tabelele altor module. & Performanță, fără date duplicate \\ \hline
+  0002 & Licitația începe la starea \textit{Scheduled}; verificarea anunțului rămâne în \texttt{catalog}. & Responsabilități
+    separate \\ \hline
+  0003 & Planificator cu verificare în baza de date și temporizatoare. & Disponibilitate (S3) \\ \hline
+  0004 & Comenzile de licitare sunt păstrate într-un jurnal. & Istoric verificabil \\ \hline
+  0005 & Rândul licitației este blocat la fiecare modificare. & Consistență (S1) \\ \hline
+  0006 & Actualizările în timp real folosesc WebSocket. & Latență (S2) \\ \hline
+  0007 & Cursul BNM este reținut, iar conversia are loc în browser. & Independență de serviciul BNM \\ \hline
+  0008 & Contactele apar după plata comisionului, iar vânzarea este confirmată de ambele părți. & Confidențialitate (S4) \\ \hline
+  0009 & Negocierea, renunțarea și a doua șansă sunt stări ale licitației. & Reguli complete după licitație \\ \hline
+  0010 & Fiecare tranzacție are un fir de mesaje, vizibil moderatorilor. & Confidențialitate și moderare (S4) \\ \hline
+  0011 & O singură aplicație web, într-un spațiu de lucru pnpm. & Extensibilitate (S6) \\ \hline
+  0012 & Ștergerea unui cont îl anonimizează și este refuzată cât timp are obligații. & Istoricul vânzărilor rămâne
+    valid \\ \hline
+  0013 & Serverul Go livrează aplicația web și metadatele paginilor. & Vizibilitate în căutare, fără SSR \\ \hline
+  0014 & Administrarea citește date și înregistrează evenimentele. & Trasabilitate \\ \hline
+  0015 & Construcția de producție rulează local, fără instalare publică. & Cost redus, topologie verificabilă \\ \hline
+  0016 & Stilul general este monolitul modular orientat pe evenimente. & Cadrul tuturor celorlalte decizii \\ \hline
+\end{longtable}
+
+Evaluarea arată că arhitectura asigură prioritatea principală, corectitudinea ofertelor. Limitele țin mai ales de operare:
+măsurători, copii de siguranță și recuperarea evenimentelor.

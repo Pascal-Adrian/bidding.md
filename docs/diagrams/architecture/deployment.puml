@@ -1,70 +1,50 @@
 @startuml deployment
-' Production topology of bidding.md (docs/architecture.md §9, ADR 0013, ADR 0015).
-' What docker-compose.prod.yml runs today on localhost, plus what a live deployment adds
-' (marked "not done"): the domain, the TLS certificate, a real SMTP relay and backups.
-' The system is deployment-ready but not deployed.
+' Target production topology of bidding.md (docs/architecture.md §9, ADR 0013, ADR 0015), sized
+' for an A4 page. White: what docker-compose.prod.yml runs today on localhost. Dashed grey
+' (<<not done>>): what a live deployment adds. The system is not deployed.
 skinparam shadowing false
-skinparam defaultFontName Helvetica
-skinparam node {
-  BackgroundColor<<not done>> #F4F4F4
-  BorderColor<<not done>> #999999
-  FontColor<<not done>> #777777
+skinparam defaultFontSize 14
+skinparam nodesep 35
+skinparam ranksep 45
+skinparam ArrowColor #555555
+skinparam databaseBackgroundColor white
+skinparam storageBackgroundColor white
+skinparam rectangle {
+  BackgroundColor white
+  BackgroundColor<<not done>> #E4E4E4
+  BorderColor<<not done>> #888888
+  BorderStyle<<not done>> dashed
+  FontColor<<not done>> #555555
 }
-skinparam database {
-  BackgroundColor<<not done>> #F4F4F4
-  BorderColor<<not done>> #999999
-  FontColor<<not done>> #777777
-}
-left to right direction
+hide stereotype
 
-title Deployment — production build (docker-compose.prod.yml)
+rectangle "Browsers, crawlers" as visitor
+rectangle "DNS + TLS certificate\n(not done)" <<not done>> as dns
 
-actor "Visitor\n(browser: phone · tablet · desktop)" as visitor
-node "Crawler / link preview\n(no JavaScript)" as crawler
-
-node "Docker host (one VM)\nproject bidding-prod" as host {
-  node "caddy\n«container» caddy:2.11.9\nport 80 (localhost); 443 + TLS when deployed" as caddy {
-    artifact "deploy/Caddyfile\nreverse_proxy backend:8080\nencode zstd gzip" as caddyfile
-  }
-
-  node "backend\n«container» distroless/static, non-root\nimage built from deploy/Dockerfile" as backend {
-    artifact "/api\nGo modular monolith\nAPP_ENV=production" as api
-    artifact "/web\nbuilt SPA (apps/auto/dist)\nmeta tags per auction" as web
-  }
-
-  node "migrate\n«container, one-shot»\nsame image, /migrate" as migrate
-
-  database "postgres\n«container» postgres:16.16-alpine" as postgres
-  node "mailpit\n«container» stands in for SMTP" as mailpit
-
-  folder "volume media\n/data/media (photos)" as media
-  folder "volume pgdata" as pgdata
+node "Docker host (one machine)" as host {
+  rectangle "**caddy** (2.11.9)\nthe only way in" as caddy
+  rectangle "**backend** (distroless, non-root)\n/api: Go modular monolith\n/web: built SPA" as backend
+  rectangle "**migrate** (one-shot)\nsame image" as migrate
+  database "**postgres** 16.16" as postgres
+  rectangle "**mailpit**\nstands in for SMTP" as mailpit
+  storage "volume\nmedia" as media
+  storage "volume\npgdata" as pgdata
 }
 
-node "SMTP relay" <<not done>> as smtp
-node "Backups\n(pg_dump + media, off-site)" <<not done>> as backups
-node "DNS auto.bidding.md\n+ Let's Encrypt (Caddy ACME)" <<not done>> as dns
-node "BNM\nofficial exchange rates (XML)" as bnm
+rectangle "BNM\nexchange rates" as bnm
+rectangle "SMTP relay\n(not done)" <<not done>> as smtp
+rectangle "Off-site backups\n(not done)" <<not done>> as backups
 
-visitor --> caddy : HTTP(S)\n/ · /api · /ws (WebSocket) · /media
-crawler --> caddy : HTTP(S)\n/auctions/{id} · sitemap.xml
-dns ..> caddy : when deployed
-caddy --> backend : HTTP :8080, network edge\nX-Forwarded-For (TRUSTED_PROXIES)
-api --> web : serves (ADR 0013)
-api --> postgres : pgx pool :5432\nnetwork data (internal)
-migrate --> postgres : goose, embedded migrations\n(runs before backend)
-api --> mailpit : SMTP :1025
-api ..> smtp : when deployed
-api --> bnm : HTTPS (cached 1 h)
+visitor --> caddy : HTTP, /ws
+dns ..> caddy
+caddy --> backend : network edge, :8080
+backend --> bnm : HTTPS
+backend --> postgres : network data
+backend --> mailpit : SMTP
 backend --> media
+migrate --> postgres : before backend
 postgres --> pgdata
-backups ..> pgdata : when deployed
-backups ..> media : when deployed
-
-note bottom of backend
-  One instance while photos are on local disk and the
-  event bus is in-process. Scaling path (§9): S3 storage,
-  NATS instead of the in-process bus, modules split into
-  services, apps/market behind the same Caddy.
-end note
+mailpit ..> smtp : replaced by
+media ..> backups
+pgdata ..> backups
 @enduml

@@ -242,6 +242,8 @@
 \RequirePackage{makecell}     % For line breaks inside cells
 \RequirePackage{booktabs}     % For professional-looking horizontal lines
 \RequirePackage{ragged2e}
+% Code names in narrow columns can't be hyphenated, so a line may end early without a warning
+\setlength{\RaggedRightRightskip}{0pt plus 1fil}
 \RequirePackage{longtable}    % Tables that continue over several pages
 
 % 11pt font, single line spacing (overriding the document's 1.5 spacing) inside tables
@@ -387,6 +389,7 @@
 % (the count still starts at 1 on the first page).
 \newcommand{\utmfrontmatter}{%
   \pagenumbering{gobble}%
+  \hypersetup{pageanchor=false}% unnumbered pages would all get the same PDF anchor
 }
 
 
@@ -394,6 +397,7 @@
 % page numbers, continuing the count instead of restarting it.
 \newcommand{\utmmainmatter}{%
   \renewcommand{\thepage}{\arabic{page}}%
+  \hypersetup{pageanchor=true}%
 }
 
 

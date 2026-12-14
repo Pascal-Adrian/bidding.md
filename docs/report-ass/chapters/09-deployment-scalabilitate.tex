@@ -1,13 +1,123 @@
+% Source of truth: docs/architecture.md §9, ADR 0015, docker-compose.prod.yml, deploy/, .github/workflows/ci.yml.
 \chapter{DEPLOYMENT ȘI SCALABILITATE}
+\label{ch:deployment}
 
 \section{Mediul de dezvoltare}
-% docker-compose: Postgres, Mailpit, backend, web.
-De completat.
+Dezvoltarea are loc pe o singură mașină, cu Docker Compose. Comanda \texttt{make dev} pornește PostgreSQL, un server
+de e-mail de test, serverul Go și aplicația web cu reîncărcare automată. Comanda \texttt{make seed} adaugă date
+demonstrative: conturi, anunțuri cu fotografii și licitații aflate în etape diferite.
 
-\section{Producție}
-% Caddy ca reverse proxy, diagrama de deployment.
-De completat.
+Versiunile imaginilor și ale bibliotecilor sunt fixate exact, iar comenzile proiectului nu instalează dependențe. Astfel,
+același cod produce același rezultat pe orice mașină.
+
+\section{Construcția de producție}
+Varianta de producție este descrisă în repository și pornește cu \texttt{make prod-up}.
+Figura~\ref{fig:deployment} arată topologia țintă: cu alb, ceea ce rulează astăzi local, iar cu gri întrerupt, ceea ce ar
+adăuga o instalare publică.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.7\linewidth]{architecture/deployment}
+  \caption{Diagrama de deployment a topologiei țintă}\label{fig:deployment}
+\end{figure}
+
+\subsection{Imaginea serverului}
+Imaginea este construită în trei etape (\texttt{deploy/Dockerfile}):
+\begin{enumerate}
+  \item Node construiește aplicația web, cu versiunile din \texttt{pnpm-lock.yaml};
+  \item Go compilează două executabile statice, serverul și programul de migrare;
+  \item rezultatele sunt copiate într-o imagine \textit{distroless}, fără shell și fără manager de pachete, care rulează cu
+    un utilizator obișnuit, nu ca administrator.
+\end{enumerate}
+
+Imaginea finală are aproximativ 33~MB și conține atât API-ul, cât și aplicația web, deci cele două nu pot ajunge la
+versiuni diferite.
+
+\subsection{Pornirea și rețelele}
+Containerul \texttt{migrate} aplică migrările și se oprește; serverul pornește doar dacă acesta a reușit. Containerele
+folosesc două rețele separate:
+\begin{itemize}
+  \item \texttt{edge} leagă Caddy de server; adresele ei sunt singurele considerate de încredere pentru antetul
+    \texttt{X-Forwarded-For};
+  \item \texttt{data} leagă serverul de PostgreSQL și de serverul de e-mail și nu are acces la internet.
+\end{itemize}
+
+Caddy este singura intrare: serverul și baza de date nu au porturi publicate. El transmite toate căile către server,
+inclusiv conexiunile WebSocket, și comprimă răspunsurile. Modul de producție activează cookie-ul \texttt{Secure}, scrie
+jurnalul ca JSON și elimină rutele auxiliare de dezvoltare.
+
+\section{Integrarea continuă}
+La fiecare cerere de integrare și la fiecare modificare a ramurii principale, GitHub Actions rulează două sarcini
+independente:
+\begin{itemize}
+  \item \textbf{serverul}: verificarea modulelor, \texttt{go vet} și toate testele cu detectorul de accesări concurente, pe
+    o bază PostgreSQL reală;
+  \item \textbf{aplicația web}: instalarea exactă a dependențelor, ESLint, verificarea tipurilor și testele unitare.
+\end{itemize}
+
+Acțiunile folosite sunt fixate prin identificatorul commitului, nu prin etichetă, iar sarcinile au doar drept de citire a
+codului. Integrarea continuă nu construiește imaginea de producție și nu rulează testele Playwright; acestea se execută
+local. De asemenea, nu există livrare automată, deoarece nu există un server țintă.
+
+\section{De ce nu există o instalare publică}
+Decizia de a păstra varianta de producție local este înregistrată în ADR 0015 și are trei motive: proiectul nu are buget
+pentru server și domeniu, furnizorii de plăți și SMS sunt simulați, iar o platformă publică ar cere actualizări, copii de
+siguranță și supraveghere, pe care un proiect universitar nu le poate garanta.
+
+A fost respinsă și varianta de a descrie topologia doar pe hârtie, fiindcă nimic nu ar fi dovedit că funcționează.
+Rularea locală folosește aceleași imagini și aceleași setări ca o instalare reală, deci verifică migrările, livrarea aplicației
+web și trecerea prin proxy. Ea nu verifică însă comportamentul în rețeaua publică, certificatul TLS și funcționarea pe
+termen lung.
+
+\subsection{Ce ar adăuga o instalare reală}
+Trecerea la un server public înseamnă în principal configurare, nu cod nou. Pașii sunt prezentați în
+tabelul~\ref{tbl:instalare}.
+
+\begin{table}[H]
+  \caption{De la rularea locală la o instalare publică}\label{tbl:instalare}
+  \begin{tabular}{|p{3.2cm}|>{\RaggedRight\arraybackslash}p{5.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.2cm+5.2cm}}|}
+    \hline
+    \textbf{Element} & \textbf{Astăzi} & \textbf{Instalare publică} \\ \hline
+    Adresă & \texttt{localhost} & Domeniul \texttt{auto.bidding.md} și înregistrarea DNS \\ \hline
+    TLS & HTTP simplu & Certificat obținut și reînnoit de Caddy \\ \hline
+    Parole & Valori locale în fișierul Compose & Secrete păstrate în afara repository-ului \\ \hline
+    E-mail & Server de test & Furnizor SMTP, cu autentificare (necesită cod nou) \\ \hline
+    SMS și plăți & Simulate & Adaptoare reale și adrese publice pentru webhook \\ \hline
+    Date & Volume Docker & Copii de siguranță externe, cu restaurare verificată \\ \hline
+    Supraveghere & Jurnal și \texttt{/api/health} & Metrici, alerte și păstrarea jurnalelor \\ \hline
+    Livrare & Manuală & Construirea imaginii în CI și actualizare automată \\ \hline
+  \end{tabular}
+\end{table}
 
 \section{Scalabilitate}
-% Înlocuirea magistralei in-process cu NATS, stocare S3.
-De completat.
+Sistemul rulează astăzi într-o singură instanță. Aceasta nu poate fi pur și simplu multiplicată, deoarece păstrează în
+memorie magistrala de evenimente, conexiunile WebSocket și contoarele de frecvență, iar pe disc fotografiile. Capacitatea
+maximă nu a fost măsurată, deci pașii următori sunt un plan, în ordinea în care ar deveni necesari.
+
+\subsection{Pasul 1: o mașină mai puternică}
+Cea mai simplă creștere este verticală. PostgreSQL se mută pe un server propriu, iar căutarea, care doar citește, poate
+folosi o replică (ADR 0001). Arhitectura nu se schimbă.
+
+\subsection{Pasul 2: starea comună}
+Pentru mai multe instanțe, starea locală trebuie mutată în servicii comune: fotografiile într-un spațiu compatibil S3, prin
+aceeași interfață \texttt{Storage}, iar contoarele de frecvență într-un depozit partajat. Ofertele nu necesită modificări,
+deoarece corectitudinea lor depinde de blocarea rândului din baza de date, nu de memoria procesului. Și planificatorul
+poate rula în mai multe instanțe fără erori, dar ar repeta inutil aceleași verificări.
+
+\subsection{Pasul 3: NATS}
+Cu mai multe instanțe, o ofertă primită de una trebuie să ajungă la privitorii conectați la celelalte. Magistrala din
+memorie nu poate face acest lucru. Ea se află în spatele interfeței \texttt{eventbus.Bus}, deci poate primi o
+implementare cu NATS, un sistem de mesagerie separat.
+
+Înlocuirea nu este totuși transparentă. Evenimentele trebuie serializate, iar abonații se împart în două feluri: cei care
+trimit către browser au nevoie de eveniment în fiecare instanță, iar cei care scriu în baza de date trebuie să îl
+prelucreze o singură dată. Dacă evenimentele sunt păstrate și retrimise după o cădere, abonații trebuie să accepte și
+repetări.
+
+\subsection{Pasul 4: separarea în servicii}
+Un modul poate deveni serviciu separat atunci când are o încărcare sau un ritm de modificare propriu. Primul candidat
+este \texttt{notification}, care doar reacționează la evenimente. Modulele \texttt{auction} și \texttt{bidding} trebuie
+să rămână împreună, deoarece împart aceeași tranzacție.
+
+Separarea are și costuri pregătitoare: citirile din tabelele altor module ar trebui înlocuite cu apeluri sau cu copii ale
+datelor. De aceea, ea se justifică doar printr-o nevoie măsurată, nu prin principiu.

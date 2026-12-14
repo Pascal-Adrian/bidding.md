@@ -1,7 +1,54 @@
 \utmchapter{CONCLUZII}
 
+Lucrarea a urmărit proiectarea și realizarea unei platforme pe care proprietarii de automobile din Republica Moldova își pot
+vinde mașinile prin licitații online. Rezultatul este un sistem funcțional, care acoperă întregul parcurs: publicarea și
+verificarea anunțului, licitația în timp real, negocierea, mesageria și confirmarea vânzării.
+
 \section*{Rezultate}
-De completat.
+Arhitectura a fost construită pornind de la șase scenarii de calitate, nu de la tehnologii. Cel mai important dintre ele,
+corectitudinea ofertelor simultane, a orientat alegerea stilului: un monolit modular orientat pe evenimente, în care
+oferta, jurnalul și prelungirea licitației se salvează într-o singură tranzacție.
+
+Principalele rezultate sunt:
+\begin{itemize}
+  \item un server Go împărțit în module cu responsabilități clare, în care fiecare tabel este scris de un singur modul;
+  \item 26 de evenimente prin care modulele reacționează unele la altele fără a se cunoaște;
+  \item o aplicație web proiectată întâi pentru telefon, cu prețul și timpul rămas actualizate în timp real;
+  \item servicii externe izolate în spatele unor interfețe, deci ușor de înlocuit sau de simulat;
+  \item o construcție de producție verificată local și 16 decizii de arhitectură documentate.
+\end{itemize}
+
+Trei dintre cele șase scenarii sunt îndeplinite și demonstrate prin teste: consistența, recuperarea după repornire și
+protecția datelor private. Celelalte trei sunt îndeplinite parțial, deoarece cer măsurători, utilizatori sau o a doua
+categorie de bunuri.
+
+\section*{Concluzii asupra arhitecturii}
+Proiectul arată că un sistem cu cerințe de timp real nu are nevoie neapărat de servicii distribuite. Pentru o echipă mică, o
+bază de date cu tranzacții și un singur proces au rezolvat simplu problemele pe care o arhitectură distribuită le-ar fi
+complicat.
+
+Evenimentele s-au dovedit utile pentru reacții: jurnalul de administrare a fost adăugat fără modificarea modulelor care
+publică. Ele nu sunt însă potrivite pentru decizii. Validarea unei oferte a necesitat un apel direct, iar crearea
+licitației pe baza unui eveniment a introdus riscul ca acesta să se piardă. Alegerea între apel și eveniment trebuie deci
+făcută după consecința unui mesaj pierdut, nu după dorința de decuplare.
+
+Înregistrarea deciziilor păstrează și alternativele respinse, cu motivele lor, astfel încât o alegere poate fi reevaluată
+atunci când condițiile se schimbă.
+
+\section*{Limite}
+Platforma nu este instalată public și nu a fost folosită de cumpărători reali. Plățile, SMS-urile și decodarea VIN sunt
+simulate, notificările există doar în aplicație, iar comportamentul sub încărcare nu este cunoscut. Sistemul rulează într-o
+singură instanță, fără copii de siguranță automate.
 
 \section*{Direcții viitoare}
-De completat.
+Dezvoltarea poate continua în trei etape:
+\begin{enumerate}
+  \item \textbf{înaintea lansării}: crearea sigură a licitației la aprobare, recitirea licitației după reconectare, un test de
+    încărcare, metrici, copii de siguranță și furnizori reali;
+  \item \textbf{după lansare}: interfața în română și rusă, notificări prin e-mail, folosirea cursului oficial la filtrare;
+  \item \textbf{la creșterea numărului de utilizatori}: mai multe instanțe, NATS în locul magistralei din memorie și
+    marketplace-ul general, construit peste același nucleu.
+\end{enumerate}
+
+Niciuna dintre aceste etape nu cere rescrierea sistemului. Aceasta a fost și intenția arhitecturii: o soluție suficient de
+simplă pentru un MVP, dar cu limite alese astfel încât să poată crește.

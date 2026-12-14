@@ -35,7 +35,7 @@ Figura~\ref{fig:c4-container} arată containerele variantei de producție.
 Containerele și rolurile lor sunt:
 \begin{itemize}
   \item \textbf{aplicația web} rulează în browser și comunică cu serverul prin HTTP și WebSocket;
-  \item \textbf{Caddy} este singurul port publicat și redirecționează toate cererile către server;
+  \item \textbf{Caddy} este singurul punct de intrare și redirecționează toate cererile către server;
   \item \textbf{serverul Go} conține toată logica: API-ul, conexiunile WebSocket, magistrala de
     evenimente și planificatorul licitațiilor; tot el livrează aplicația web construită;
   \item \textbf{PostgreSQL} păstrează datele, iar \textbf{volumul de fotografii} fișierele încărcate;
