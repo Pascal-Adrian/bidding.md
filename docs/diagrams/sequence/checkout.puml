@@ -68,7 +68,7 @@ Seller -> SPA : "Confirm the handover here"
 SPA -> H : POST /api/orders/{id}/confirm
 H -> F : Confirm(order, seller)
 F -> DB : ConfirmSeller → both confirmed
-F -> Auc : Sell(auctionID)
+F -> Auc : Sell(auctionID, buyerID, price)
 Auc -> Auc : lock row, AwaitingCompletion → Sold
 Auc -> Bus : AuctionSold
 F -> DB : CompleteOrder

@@ -3,7 +3,7 @@
 ' products) and the families backend/internal/payment/{maib,paynet,mia}.
 ' Roles: AbstractFactory = payment.ProviderFactory, ConcreteFactory = maib/paynet/mia.Factory,
 ' AbstractProduct = payment.Processor / Refunder / WebhookVerifier, ConcreteProduct = the
-' Processor, Refunder and WebhookVerifier of each family, Client = the caller (checkout later).
+' Processor, Refunder and WebhookVerifier of each family, Client = checkout.CheckoutFacade.
 ' Paynet is drawn like MAIB and MIA; its products are left out to keep the diagram readable.
 ' Go → UML: interface → «interface», struct → class, field of another struct type → association.
 skinparam classAttributeIconSize 0
@@ -33,7 +33,10 @@ package payment {
   }
 }
 
-class "checkout (planned)" as Caller <<Client>>
+class "checkout.CheckoutFacade" as Caller <<Client>> {
+  +PayFee(…) : Processor
+  +HandleWebhook(…) : WebhookVerifier, Refunder
+}
 
 package maib {
   class "Factory" as MaibFactory <<ConcreteFactory>> {

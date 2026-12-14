@@ -1,7 +1,7 @@
 @startuml facade
 ' Facade pattern in bidding.md: backend/internal/checkout/facade.go.
-' Roles: Facade = checkout.CheckoutFacade; Clients = checkout.Handler (HTTP) and the AuctionWon
-' subscriber (events.go); Subsystem classes = checkout.Repository (orders), catalog's fee
+' Roles: Facade = checkout.CheckoutFacade; Clients = checkout.Handler (HTTP) and the event
+' subscriber (events.go: AuctionWon, BuyerBackedOut, AuctionUnsold); Subsystem classes = checkout.Repository (orders), catalog's fee
 ' Strategy (FeeCalculator), money.Converter, payment.Providers (Abstract Factory) and
 ' auction.Service (State). The facade reaches them through small interfaces it owns.
 ' Go → UML: interface → «interface», struct → class, field of another struct type → association.
@@ -16,7 +16,7 @@ package checkout {
     +Order() / PayFee() / SetStep()
     +Confirm() / BackOut() / Webhook()
   }
-  class "Subscribe (AuctionWon)" as Sub <<Client>> <<events.go>>
+  class "Subscribe\n(AuctionWon → Start;\nBuyerBackedOut, AuctionUnsold → cancel)" as Sub <<Client>> <<events.go>>
   class CheckoutFacade <<Facade>> {
     +Start(ctx, e auction.AuctionWon) (Order, error)
     +Order(ctx, auctionID, userID) (View, error)
@@ -34,7 +34,7 @@ package checkout {
     +Convert(ctx, m, to) (money.Money, error)
   }
   interface Sales <<interface>> {
-    +Sell(ctx, auctionID) error
+    +Sell(ctx, auctionID, buyerID, price) error
     +BuyerBackOut(ctx, auctionID, buyerID) error
   }
 }

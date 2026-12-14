@@ -258,7 +258,9 @@ make docs-clean   # remove LaTeX build directories
 ```
 
 Requirements: Docker with `plantuml/plantuml:1.2026.10` pulled, and a local TeX Live with
-`latexmk` and LuaLaTeX (packages: babel-romanian, fontspec, listings, beamer, hyperref). To build
+`latexmk`, LuaLaTeX and `biber` (packages: babel-romanian, fontspec, listings, biblatex-ieee, titlesec,
+tocloft, beamer, hyperref). Both reports use `docs/shared/utm_report.cls`, the UTM report template
+adapted to Romanian and Go listings; sources to cite go in `docs/shared/references.bib`. To build
 in a container instead, override `LATEXMK`, e.g.
 `make reports LATEXMK='docker run --rm -u $$(id -u):$$(id -g) -v $(CURDIR)/docs:$(CURDIR)/docs -w $$PWD texlive/texlive:TL2025-historic latexmk'`
 (`$$` makes make pass `$` through to the shell; `docs/` is mounted at the same path inside the

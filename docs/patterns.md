@@ -66,8 +66,8 @@ sell to the highest bidder. A **reserve auction** also needs a hidden reserve ab
 price, and sells only if the high bid reaches it (otherwise: negotiation). A **Buy-It-Now**
 auction has a start price and a public buy-now price above it: until the first bid a buyer can
 pay it and end the auction at once. It never has a reserve, because the public buy-now price
-would cap the hidden reserve and give it away, so the seller picks one or the other. Whoever creates a listing (the sell form today,
-relisting and seller templates later, and the repository every time it loads a row) should ask
+would cap the hidden reserve and give it away, so the seller picks one or the other. Whoever creates a listing (the sell
+form through the builder, and the repository every time it loads a row) should ask
 for "a listing of type X with these prices" and get back an object that already knows its rules,
 without a `switch type` in each of those places.
 
@@ -360,8 +360,8 @@ func (b *CarListingBuilder) Build() (CarListing, error) {
 
 The seller's proposed auction window is one more step, `Schedule(catalog.Schedule)`. `Build`
 checks that it starts in the future (`catalog.CheckScheduleStart`, with the builder's clock),
-and the catalog factory checks its shape (both times or neither, 1–14 days, none on
-buy-it-now). The shape check is in the factory because the repository rebuilds stored rows
+and the catalog factory checks its shape (both times or neither, 1–14 days; the same for
+every sale type). The shape check is in the factory because the repository rebuilds stored rows
 through it. The future-start check is not: a stored auction's start does pass.
 
 The rules checked in `Build`: make 1–40 and model 1–60 characters; year 1950 to next year
@@ -415,7 +415,7 @@ sell form would be slow and error-prone. The code that relists only holds a `cat
 interface: it doesn't know whether the listing is an `EnglishAuction`, a `ReserveAuction` or a
 `BuyItNow`, and it shouldn't switch on the type to rebuild it (each new listing type would need
 another case). The copy must also be independent: editing the new draft must never change the
-sold-out listing whose page and history stay.
+unsold listing, whose page and history stay.
 
 **Where:** `backend/internal/catalog/listing.go` (`Listing.Clone`, `CloneForRelist`, the three
 concrete `Clone` methods); `backend/internal/vehicle/domain.go` (`CarListing.CloneForRelist`);
@@ -770,11 +770,11 @@ body types; needs `DATABASE_URL`).
 ## Decorator (HTTP middleware) — Structural
 **Problem:** every request needs the same cross-cutting work: an ID to match a user's bug report
 to the logs, the client IP, one structured log line, protection against a panicking handler
-taking down the response, browser security headers, and (later) CORS for extra origins. Copying
-that into each handler (health today, auctions and bids tomorrow) would mix it with business
+taking down the response, browser security headers, and CORS for extra origins when configured.
+Copying that into each handler (auctions, bids, messages…) would mix it with business
 code and be easy to forget. It must be added around any handler without changing it, in a
 chosen order, and each concern must be switchable on its own (CORS is off unless origins are
-configured; the timeout applies to `/api` but never to `/ws`).
+configured; the timeout is longer for photo uploads and never applies to `/ws`).
 
 **Where:** `backend/cmd/api/routes.go` (`newRouter`, `corsMiddleware`: the chain);
 `backend/internal/platform/httpx/middleware.go` (`SecurityHeaders`, `ExposeRequestID`: our own
@@ -827,8 +827,11 @@ if len(cfg.CORSAllowedOrigins) > 0 {
     r.Use(corsMiddleware(cfg.CORSAllowedOrigins))      // 6. before routing: preflight ≠ 405
 }
 r.Route("/api", func(r chi.Router) {
-    r.Use(middleware.Timeout(10 * time.Second))        // 7. only /api, never /ws
-    // routes…
+    r.Group(func(r chi.Router) {
+        r.Use(middleware.Timeout(apiTimeout))          // 7. 10 s; never on /ws
+        // routes…
+    })
+    // photo and avatar uploads: their own group with Timeout(catalog.UploadTimeout)
 })
 // = RequestID(ClientIP(httplog(ExposeRequestID(SecurityHeaders(CORS(router → Timeout(route)))))))
 ```
@@ -858,7 +861,7 @@ the same ID, which proves the order); `TestRequestIDFromProxy` (an ID from Caddy
   methods, so the base can't call back into the handler that embeds it. That would need Template
   Method, which this project rules out.
 - *One big middleware doing everything*: fewer layers, but every concern is tied to the others
-  and can't be reordered, reused or switched off (CORS only with origins, Timeout only on `/api`).
+  and can't be reordered, reused or switched off (CORS only with origins, a longer Timeout for uploads, none on `/ws`).
 - *Writing our own request ID / logging / recovery / CORS*: possible with the standard library,
   but chi and go-chi ship tested versions (chi's `RealIP` is a warning: it is deprecated as
   IP-spoofable, so choosing a decorator still takes care). We write our own only where no
@@ -1193,8 +1196,8 @@ against a fake BNM server).
 
 ## Observer — Behavioral
 **Problem:** many parts of bidding.md must react when something happens in another module. When a
-bid is placed, the outbid user gets an email and an in-app notification, every browser watching
-the auction gets the new price over WebSocket, and later search and audit update too. If
+bid is placed, the outbid user gets an in-app notification (an email is planned), every browser
+watching the auction gets the new price over WebSocket, and the moderators' event log records it. If
 `bidding` called each of them directly it would import `notification`, `ws`, `audit`… — the
 modular monolith forbids modules importing each other, and every new listener would mean editing
 the publisher. The publisher must not know who is listening, and a slow listener (sending email)
@@ -1244,10 +1247,21 @@ subscriber receives its concrete struct with no type assertion, and the event na
 
 ```go
 // Notify (Subject side): queue e for every handler of e.EventName(), don't wait for them.
+// First every queue with room, then wait for the full ones, so a slow subscriber never holds
+// up the ones after it in the list.
 d := delivery{ctx: context.WithoutCancel(ctx), event: e}
+var full []*subscription
 for _, s := range subs {
     select {
     case s.queue <- d: // buffered channel, drained by the subscription's goroutine
+    default:
+        if s.dropWhenFull { … continue } // SubscribeEvery: dropped with a warning
+        full = append(full, s)
+    }
+}
+for _, s := range full {
+    select {
+    case s.queue <- d:
     case <-ctx.Done():
         return fmt.Errorf("eventbus: publish %s to %s: %w", name, s.name, ctx.Err())
     }
@@ -1355,7 +1369,7 @@ sell, back out, accept…) is allowed in only a few of them and does something d
 a bid in an active auction may extend it, a bid after the end must be refused, `Accept` takes
 the other party's offer in a negotiation, but on a second-chance offer the offered bidder's word
 (and also the seller's when the offer is below the reserve). Written as `switch auction.Status`
-in every operation, the rules end up spread over ten functions, and a new state means editing
+in every operation, the rules end up spread over seventeen functions, and a new state means editing
 all of them.
 
 **Where:** `backend/internal/auction/state.go` (`State`, `refuseAll`, the twelve concrete
@@ -1424,8 +1438,8 @@ as it was. Behaviour shared by several states lives in small functions, not in a
 moves `EndsAt` by 2 minutes and the auction to `extended`) and `endBidding`.
 
 Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, `AuctionEnded`,
-`AuctionWon`, `ReserveNotMet`, `NegotiationOfferMade`, `BuyerBackedOut`, `SecondChanceOffered`,
-`SecondChanceAccepted`, `AuctionSold`, `AuctionUnsold` with its `Reason`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
+`AuctionWon`, `ReserveNotMet`, `NegotiationOfferMade`, `NegotiationExtended`, `BuyerBackedOut`,
+`SecondChanceOffered`, `SecondChanceAccepted`, `AuctionSold`, `AuctionUnsold` with its `Reason`, `AuctionRelisted`, `AuctionCancelled`). The context keeps them until
 `TakeEvents()`, so the service publishes them only after the new state is committed.
 The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid)
 from the caller, and decides itself whether the hidden reserve was met
@@ -1443,7 +1457,8 @@ Active/Extended → Ended → AwaitingCompletion (reserve met or no reserve)
                         → Negotiation         (reserve not met)
                         → Unsold              (no bids)
 AwaitingCompletion → Sold (both confirmed in checkout) | BuyerBackedOut (moderator or buyer)
-Negotiation → Negotiation (offer / counter-offer ≥ high bid)
+                   | Unsold (a moderator closes the deal)
+Negotiation → Negotiation (offer / counter-offer ≥ high bid; a moderator extends the deadline)
             → AwaitingCompletion (the other party accepts; the seller may accept the high bid)
             → Unsold (declined, 72 h passed, or closed by a moderator)
 BuyerBackedOut → SecondChanceOffer (moderator; next bidder who hasn't backed out) | Unsold
@@ -1541,7 +1556,8 @@ Buy-now shows why the pattern pays off. It is one new operation, written only on
 refuses it too. In `active` it is refused once `HasBids` is set (`ErrBuyNowClosed`; every bid
 sets it in `extendIfLate`). Otherwise it ends the auction with the buyer and the buy-now
 price, records `AuctionEnded` with `BoughtNow`, and `Settle` takes it to `AwaitingCompletion`
-as usual. No other state changed.
+as usual. No other state changed. (`Service.BuyNow` has no HTTP endpoint yet, and neither has
+`Cancel`: both are domain operations covered by tests.)
 
 The `auctions` table mirrors the states with CHECK constraints: nothing is decided before the
 end (`buyer_id` and `reserve_met` are NULL in scheduled/active/extended/cancelled), every
@@ -1582,7 +1598,7 @@ state refuses records nothing).
 **Why this pattern:**
 - *A status field and a `switch` in each operation* (what `catalog` does for its four review
   states): fine for four states and three operations, but with 12 states × 17 operations the
-  rules of one state would be spread over sixteen functions.
+  rules of one state would be spread over seventeen functions.
 - *A transition table* (`map[from]map[event]to`): compact, but transitions here are not just
   arrows. They check times and amounts, change data (`EndsAt`, buyer, price) and pick the next
   state from data (`Settle`), so the table would need a function per cell, which is the State
@@ -1601,7 +1617,7 @@ inherited down the category tree.
 **Problem:** the platform takes a fee when a listing sells, and the rule depends on what is
 sold. For cars it is a share of the price with a minimum and a cap (3 %, at least €50, at most
 €500); the general marketplace, later, will sell cheap items where a flat fee makes more sense.
-The code that needs a fee (the sell form's estimate, the deal summary, later invoicing) should
+The code that needs a fee (the checkout's buyer fee today) should
 not know which rule applies or how it is calculated, and changing the cars fee or adding a
 category with a new rule should not mean editing a `switch` on categories.
 
@@ -1616,7 +1632,7 @@ buyer fee (`checkout.FeeCalculator`).
 | Strategy | `FeeStrategy` interface | `Fee(price money.Money) (money.Money, error)`: price and fee in EUR |
 | ConcreteStrategy | `PercentFee{BasisPoints, Min, Max}`, `FlatFee{Amount}` | integer maths in minor units; a rate of 300 basis points = 3 %, rounded half up to the cent; a rate outside 0–10 000 is `ErrInvalidRate`, a price whose product would overflow is `ErrInvalidPrice` |
 | Context | `FeeSchedule` (picks the strategy for a category) and `Service.SaleFee` (uses it) | neither knows how a fee is calculated |
-| Client | `checkout.CheckoutFacade` (through its `FeeCalculator` port) | asks for the fee of a category and a price |
+| Client | `checkout.CheckoutFacade` (`feeEUR`), through its `FeeCalculator` port | converts the sale price to EUR, asks for the fee, never sees the strategy |
 
 The strategies are small value types; the schedule maps category slugs to them, so the
 choice is configuration, not code:
@@ -1654,7 +1670,7 @@ func (s *FeeSchedule) For(root Category, categoryID int32) (FeeStrategy, error) 
 
 Fees are charged in EUR, so a strategy takes an EUR price and returns
 `money.ErrCurrencyMismatch` for anything else: USD and MDL listings are converted first, by the
-exchange-rate service (Adapter + Proxy). Amounts are placeholders until the business
+exchange-rate service (`money.Converter` over the BNM Adapter and its caching Proxy). Amounts are placeholders until the business
 sets them.
 
 **Diagram:** `docs/diagrams/patterns/strategy-fees.puml`
@@ -1695,7 +1711,7 @@ needs the minimum next bid (the bid panel's "minimum bid", the validation chain'
 | Strategy | `IncrementStrategy` interface | `Increment(current money.Money) (money.Money, error)`: the step at the current high bid, in the same currency |
 | ConcreteStrategy | `TieredIncrement` (built by `NewTieredIncrement`), `FixedIncrement{Steps}` | tiered: per currency, a table of `Tier{From, Step}`; the highest tier with `From ≤ current` applies (at exactly a tier's `From`, that tier's step). Fixed: one step per currency. A currency without amounts is `ErrNoIncrement` |
 | Context | `IncrementSchedule` (picks the strategy for a category) and `MinimumBid` (uses it) | neither knows how a step is calculated |
-| Client | `MinimumIncrement` in the validation chain; `Service.History`, which sends the bid panel its minimum | |
+| Client | `MinimumIncrement` in the validation chain; `Service.History` (the `minimumBid` of `GET /api/auctions/{auctionID}/bids`, shown by the bid panel) | both call `MinimumBid` |
 
 `NewTieredIncrement` checks the tables once, when the schedule is built. Each table must start
 at 0 (so every amount falls in a tier), have strictly increasing `From` values (given in any
@@ -1728,7 +1744,7 @@ car prices, the step `docs/design.md` shows:
 (`sedan` → `cars` → `vehicles`), and the deepest slug with its own entry wins, as in
 `FeeSchedule`. It takes the slug path instead of catalog's tree, so `bidding` doesn't import
 `catalog`; its repository reads the path with the bids (`Sheet.CategoryPath`). `MinimumBid` is
-the rule the bid panel and the validation chain will share: the start price before the first
+the rule the bid panel and the validation chain share: the start price before the first
 bid, then the high bid plus the step (with an overflow check).
 
 **Diagram:** `docs/diagrams/patterns/strategy-increments.puml`

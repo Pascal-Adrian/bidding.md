@@ -40,6 +40,11 @@ package notification {
     +CountUnread(ctx, userID string) (int, error)
     +MarkRead(ctx, userID, id string, now time.Time) error
     +MarkAllRead(ctx, userID string, now time.Time) (int, error)
+    +Prefs(ctx, userID string) (Prefs, error)
+  }
+  class Prefs {
+    +Outbid, Results bool
+    +Deleted bool
   }
   class PostgresRepository {
     -q *dbgen.Queries
@@ -54,6 +59,7 @@ package notification {
     +Wait(ctx) error
     -handle(ctx, ns []Notification)
     -notify(ctx, ns []Notification) error
+    -wanted(ctx, n Notification) bool
     -create(ctx, n Notification) error
     +List(ctx, userID string, q ListQuery) (Page, error)
     +MarkRead(ctx, userID, id string) error
@@ -121,6 +127,7 @@ Notification --> Role
 PostgresRepository ..|> Repository
 Service --> Repository
 Service ..> ListQuery
+Service ..> Prefs : wanted: the recipient's switches
 Service ..> Page : returns
 ListQuery ..> ValidationError : returns
 Page *-- Notification

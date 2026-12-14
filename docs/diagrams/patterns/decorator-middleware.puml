@@ -36,8 +36,10 @@ package "chi/v5/middleware" as chimw {
     client IP into the context: GetClientIP(ctx);
     XFF only believed from TRUSTED_PROXIES
   }
-  class "Timeout(10s)" as Timeout <<ConcreteDecorator>> {
-    context deadline, 504; /api group only
+  class "Timeout(d)" as Timeout <<ConcreteDecorator>> {
+    context deadline, 504; per route group:
+    apiTimeout 10 s on /api and the SPA,
+    longer for uploads, never on /ws
   }
 }
 

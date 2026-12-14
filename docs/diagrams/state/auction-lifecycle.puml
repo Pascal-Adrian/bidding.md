@@ -57,7 +57,8 @@ note right of BuyerBackedOut
 end note
 
 note right of Relisted
-  the listing is cloned (Prototype, planned);
-  the clone gets a new auction after review
+  the listing is cloned (Prototype,
+  catalog.CloneForRelist) into a new draft;
+  it gets its own auction after review
 end note
 @enduml

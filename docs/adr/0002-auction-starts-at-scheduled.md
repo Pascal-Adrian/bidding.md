@@ -24,7 +24,7 @@ later. With the auction module now being built, moving it has a cost:
 
 The `auction` module's State pattern covers the selling lifecycle **from `Scheduled` on**.
 Review stays in `catalog` as the plain `listings.status` column. An auction row is created when
-catalog publishes `ListingApproved` (subscriber added with the scheduler step), in state
+catalog publishes `ListingApproved` (`auction.Service.SubscribeListingApproved`), in state
 `scheduled`; "cancel before it goes live" is `Scheduled → Cancelled` (a draft is simply
 deleted in catalog). One auction per listing (`auctions.listing_id` is unique); relisting
 clones the listing, and the clone gets its own auction after its own review.
@@ -40,10 +40,9 @@ clones the listing, and the clone gets its own auction after its own review.
 ## Consequences
 
 - `catalog` keeps its four-state review (`Status.Editable()`); the State
-  pattern is used where it pays off (12 states, 10 operations).
-- The auction module needs a `ListingApproved` subscriber to create auctions (next step, with
-  the scheduler and repository).
+  pattern is used where it pays off (12 states; 10 operations when this was decided, 17 today).
+- The auction module subscribes to `ListingApproved` to create auctions (ADR 0003).
 - Search reads both `listings.status` (for approved listings without an auction yet) and,
-  once stored, `auctions.state` for the live/ending/results tabs (ADR 0001).
+  `auctions.state` for the live/ending/results tabs (ADR 0001).
 - Revisit if review ever needs to happen while an auction runs (e.g. re-review after an edit
   of a live listing); today a listing can't be edited after submission.

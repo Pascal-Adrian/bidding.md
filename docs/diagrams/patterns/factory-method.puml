@@ -33,6 +33,7 @@ interface "Listing" as Product <<interface>> <<Product>> {
 interface "SaleTerms" as Terms <<interface>> {
   +BuyNowPrice() (money.Money, bool)
   +ReserveMet(highBid money.Money) (bool, error)
+  +Clone() Listing
 }
 class "EnglishAuction" as EA <<ConcreteProduct>> {
   -core Core

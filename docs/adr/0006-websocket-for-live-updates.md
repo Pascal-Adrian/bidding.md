@@ -8,8 +8,8 @@
 A browser on an auction page has to show a new bid, a countdown moved by anti-sniping, and the
 end of the auction as they happen. The quality attribute is *Performance / latency* (§2): live
 bids must feel instant, and a buyer must never bid against a stale price in the last 2 minutes.
-Deal messaging and in-app notifications (MVP scope) are coming next and need the same kind of
-server → browser push to logged-in users.
+Deal messaging and in-app notifications (MVP scope) need the same kind of server → browser
+push to logged-in users.
 
 Constraints:
 
@@ -56,7 +56,7 @@ Live updates go over **one WebSocket per browser tab** at `GET /ws`, built on
 
 - Live price, countdown and end reach the browser about as fast as the bus delivers them.
   The frontend pushes them into the RTK Query cache with `onCacheEntryAdded` on the auction
-  query. That is planned, with the auction page.
+  query.
 - Delivery is **at most once**, like the bus. A browser that was disconnected (network drop,
   slow-client kick, deploy) misses what happened meanwhile. So the client **refetches the
   auction and bid history after every (re)connect** and treats messages only as
@@ -66,10 +66,10 @@ Live updates go over **one WebSocket per browser tab** at `GET /ws`, built on
 - The hub keeps everything in one process's memory. With more than one backend instance, a
   broadcast would reach only that instance's browsers. Moving the bus to NATS (planned,
   modifiability) fixes this, because every instance's `live` would receive every event.
-- Private topics (notifications `user:<id>`, deal threads) will need the session at connect
-  time and an `AllowTopic` that checks the caller. They come with notifications and messaging,
-  which is why `AllowTopic` is a function supplied by the module rather than a fixed rule.
+- Private topics (deal threads now, notifications `user:<id>` planned) need the session at connect
+  time and an `AllowTopic` that checks the caller. That is why `AllowTopic` is a function supplied by the module rather than a fixed rule.
   Done for deal threads ([ADR 0010](0010-deal-messaging.md)): `AllowTopic` gets the upgrade
-  request's context (the caller from `OptionalAuth`) and is checked per subscribe.
+  request's context (the caller from `OptionalAuth`) and is checked per subscribe and again at
+  every ping (30 s), when `KeepOpen` also closes sockets whose session has ended.
 - Revisit if most clients turn out to be read-only and behind proxies that break upgrades.
   SSE would then be the fallback, with the same `live` subscriber behind it.

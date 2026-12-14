@@ -4,6 +4,7 @@
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
+scale max 4000 width
 
 package user {
   enum Role <<string>> {
@@ -21,6 +22,9 @@ package user {
     +PhoneVerifiedAt *time.Time
     +SuspendedUntil *time.Time
     +CreatedAt time.Time
+    +DisplayName, City string
+    +AvatarKey string
+    +Notify NotificationPrefs
     +Suspended(now) bool
   }
 
@@ -43,6 +47,15 @@ package user {
     +TokenHash []byte
     +UserID string
     +ExpiresAt time.Time
+    +Device Device
+  }
+
+  class Device {
+    +UserAgent, IP string
+  }
+
+  class NotificationPrefs {
+    +Outbid, Watched, Results, News bool
   }
 
   interface Repository <<interface>> {
@@ -52,6 +65,7 @@ package user {
     +CreateSession(ctx, s Session) error
     +UserBySession(ctx, tokenHash []byte, now time.Time) (User, error)
     +DeleteSession(ctx, tokenHash []byte) error
+    +TouchSession(ctx, tokenHash []byte, now, staleBefore time.Time) error
     +DeleteUserSessions(ctx, userID string) error
     +SuspendUser(ctx, userID string, until time.Time) error
     +ReactivateUser(ctx, userID string) error
@@ -187,6 +201,71 @@ package user {
     +Validate() error
   }
 
+  interface AccountRepository <<interface>> {
+    +UserByID(ctx, id string) (User, error)
+    +UpdateProfile(ctx, id, displayName, city string) (User, error)
+    +SetAvatarKey(ctx, id, key string) (previous string, err error)
+    +UpdateNotificationPrefs(ctx, id string, p NotificationPrefs) (User, error)
+    +ChangePassword(ctx, id, passwordHash string, keepTokenHash []byte) error
+    +Sessions(ctx, userID string, currentTokenHash []byte, now time.Time) ([]DeviceSession, error)
+    +DeleteSessionByID(ctx, userID, sessionID string) error
+    +DeleteOtherSessions(ctx, userID string, keepTokenHash []byte) (int64, error)
+    +DeleteAccount(ctx, id string, now time.Time) (avatarKey string, err error)
+    +Watch(ctx, userID, listingID string) error
+    +Unwatch(ctx, userID, listingID string) error
+  }
+
+  class AccountService {
+    -users *Service
+    -repo AccountRepository
+    -store storage.Storage
+    +AvatarURL(key string) string
+    +UpdateProfile(ctx, userID string, req ProfileRequest) (User, error)
+    +SetAvatar(ctx, userID string, data []byte) (User, error)
+    +RemoveAvatar(ctx, userID string) (User, error)
+    +UpdateNotificationPrefs(ctx, userID string, p NotificationPrefs) (User, error)
+    +ChangePassword(ctx, u User, token string, req ChangePasswordRequest) error
+    +Sessions(ctx, userID, token string) ([]DeviceSession, error)
+    +SignOut(ctx, userID, sessionID string) error
+    +SignOutOthers(ctx, userID, token string) (int64, error)
+    +DeleteAccount(ctx, u User, password string) error
+    +Watch(ctx, userID, listingID string) error
+    +Unwatch(ctx, userID, listingID string) error
+  }
+
+  class AccountHandler {
+    -acc *AccountService
+    -users *Handler
+    +Get / UpdateProfile / SetAvatar / RemoveAvatar(w, r)
+    +UpdateNotifications / ChangePassword(w, r)
+    +Sessions / SignOut / SignOutOthers(w, r)
+    +Delete / Watch / Unwatch(w, r)
+  }
+
+  class DeviceSession {
+    +ID, Browser, OS, Kind, IP string
+    +CreatedAt, LastSeenAt time.Time
+    +Current bool
+  }
+
+  class ProfileRequest {
+    +DisplayName, City string
+    +Validate() error
+  }
+
+  class ChangePasswordRequest {
+    +CurrentPassword, NewPassword string
+    +Validate() error
+  }
+
+  class ObligationsError <<error>> {
+    +Listings, LeadingBids, Deals int
+  }
+
+  class SuspendedError <<error>> {
+    +Until time.Time
+  }
+
   class argonParams {
     -memoryKiB uint32
     -time uint32
@@ -215,6 +294,14 @@ package eventbus {
   }
   interface Event <<interface>> {
     +EventName() string
+  }
+}
+
+package storage {
+  interface Storage <<interface>> {
+    +Put(ctx, key, r io.Reader) error
+    +Delete(ctx, key) error
+    +URL(key) string
   }
 }
 
@@ -247,6 +334,19 @@ package dbgen <<sqlc generated>> {
 }
 
 User --> Role
+User *-- NotificationPrefs
+Session *-- Device
+PostgresRepository ..|> AccountRepository
+AccountService o--> Service : password checks
+AccountService o--> AccountRepository
+AccountService o--> Storage : profile photos
+AccountService ..> DeviceSession : returns
+AccountService ..> ProfileRequest
+AccountService ..> ChangePasswordRequest
+AccountRepository ..> ObligationsError : DeleteAccount (ADR 0012)
+AccountHandler o--> AccountService : /api/me/*
+AccountHandler o--> Handler
+Service ..> SuspendedError : Login
 Session ..> User : UserID
 PostgresRepository ..|> Repository
 PostgresRepository *--> Queries

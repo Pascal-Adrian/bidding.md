@@ -55,7 +55,7 @@ package auction {
   class Ref {
     +AuctionID, ListingID, SellerID string
   }
-  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nNegotiationOfferMade, BuyerBackedOut,\nSecondChanceOffered, SecondChanceAccepted,\nAuctionSold,\nAuctionUnsold (Reason), AuctionRelisted,\nAuctionCancelled" as Events {
+  class "AuctionStarted, AuctionExtended,\nAuctionEnded, AuctionWon, ReserveNotMet,\nNegotiationOfferMade, NegotiationExtended,\nBuyerBackedOut,\nSecondChanceOffered, SecondChanceAccepted,\nAuctionSold,\nAuctionUnsold (Reason), AuctionRelisted,\nAuctionCancelled" as Events {
     +EventName() string
   }
 
@@ -83,6 +83,7 @@ package auction {
     +CreateMissing(ctx) error
     +Won(ctx) ([]AuctionWon, error)
     +AnnounceWon(ctx, auctionID, buyerID) (bool, error)
+    +Relist(ctx, listingID, sellerID) error
   }
   class Deal {
     +Details

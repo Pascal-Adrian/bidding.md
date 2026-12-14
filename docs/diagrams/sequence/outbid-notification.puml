@@ -1,0 +1,56 @@
+@startuml outbid-notification
+' A buyer is outbid: how the event reaches the outbid user and everyone watching.
+' Code: internal/bidding/service.go (Execute), internal/platform/eventbus/eventbus.go,
+' internal/notification/{events,service,repository}.go, internal/live/live.go,
+' internal/platform/ws/hub.go, web/apps/auto/src/lib/live-socket.ts and
+' features/notifications/hooks/use-has-unread.ts. ADR 0006. An outbid email is planned.
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+autonumber
+
+actor "Bidder B" as B
+participant "bidding.Service" as Bid
+participant "eventbus\n(one queue + goroutine\nper subscription)" as Bus
+participant "notification.Service" as Not
+database "Postgres" as DB
+participant "live" as Live
+participant "ws.Hub" as Hub
+participant "SPA of A\n(outbid user)" as SPA
+actor "Bidder A" as A
+
+B -> Bid : POST …/bids (see place-bid)
+Bid -> DB : bid committed
+Bid -> Bus : Publish(BidPlaced{OutbidBidderID: A})
+Bus --> Bid : queued, returns at once
+Bid --> B : 201
+
+par in-app notification
+  Bus -> Not : BidPlaced
+  Not -> Not : fromBidPlaced: one notification for A\n(none for the first bid or a raise of one's own)\nID = UUIDv7
+  note right of Not
+    stored in a background goroutine
+    (at most 32 at once), so the bus
+    goroutine never waits on the database
+  end note
+  Not -> DB : Prefs(A): outbid switch on? account not deleted?
+  alt wanted
+    Not -> DB : INSERT notification\n(retried after 0.2 s, 1 s, 3 s)
+  else switched off
+    Not -> Not : skip
+  end
+else live price, for every watcher
+  Bus -> Live : BidPlaced
+  Live -> Hub : Broadcast("auction:<id>", bid_placed)
+  note right of Live : no bidder IDs in the message
+  Hub -> SPA : {"type":"bid_placed", amount, endsAt, …}
+  SPA -> SPA : patch the getAuction cache\n(price, countdown), refetch the bid history
+  SPA -> A : "You were outbid. Your bid: …"
+end
+
+... the header polls once a minute ...
+SPA -> DB : GET /api/notifications?limit=1\n(through notification.Handler)
+DB --> SPA : unreadCount > 0
+SPA -> A : dot on the bell
+A -> SPA : opens /notifications, taps "outbid"
+SPA -> A : auction page
+@enduml

@@ -30,6 +30,7 @@ class Auction <<Context>> {
   +Relist(now) error
   +Cancel(now) error
   +BuyNow(buyerID, now) error
+  +OnBidsWithdrawn() error
   +State() StateName
   +Details() Details
   +TakeEvents() []eventbus.Event
@@ -88,12 +89,14 @@ package "ConcreteStates (only the operations each one allows)" {
   class awaitingCompletion {
     -sell()
     -backOut()
+    -markUnsold()
   }
   class negotiation {
     -makeOffer()
     -accept()
     -decline()
     -expire()
+    -extend()
     -markUnsold()
   }
   class buyerBackedOut {

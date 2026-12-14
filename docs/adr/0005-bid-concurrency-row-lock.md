@@ -53,8 +53,9 @@ changes of the same auction wait for the lock; changes of other auctions don't.
   by `auction.Service`: `AcceptBid`, `AcceptRetraction`) and `auction.Outcomes` (implemented by
   `bidding.PostgresRepository`: the high bid at the end). `main` wires them. `bidding` also reads the
   listing's start price and category path in that transaction (`GetBidContext`), so the
-  listing can't change between the check and the bid. This is the only synchronous path
-  between modules. Reactions to bids (notifications, the ws hub, search) still go through
+  listing can't change between the check and the bid. When this was decided it was the only
+  synchronous path between modules; checkout, messaging, vehicle and admin have since added
+  others of the same kind, a port owned by the caller (list in `architecture.md` §8). Reactions to bids (notifications, the ws hub, search) still go through
   `BidPlaced` on the bus. If the modules ever become separate services, this is the seam that
   needs an API or the per-auction actor from the alternatives.
 - Revisit if one auction ever needs more than the database can serialize (not expected for car

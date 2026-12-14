@@ -15,8 +15,8 @@ actor "Visitor\n(phone · tablet · desktop)" as visitor
 
 package "web/apps/auto/src" as appsrc {
   package "app (composition)" as app {
-    [router.tsx\nlazy routes, RequireAuth] as router
-    [routes/*\nhome · auction · sell · activity\nnotifications · deal · account · auth · legal\nhow-it-works · not-found (*)] as routes
+    [router.tsx\nlazy routes, RequireAuth, RequireAdmin] as router
+    [routes/*\nhome · auction · sell · activity\nnotifications · deal · account · admin · auth\nlegal · how-it-works · not-found (*)] as routes
     [provider.tsx + store.ts\nRedux store, error boundary, Suspense] as provider
     [hooks/use-header-parts\naccount link + unread dot] as headerparts
   }
@@ -29,6 +29,7 @@ package "web/apps/auto/src" as appsrc {
     [activity] as f_activity
     [notifications] as f_notif
     [deals] as f_deals
+    [admin] as f_admin
     [account] as f_account
     [legal] as f_legal
     [how-it-works] as f_how
@@ -81,7 +82,8 @@ s_libapi --> p_api
 p_api --> cache : results and tags
 p_api --> b_api : fetch, session cookie
 s_live --> b_ws : subscribe topics
-f_auction ..> s_live : onCacheEntryAdded:\nfold started / bid_placed / retracted /\nextended / ended\ninto getAuction
+f_auction ..> s_live : onCacheEntryAdded:\nfold bid_placed / extended / ended\ninto getAuction
+f_admin ..> s_live : the moderator's conversation:\nappend messages to its thread
 f_deals ..> s_live : onCacheEntryAdded:\nappend messages to getThread
 s_components ..> b_media : <img> listing photos
 

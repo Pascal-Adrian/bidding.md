@@ -80,7 +80,9 @@ The forces are:
 - Orders gain a `cancelled` status. The unique key on `orders.auction_id` becomes a partial
   unique index (not cancelled), so a second-chance buyer gets a new order (migration 00018).
 - The 72 h and 48 h windows are constants (`NegotiationWindow`, `SecondChanceWindow`).
-- **Not yet:**
-  - Notifying the other party of an offer (`NegotiationOfferMade`).
-  - Notifying the parties of a lapse or decline (`AuctionUnsold` with its `Reason`).
-  - Deal messaging between the parties.
+- **Done later:**
+  - Notifying the other party of an offer (`NegotiationOfferMade`) and of a lapse or decline
+    (`AuctionUnsold` with its `Reason`).
+  - Deal messaging between the parties ([ADR 0010](0010-deal-messaging.md)).
+  - Banning a buyer who backed out
+    ([ADR 0019](0019-buyers-who-back-out-are-banned-from-bidding.md)).

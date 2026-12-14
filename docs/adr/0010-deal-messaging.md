@@ -89,7 +89,8 @@ The forces are:
   (and auction's exported errors, to map them to HTTP).
 - The auction's moderator operations now return only an error: messaging shows the thread, not
   the auction.
-- A subscription to a thread is checked once. A user suspended afterwards keeps receiving that
-  thread's messages until the socket closes. The next connection has no session.
-- Not done yet: notifications (email or in-app) for new messages, reports and actions; the admin
-  and messaging screens.
+- A subscription to a thread is checked when it is made and again at every ping (30 s, amended
+  2026-12-13 to match the hub): a socket whose session has ended is closed, and a topic the
+  caller may no longer read is dropped.
+- Not done yet: notifications (email or in-app) for new messages, reports and actions.
+  The messaging and moderation screens are built (`features/deals`, `features/admin`).

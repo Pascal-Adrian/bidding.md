@@ -38,8 +38,10 @@ for the filters live in the migrations (`00010_search.sql`).
 - New list features are a query change, not an event-schema change.
 - Table changes in catalog, vehicle or auction must check `db/queries/search.sql`; sqlc fails
   the build when a column it uses disappears.
-- `price_eur_minor` is only as fresh as the rates: the BNM adapter step must refresh it when
-  rates change.
+- `price_eur_minor` is only as fresh as the rates: it is still computed with fixed placeholder
+  rates and has to be refreshed when live rates are used for it ([ADR 0007](0007-exchange-rates-bnm-cached-converted-in-browser.md)).
+- The same read-only access is now also used by `admin` ([ADR 0014](0014-admin-read-side-and-event-log.md)),
+  `notification` (listing titles, notification switches) and `checkout` (contacts, listing titles).
 - Revisit when search needs full-text or fuzzy matching, facets with counts, or load that one
   Postgres query can't serve: then move to the event-fed read model (or an external engine),
   keeping the same `GET /api/search` contract.

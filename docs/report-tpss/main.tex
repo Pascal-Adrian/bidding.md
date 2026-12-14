@@ -1,15 +1,21 @@
 % TPSS report (design patterns). Source of truth: docs/patterns.md.
-% Build: `make report-tpss` (latexmk + LuaLaTeX) → docs/report-tpss/report-tpss.pdf
-\documentclass[12pt, a4paper, oneside]{report}
+% Build: `make report-tpss` (latexmk + LuaLaTeX + biber) → docs/report-tpss/report-tpss.pdf
+\documentclass{../shared/utm_report}
 \input{../shared/preamble}
 
-\title{Șabloane de proiectare în platforma de licitații online bidding.md}
+\hypersetup{pdftitle={Șabloane de proiectare în platforma de licitații online bidding.md}}
 
 \begin{document}
 
+% Title page, abstract and contents count as pages but show no page number.
+\utmfrontmatter
 \paginatitlu{Tehnici și practici de proiectare software}{Șabloane de proiectare în platforma de licitații online bidding.md}
-\listele
+\input{chapters/00-adnotare}
+\clearpage
+\tableofcontents
+\clearpage
 
+\utmmainmatter
 \input{../shared/chapters/01-introducere}
 \input{../shared/chapters/02-cerinte}
 \input{chapters/03-context-arhitectural}
@@ -18,5 +24,11 @@
 \input{chapters/06-sabloane-comportamentale}
 \input{chapters/07-testare-demonstratie}
 \input{chapters/08-concluzii}
+
+% Remove each \nocite once the text cites the source with \cite.
+\nocite{gamma1994}
+\utmbibliografie
+
+% Appendices, when there are any: \appendix, then \appendixchapter{Titlu} for each one.
 
 \end{document}

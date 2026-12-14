@@ -1,13 +1,13 @@
 @startuml command
 ' Command pattern — bid commands (backend/internal/bidding/command.go, service.go).
-' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, BuyNow, Receiver = Book,
+' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, Receiver = Book (+ Store),
 ' Invoker = Service.Execute, history = Record rows in bid_commands, replayed by Service.Replay.
 ' Go → UML: interface → «interface», struct → class, func field → operation.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title Command — PlaceBid / RetractBid / BuyNow, logged and replayable (bidding)
+title Command — PlaceBid / RetractBid, logged and replayable (bidding)
 
 interface Command <<interface>> <<Command>> {
   +AuctionID() string
@@ -33,38 +33,34 @@ class RetractBid <<ConcreteCommand>> {
   -lock() : Auctions.AcceptRetraction (no bid left → buy-now reopens)
 }
 
-class BuyNow <<ConcreteCommand>> {
-  +Auction string
-  +Buyer Bidder
-  --
-  +Execute() : purchase chain → last bid at the buy-now price
-  -lock() : Auctions.BuyNow (ends the auction)
-}
-
 class Service <<Invoker>> {
   -auctions Auctions
-  -repo Repository
-  -chain, buyNowChain BidHandler
+  -store *Store
+  -chain BidHandler
+  -increments *IncrementSchedule
   -bus eventbus.Publisher
   --
   +Execute(ctx, cmd Command) (Record, error)
   +Replay(ctx, auctionID) (*Book, error)
+  +History(ctx, auctionID) (History, error)
 }
 note right of Service
   Execute, the same for every command:
   1. cmd.lock(auctions): SELECT … FOR UPDATE on the auction
   2. load the bid book in that transaction
   3. cmd.Execute(ex): checks, then Record.apply
-  4. repo.Save: bid change + bid_commands row
-  5. after commit: publish the event, if any
+  4. store.save: bid change + bid_commands row
+  5. after commit: publish the event
   A rejected command rolls back: nothing logged
 end note
 
 class Execution {
   +Auction auction.Locked
-  +Sheet (Book, StartPrice, CategoryPath)
-  +Chain, BuyNowChain BidHandler
-  +Account func(ctx, bidderID) (Account, error)
+  +StartPrice money.Money
+  +CategoryPath []string
+  +Book *Book
+  +Chain BidHandler
+  +CheckBidder(ctx, bidderID string) (bool, error)
 }
 
 class Book <<Receiver>> {
@@ -92,35 +88,30 @@ note bottom of Record
   from an empty book → equals the bids table
 end note
 
-interface Repository <<interface>> {
-  +LockedSheet(ctx, tx uow.Tx, auctionID) (Sheet, error)
-  +LockBidder(ctx, tx uow.Tx, bidderID) (Account, error)
-  +Save(ctx, tx uow.Tx, rec Record) error
-  +Sheet(ctx, auctionID) (Sheet, error)
+class Store <<Receiver>> {
   +Records(ctx, auctionID) ([]Record, error)
+  +Book(ctx, auctionID) (*Book, error)
+  +HighBid(ctx, q, auctionID) (auction.Outcome, error)
 }
 
 interface Auctions <<interface>> {
   +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
   +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
-  +BuyNow(ctx, id, buyerID, record auction.PlaceFunc) (auction.Details, error)
 }
 
 class "bidding.Handler (HTTP)" as Client <<Client>>
 
 PlaceBid ..|> Command
 RetractBid ..|> Command
-BuyNow ..|> Command
 Client ..> PlaceBid : creates
 Client ..> RetractBid : creates
-Client ..> BuyNow : creates
 Client --> Service : Execute(cmd)
 Service --> Command : runs
 Service --> Auctions : lock
-Service --> Repository : save / load
+Service --> Store : save / load
 Command ..> Execution
 Execution --> Book
 Command ..> Record : returns
 Record ..> Book : apply
-Repository ..> Record : bid_commands
+Store ..> Record : bid_commands
 @enduml

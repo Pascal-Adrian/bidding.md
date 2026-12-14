@@ -68,7 +68,7 @@ The `checkout` module coordinates the sale behind one Facade (`checkout.Checkout
 ## Consequences
 
 - The design's "You won the auction!" screen needs a "pay the fee" state before the contacts
-  (frontend step).
+  (built in `features/deals`).
 - **Not handled yet:**
   - the 7-day deadline (no overdue handling; messaging and moderation come later; done: checkout's
     `OverdueJob` publishes `DealOverdue`, messaging flags the thread, ADR 0010);
