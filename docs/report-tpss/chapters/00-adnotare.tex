@@ -8,4 +8,13 @@ conține introducere, șase capitole (Cerințe, Context arhitectural, Șabloane 
 
 \keywords{șabloane de proiectare, Go, UML, licitații online, monolit modular}
 
-De completat.
+Lucrarea are ca scop aplicarea justificată a 14 șabloane de proiectare într-o platformă de licitații auto pentru piața din
+Republica Moldova. Problema principală este organizarea unor reguli complexe, precum ciclul de viață al licitației, validarea
+ofertelor și calculul comisioanelor, astfel încât acestea să poată fi modificate și testate separat.
+
+Sunt prezentate patru șabloane creaționale, cinci structurale și cinci comportamentale, implementate în limbajul Go. Pentru fiecare
+sunt descrise problema, realizarea, diagrama UML, testele și alternativele respinse.
+
+Corectitudinea este verificată prin teste automate, inclusiv prin 50 de oferte simultane și printr-un flux complet în browser, pe
+telefon și pe calculator. Rezultatele arată că șabloanele separă regulile domeniului și ușurează testarea. Sunt prezentate și
+limitele: promovările anunțurilor nu sunt încă disponibile în interfață, iar plățile și decodarea VIN sunt simulate.

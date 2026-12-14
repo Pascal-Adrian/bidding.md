@@ -1,7 +1,49 @@
 \utmchapter{CONCLUZII}
 
+Lucrarea a urmărit aplicarea șabloanelor de proiectare într-un sistem real, o platformă de licitații auto, nu în exemple
+izolate. Fiecare șablon a pornit de la o problemă a platformei și a fost ales prin comparație cu variante mai simple.
+
 \section*{Rezultate}
-De completat.
+Au fost implementate 14 șabloane: patru creaționale, cinci structurale și cinci comportamentale. Pentru fiecare există cod,
+o diagramă, cel puțin un test și o justificare a alegerii. Principalele rezultate sunt:
+\begin{itemize}
+  \item regulile licitației sunt exprimate prin 12 stări, iar operațiile nepermise sunt refuzate implicit;
+  \item plasarea unei oferte combină cinci șabloane și rămâne corectă la 50 de oferte simultane;
+  \item serviciile externe sunt izolate, deci cele simulate pot fi înlocuite cu cele reale;
+  \item fluxul de la înregistrare la câștigarea licitației este verificat automat, pe telefon și pe calculator.
+\end{itemize}
+
+\section*{Concluzii asupra șabloanelor}
+Șabloanele cele mai utile au fost cele legate de regulile domeniului. Fără State, condițiile licitației ar fi fost
+răspândite în fiecare operație, iar fără Observer modulul de licitare ar fi depins de notificări, de paginile live și de
+administrare. Valoarea lor crește atunci când sunt combinate: lanțul de validare a permis, de exemplu, testarea
+concurenței fără modificarea serviciului.
+
+Limbajul Go a schimbat forma șabloanelor, nu și rolul lor. În lipsa moștenirii, comportamentul comun este obținut prin
+includerea unei structuri în alta, iar un observator sau un decorator HTTP poate fi o simplă funcție. Interfețele mici,
+satisfăcute implicit, au înlocuit clasele abstracte.
+
+Șabloanele au și un cost: mai multe tipuri și un cod mai greu de urmărit la prima citire. Ele sunt justificate atunci când
+există mai multe variante reale sau când regulile se schimbă independent. Din acest motiv, Template Method nu a fost
+folosit, fiind nepotrivit unui limbaj fără moștenire, iar Singleton nu a fost inclus printre cele 14.
+
+\section*{Limite}
+Nu toate șabloanele sunt folosite complet în aplicație. Promovările realizate cu Decorator nu sunt încă disponibile
+vânzătorilor, iar reluarea jurnalului de comenzi este apelată doar din teste. Furnizorii de plăți și decodorul VIN sunt
+simulați, deci Abstract Factory și Adapter nu au fost verificate cu servicii comerciale reale. Singurul serviciu extern real este
+cel al BNM.
+
+Testele demonstrează corectitudinea, dar nu și performanța: comportamentul sub încărcare nu a fost măsurat.
 
 \section*{Direcții viitoare}
-De completat.
+Dezvoltarea poate continua pe baza acelorași șabloane:
+\begin{itemize}
+  \item cumpărarea și afișarea promovărilor, prin decoratorii existenți;
+  \item furnizori de plăți și un decodor VIN reali, prin familii și adaptoare noi;
+  \item un instrument pentru moderatori, care să reia jurnalul unei licitații contestate;
+  \item alte categorii de bunuri, cu propriile strategii de comision și de supralicitare;
+  \item un test de încărcare a licitării și a actualizărilor în timp real.
+\end{itemize}
+
+Cele mai multe dintre aceste extinderi adaugă tipuri noi și modifică puțin codul existent. Acesta este beneficiul urmărit prin
+folosirea șabloanelor: schimbările previzibile au deja un loc pregătit în structura sistemului.
