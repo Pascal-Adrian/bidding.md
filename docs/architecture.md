@@ -12,7 +12,7 @@ Every new module, event or external integration updates this file in the same co
 Online auction platform for the Moldovan market, cars first (`auto.bidding.md`), a general
 marketplace later (`bidding.md`).
 
-- **Style:** event-driven modular monolith. One Go backend; modules never import each other's
+- **Style:** event-driven modular monolith ([ADR 0021](adr/0021-event-driven-modular-monolith.md)). One Go backend; modules never import each other's
   internals. They react to each other through an in-process event bus
   (`internal/platform/eventbus`, behind an interface, so it can later be replaced by NATS) and call
   each other directly only through exported APIs and small interfaces (ports). They share one
@@ -56,6 +56,7 @@ measure without a test or a run behind it is a **target**.
 | Security | A stranger asks for a deal's thread or contacts | `messaging`, `checkout` | Refused; contacts appear only to the two parties, after the fee is paid | 403 for anyone else; an open socket loses the topic within one ping (30 s) | `TestAllowTopic`, [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md), [ADR 0010](adr/0010-deal-messaging.md) |
 | Modifiability | A new module must react to bids | `eventbus` | It subscribes to `BidPlaced`; the publisher doesn't change | No edit in `bidding` | the admin event log was added this way ([ADR 0014](adr/0014-admin-read-side-and-event-log.md)) |
 | Modifiability | A real payment provider replaces a mock | `payment` | A new client (or family package) behind the same interfaces | No edit in `checkout` | `family_test.go` runs one client against every family |
+| Modifiability | The general marketplace needs listings that aren't cars | `catalog`, `bidding`, `auction` | A new module adds the category's own fields, as `vehicle` does; a category without its own bid increment or fee uses the fallback | No edit in `auction` or `bidding`; `search` and the sell form do need their own version | `catalog` and `auction` don't import `vehicle`; design review only, no second category exists ([ADR 0011](adr/0011-market-app-postponed.md)) |
 | Usability | A buyer bids from a phone | `apps/auto` at 390 px | BidBar and BidSheet, touch targets of at least 44 px | The whole sell → bid → win flow works on a phone and a desktop | `make test-e2e-stack` (both viewports) |
 
 ## 3. Module map
