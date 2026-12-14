@@ -1,18 +1,238 @@
-% Beamer presentation. Build: `make slides` (latexmk + LuaLaTeX) → docs/presentation-ass/presentation-ass.pdf
-\documentclass[aspectratio=169]{beamer}
-\usepackage{fontspec}
-\usepackage[romanian]{babel}
-\graphicspath{{../figures/}}
+% ASS deck (software architecture). Build: `make slides` → docs/presentation-ass/presentation-ass.pdf
+% Facts and figures come from docs/report-ass; keep them in sync.
+\documentclass[aspectratio=169,11pt,xcolor=table]{beamer}
+\input{../shared/slides}
 
-\title{Arhitectura platformei bidding.md}
+\title[Arhitectura platformei bidding.md]{Arhitectura platformei\\de licitații online bidding.md}
 \subtitle{Arhitectura sistemelor software}
-\author{Adrian Pascal}
-\date{\today}
+
+% Container diagram styles (here, because a frame can't hold #1).
+\tikzset{
+  box/.style={draw=accent,fill=soft,rounded corners=2pt,align=center,minimum height=1.25cm,
+    text width=#1,font=\small},
+  ext/.style={draw=muted,dashed,rounded corners=2pt,align=center,text width=2.6cm,
+    minimum height=1.1cm,font=\small},
+  flow/.style={-{Stealth[length=2.2mm]},draw=ink},
+  lab/.style={font=\scriptsize,text=muted,align=center}}
 
 \begin{document}
 
-\begin{frame}
-  \titlepage
+\titluprezentare
+
+\begin{frame}{O mașină se vinde greu printr-un anunț cu preț fix}
+  \begin{itemize}\setlength{\itemsep}{0.25cm}
+    \item \textbf{Prețul} este estimat de vânzător și negociat separat cu fiecare doritor.
+    \item \textbf{Încrederea} este redusă: descrierea și identitatea nu sunt neapărat verificate.
+    \item \textbf{Termenul} lipsește: un anunț poate rămâne activ luni întregi.
+  \end{itemize}
+  \vspace{0.35cm}
+  Licitația online răspunde tuturor: prețul se formează public, anunțul este verificat, iar vânzarea are o dată de
+  încheiere.
+  \idee{Prima versiune: licitații auto pentru piața din Republica Moldova.}
+  \sursa{Aproape 64\,000 de autovehicule importate în 2025 (Logos Press, 2026).}
+\end{frame}
+
+\begin{frame}{Ce trebuie să facă platforma}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+      \textbf{Înainte și în timpul licitației}
+      \begin{itemize}
+        \item cont cu e-mail și telefon verificate
+        \item anunț aprobat de un moderator
+        \item oferte în timp real, cu termen
+        \item prelungire la ofertele târzii
+        \item preț de rezervă ascuns
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{După licitație}
+      \begin{itemize}
+        \item negociere sub prețul de rezervă
+        \item comision, apoi schimb de contacte
+        \item mesaje private, cu moderare
+        \item confirmare de ambele părți
+      \end{itemize}
+      \vspace{0.3cm}
+      \textbf{În afara domeniului}
+      \begin{itemize}
+        \item plata mașinii și transportul
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Șase atribute de calitate, în ordinea priorității}
+  \small
+  \begin{tabular}{@{}l>{\bfseries}p{3.1cm}L{9.9cm}@{}}
+    \toprule
+    & Atribut & \textbf{Scenariul și măsura} \\ \midrule
+    S1 & Consistență & 50 de oferte simultane, fără ofertă acceptată sub minim \\
+    S2 & Latență & Prețul nou ajunge la ceilalți privitori în sub o secundă (țintă) \\
+    S3 & Disponibilitate & După o repornire, licitațiile cu termen depășit sunt încheiate \\
+    S4 & Securitate & Un utilizator străin nu vede contactele și mesajele părților \\
+    S5 & Utilizabilitate & Oferta minimă se plasează din două atingeri, pe telefon \\
+    S6 & Extensibilitate & O categorie nouă nu modifică licitațiile și ofertele \\ \bottomrule
+  \end{tabular}
+  \idee{S1 decide stilul: oferta, prelungirea și jurnalul reușesc sau eșuează împreună.}
+\end{frame}
+
+\begin{frame}{Patru stiluri comparate după aceleași criterii}
+  \small
+  \newcolumntype{N}{>{\centering\arraybackslash}p{2.2cm}}
+  \begin{tabular}{@{}p{3.4cm}NN>{\columncolor{soft}\centering\arraybackslash}p{2.7cm}N@{}}
+    \toprule
+    & Monolit stratificat & Microservicii & \textbf{Monolit modular cu evenimente} & Serverless \\ \midrule
+    Consistență (S1) & ++ & -- & ++ & + \\
+    Latență (S2) & + & + & ++ & -- \\
+    Disponibilitate (S3) & -- & ++ & -- & ++ \\
+    Securitate (S4) & ++ & + & ++ & + \\
+    Extensibilitate (S6) & -- & ++ & ++ & + \\
+    Cost de operare & ++ & -- & ++ & + \\
+    Realizare la termen & ++ & -- & + & -- \\ \bottomrule
+  \end{tabular}
+  \sursa{++ foarte potrivit, + potrivit, -- nepotrivit, pentru acest proiect. Utilizabilitatea (S5) nu depinde de stil.}
+\end{frame}
+
+\begin{frame}{Decizia: monolit modular orientat pe evenimente}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+      \textbf{Ce câștigăm}
+      \begin{itemize}\setlength{\itemsep}{0.12cm}
+        \item oferta: o singură tranzacție
+        \item reacție nouă = abonat nou
+        \item un proces, o bază de date
+        \item module separabile în servicii
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \textbf{Ce acceptăm}
+      \begin{itemize}\setlength{\itemsep}{0.12cm}
+        \item un singur punct de defectare
+        \item evenimentele din memorie se pot pierde la o cădere
+        \item o a doua instanță cere modificări
+        \item limitele sunt verificate prin revizuirea codului
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \vspace{0.35cm}
+  Evenimentele anunță ce s-a întâmplat. Când răspunsul este necesar imediat, modulele se apelează printr-o interfață mică.
+  \sursa{ADR 0016; în total, 16 decizii documentate.}
+\end{frame}
+
+\begin{frame}{Contextul: trei roluri și cinci sisteme externe}
+  \centering
+  % Without the title and the legend.
+  \begin{tikzpicture}
+    \node[inner sep=0] (c4) {\includegraphics[height=6.25cm,trim=0 80 0 32,clip]{architecture/c4-context}};
+    \fill[white] (c4.south east) rectangle ++(-1.5cm,0.2cm);
+  \end{tikzpicture}
+  \sursa{C4, nivelul 1. Doar cursul BNM este consultat real; SMS-urile, plățile și decodarea VIN sunt simulate.}
+\end{frame}
+
+% Simplified from architecture/c4-container: the full diagram is too tall to read on a slide.
+\begin{frame}{Containerele: un singur punct de intrare, un singur server}
+  \centering
+  \begin{tikzpicture}
+    \node[box=3.2cm] (spa) {\textbf{Aplicația web}\\React, în browser};
+    \node[box=2.2cm,right=1.6cm of spa] (caddy) {\textbf{Caddy}\\reverse proxy};
+    \node[box=4.4cm,right=1cm of caddy,minimum height=1.7cm] (api)
+      {\textbf{Serverul Go}\\API, WebSocket,\\evenimente, planificator};
+    \node[box=2.6cm,below=1cm of api,xshift=-1.6cm] (pg) {\textbf{PostgreSQL}\\toate datele};
+    \node[box=2.6cm,below=1cm of api,xshift=1.6cm] (media) {\textbf{Fotografii}\\volum pe disc};
+    \node[box=2.7cm,left=1.5cm of pg] (mig) {\textbf{Migrări}\\la pornire};
+    \node[ext,above=0.8cm of api] (extn) {BNM, SMTP,\\plăți, SMS, VIN};
+    \draw[flow] (spa) -- node[lab,above] {HTTP} node[lab,below] {WebSocket} (caddy);
+    \draw[flow] (caddy) -- (api);
+    \draw[flow] (pg.north |- api.south) -- (pg.north);
+    \draw[flow] (media.north |- api.south) -- (media.north);
+    \draw[flow] (mig) -- (pg);
+    \draw[flow] (api) -- (extn);
+  \end{tikzpicture}
+  \sursa{C4, nivelul 2, simplificat; diagrama completă este în raport.}
+\end{frame}
+
+\begin{frame}{Modulele se apelează doar prin interfețe mici}
+  \centering
+  \includegraphics[height=6.2cm,trim=0 173 184 165,clip]{architecture/component}
+  \sursa{C4, nivelul 3, fragment: apelurile sincrone dintre modulele de domeniu. Pe săgeți sunt numele interfețelor.}
+\end{frame}
+
+\begin{frame}{Restul comunicării trece prin 26 de evenimente}
+  \centering
+  \includegraphics[width=12.8cm,trim=0 0 0 30,clip]{architecture/component-events}
+  \idee{Modulul care publică nu își cunoaște abonații.}
+\end{frame}
+
+\begin{frame}{Drumul unei oferte până la ceilalți privitori}
+  \centering
+  \includegraphics[width=14.2cm,trim=0 194 0 0,clip]{sequence/live-bid}
+  \idee{Întâi se salvează oferta, apoi se publică evenimentul.}
+\end{frame}
+
+\begin{frame}{Deployment: topologia țintă rulează astăzi local}
+  \begin{columns}[c]
+    \begin{column}{0.46\textwidth}
+      \includegraphics[height=6.9cm]{architecture/deployment}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \textbf{Construcția locală} (\texttt{make prod-up})
+      \begin{itemize}
+        \item o imagine de circa 33 MB, fără shell
+        \item migrările rulează înaintea serverului
+        \item doar Caddy este expus
+      \end{itemize}
+      \vspace{0.2cm}
+      \textbf{Ce mai cere o instalare publică} (gri)
+      \begin{itemize}
+        \item domeniu și certificat TLS
+        \item furnizor de e-mail real
+        \item copii de siguranță externe
+      \end{itemize}
+      \sursa{Nu există o instalare publică: fără buget de găzduire, cu plăți și SMS simulate (ADR 0015).}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Evaluarea: trei scenarii îndeplinite, trei parțial}
+  \small
+  \begin{tabular}{@{}L{3.1cm}L{8.8cm}l@{}}
+    \toprule
+    \textbf{Scenariu} & \textbf{Dovada} & \textbf{Rezultat} \\ \midrule
+    S1 Consistență & 50 de oferte simultane; fără blocare, testele eșuează & \alert{Îndeplinit} \\
+    S3 Disponibilitate & Termenele depășite sunt tratate la prima verificare & \alert{Îndeplinit} \\
+    S4 Securitate & Accesul străin este refuzat, la HTTP și WebSocket & \alert{Îndeplinit} \\
+    S2 Latență & Mecanismul este testat, dar pragul nu a fost măsurat & Parțial \\
+    S5 Utilizabilitate & Fluxul trece pe telefon, fără teste cu utilizatori reali & Parțial \\
+    S6 Extensibilitate & Nucleul nu depinde de automobile, singura categorie & Parțial \\ \bottomrule
+  \end{tabular}
+
+  \vspace{0.2cm}
+  \textbf{Riscuri principale:} lipsa copiilor de siguranță, pierderea evenimentelor la o cădere.
+\end{frame}
+
+\begin{frame}{Demonstrație: aceeași licitație pe trei ecrane}
+  \centering
+  \captura{height=5.4cm}{live-phone}\hspace{0.2cm}%
+  \captura{height=5.4cm}{live-tablet}\hspace{0.2cm}%
+  \captura{width=7cm}{live-desktop}
+  \idee{Oferta de pe telefon apare pe celelalte ecrane fără reîncărcare.}
+  \sursa{Aplicația pornită local, cu date demonstrative.}
+\end{frame}
+
+\begin{frame}{Concluzii}
+  \begin{itemize}\setlength{\itemsep}{0.2cm}
+    \item Cerințele de timp real nu au impus servicii distribuite: un proces și tranzacțiile bazei de date au fost
+      suficiente.
+    \item Evenimentele sunt potrivite pentru reacții, nu pentru decizii. Alegerea depinde de consecința unui mesaj pierdut.
+    \item Corectitudinea ofertelor este demonstrată; comportamentul sub încărcare nu este încă măsurat.
+  \end{itemize}
+  \vspace{0.3cm}
+  \textbf{Pașii următori}
+  \begin{enumerate}
+    \item înaintea lansării: crearea sigură a licitației, test de încărcare, copii de siguranță
+    \item după lansare: interfața în română și rusă, notificări prin e-mail
+    \item la creștere: mai multe instanțe, cu NATS în locul magistralei din memorie
+  \end{enumerate}
 \end{frame}
 
 \end{document}

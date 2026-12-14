@@ -1,18 +1,272 @@
-% Beamer presentation. Build: `make slides` (latexmk + LuaLaTeX) → docs/presentation-tpss/presentation-tpss.pdf
-\documentclass[aspectratio=169]{beamer}
-\usepackage{fontspec}
-\usepackage[romanian]{babel}
-\graphicspath{{../figures/}}
+% TPSS deck (design patterns). Build: `make slides` → docs/presentation-tpss/presentation-tpss.pdf
+% Facts, code and figures come from docs/report-tpss; keep them in sync.
+\documentclass[aspectratio=169,11pt,xcolor=table]{beamer}
+\input{../shared/slides}
 
-\title{Șabloane de proiectare în bidding.md}
+\title[Șabloane de proiectare în bidding.md]{Șabloane de proiectare\\în platforma de licitații bidding.md}
 \subtitle{Tehnici și practici de proiectare software}
-\author{Adrian Pascal}
-\date{\today}
 
 \begin{document}
 
-\begin{frame}
-  \titlepage
+\titluprezentare
+
+\begin{frame}{Regulile unei licitații se schimbă și se combină}
+  bidding.md vinde automobile prin licitații cu termen, în timp real. Dificultatea nu este afișarea anunțurilor, ci regulile:
+  \begin{itemize}\setlength{\itemsep}{0.2cm}
+    \item aceeași operație este permisă sau refuzată în funcție de \textbf{etapa licitației}
+    \item o ofertă trece prin \textbf{mai multe verificări}, într-o ordine precisă
+    \item comisionul și pasul de licitare \textbf{diferă pe categorii}
+    \item furnizorii de plăți au \textbf{interfețe și valute diferite}
+    \item o singură ofertă declanșează \textbf{reacții în mai multe module}
+  \end{itemize}
+  \idee{Fiecare șablon a pornit de la o problemă a platformei, nu invers.}
+\end{frame}
+
+\begin{frame}{Arhitectura pe scurt: module Go legate prin evenimente}
+  \centering
+  \includegraphics[width=11.9cm,trim=0 0 0 30,clip]{architecture/component-events}
+  \idee{Magistrala este șablonul Observer: cine publică nu își cunoaște abonații.}
+  \sursa{Un server Go, o aplicație React și o bază PostgreSQL.}
+\end{frame}
+
+\begin{frame}{14 șabloane, fiecare cu un loc precis}
+  \footnotesize
+  \renewcommand{\arraystretch}{1.1}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{tabular}{@{}>{\bfseries}p{2.6cm}p{3.85cm}@{}}
+        \toprule
+        \multicolumn{2}{@{}l}{\color{accent}\bfseries Creaționale} \\ \midrule
+        Factory Method & tipurile de anunț \\
+        Abstract Factory & furnizorii de plăți \\
+        Builder & anunțul auto \\
+        Prototype & relistarea unei mașini \\ \midrule
+        \multicolumn{2}{@{}l}{\color{accent}\bfseries Structurale} \\ \midrule
+        Adapter & VIN, curs BNM, plăți \\
+        Decorator & cereri HTTP, promovări \\
+        Facade & finalizarea vânzării \\
+        Composite & arborele de categorii \\
+        Proxy & cursul valutar reținut \\ \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{tabular}{@{}>{\bfseries}p{2.6cm}p{3.85cm}@{}}
+        \toprule
+        \multicolumn{2}{@{}l}{\color{accent}\bfseries Comportamentale} \\ \midrule
+        Observer & magistrala de evenimente \\
+        State & etapele licitației \\
+        Strategy & comision, pas de licitare \\
+        Command & plasarea, retragerea ofertei \\
+        Chain of Resp. & validarea ofertei \\ \bottomrule
+      \end{tabular}
+
+      \vspace{0.6cm}
+      \normalsize
+      În continuare: \alert{State}, \alert{Chain of Responsibility}, \alert{Abstract Factory} și \alert{Decorator}.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{State: fiecare etapă știe ce operații permite}
+  \begin{columns}[c]
+    \begin{column}{0.6\textwidth}
+      \includegraphics[height=6.8cm]{patterns/state}
+    \end{column}
+    \begin{column}{0.36\textwidth}
+      \textbf{12 stări, 17 operații.}
+
+      Fără șablon, fiecare operație ar conține câte un \texttt{switch} peste toate stările.
+
+      \texttt{Auction} este contextul. Starea curentă decide rezultatul și trece licitația în starea următoare.
+
+      \idee{Din 204 combinații, doar 25 sunt permise.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{State în Go: refuzul este comportamentul implicit}
+\begin{lstlisting}
+type refuseAll struct{}
+func (refuseAll) start(a *Auction, _ time.Time) error { return a.refuse("start") }
+// ... the other 16 operations
+
+type scheduled struct{ refuseAll }     // a state writes only what it allows
+func (scheduled) start(a *Auction, now time.Time) error {
+    if now.Before(a.details.StartsAt) {
+        return fmt.Errorf("%w: starts at %s", ErrTooEarly, /* ... */)
+    }
+    a.moveTo(active{}, AuctionStarted{ /* ... */ })
+    return nil
+}
+\end{lstlisting}
+  \begin{itemize}
+    \item Go nu are moștenire: \texttt{refuseAll} este inclus în fiecare stare.
+    \item O operație uitată este refuzată, nu permisă din greșeală.
+    \item Trecerea produce un eveniment, publicat după salvare.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Chain of Responsibility: o ofertă, cinci verificări}
+  \centering
+  \includegraphics[width=13cm]{patterns/chain-of-responsibility}
+  \idee{Prima verificare care eșuează oprește lanțul, iar utilizatorul vede motivul exact.}
+\end{frame}
+
+\begin{frame}[fragile]{Chain of Responsibility în Go: ordinea stă într-un singur loc}
+\begin{lstlisting}
+type NotSeller struct{ link }          // link holds the next handler
+
+func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
+    if b.Bidder.ID == b.Auction.SellerID {
+        return ErrOwnAuction
+    }
+    return h.passOn(ctx, b)
+}
+
+func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
+    return Chain(
+        &BidderVerified{}, &NotSeller{}, &AuctionOpen{},
+        &MinimumIncrement{Increments: increments},   // uses a Strategy
+        &BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
+    )
+}
+\end{lstlisting}
+  O regulă nouă înseamnă un tip nou și o linie în lanț.
+\end{frame}
+
+\begin{frame}{Abstract Factory: obiectele unui furnizor rămân împreună}
+  \centering
+  \includegraphics[width=14.2cm]{patterns/abstract-factory}
+  \sursa{Sunt desenate două dintre cele trei familii: MAIB, Paynet, MIA. Toate sunt simulate în această versiune.}
+\end{frame}
+
+\begin{frame}[fragile]{Abstract Factory în Go: clientul cunoaște doar interfața}
+\begin{lstlisting}
+type ProviderFactory interface {
+    Provider() Provider
+    NewProcessor() Processor
+    NewRefunder() Refunder
+    NewWebhookVerifier() WebhookVerifier
+}
+
+// package checkout: the buyer picked the provider
+factory, err := f.payments.Get(provider)
+// ...
+processor := factory.NewProcessor()
+charge, err := processor.Charge(ctx, req)
+\end{lstlisting}
+  \begin{itemize}
+    \item Notificarea unui furnizor este refuzată de verificatorii celorlalți.
+    \item Un furnizor real înseamnă o altă familie, cu aceleași interfețe.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{Decorator: straturi în jurul fiecărei cereri HTTP}
+  \begin{columns}[c]
+    \begin{column}{0.54\textwidth}
+      \includegraphics[width=\linewidth]{patterns/decorator-middleware}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{7.8}{10}\selectfont]
+func SecurityHeaders(
+    next http.Handler) http.Handler {
+  return http.HandlerFunc(func(
+      w http.ResponseWriter,
+      r *http.Request) {
+    h := w.Header()
+    h.Set("X-Content-Type-Options",
+        "nosniff")
+    // ... two more headers
+    next.ServeHTTP(w, r)
+  })
+}
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+  \vspace{0.1cm}
+  \begin{itemize}
+    \item Doi decoratori sunt scriși în proiect, ceilalți vin din biblioteci cu aceeași semnătură.
+    \item Ordinea contează: jurnalizarea cuprinde tot ce urmează, deci vede și erorile neașteptate.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Testele demonstrează comportamentul șabloanelor}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+      Fiecare șablon are cel puțin un test propriu.
+      \begin{itemize}
+        \item 349 de funcții de test pentru server
+        \item 255 de teste pentru interfață
+        \item fluxul complet în browser, pe telefon și pe calculator
+      \end{itemize}
+      \sursa{Toate au trecut la 14 decembrie 2026.}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \textbf{Oferte simultane, câte 30 de rulări}
+
+      \small
+      \begin{tabular}{@{}p{2.3cm}p{2.1cm}p{2.2cm}@{}}
+        \toprule
+        & Cu blocare & Fără blocare \\ \midrule
+        Două identice & 30 reușite & 30 eșuate \\
+        Cincizeci & 30 reușite & 30 eșuate \\ \bottomrule
+      \end{tabular}
+
+      \normalsize
+      \vspace{0.2cm}
+      Primul test adaugă în lanț o verificare care oprește prima ofertă în tranzacție, apoi o trimite pe a doua.
+    \end{column}
+  \end{columns}
+  \vspace{0.2cm}
+  \idee{Fără blocarea rândului licitației testele eșuează, deci verifică mecanismul real.}
+\end{frame}
+
+\begin{frame}{Demonstrație: o ofertă în ultimele două minute}
+  \begin{columns}[c]
+    \begin{column}{0.65\textwidth}
+      \captura{height=5.7cm}{late-bid-phone}\hspace{0.1cm}%
+      \captura{height=5.7cm}{live-phone}\hspace{0.1cm}%
+      \captura{height=4.2cm}{live-tablet}
+    \end{column}
+    \begin{column}{0.33\textwidth}
+      \begin{itemize}\setlength{\itemsep}{0.2cm}
+        \item \textbf{State}: timpul crește cu două minute
+        \item \textbf{Strategy}: minimul devine 9\,700 EUR
+        \item \textbf{Observer}: celălalt utilizator vede că a fost depășit
+        \item \textbf{Proxy} și \textbf{Adapter}: suma în lei, la cursul BNM
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Demonstrație: publicarea și finalizarea}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \captura{width=0.98\linewidth}{sell-vin-desktop}
+
+      \textbf{Adapter} și \textbf{Builder}: nouă câmpuri completate după codul VIN, apoi validate împreună.
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \captura{width=0.98\linewidth}{deal-desktop}
+
+      \textbf{Facade} și \textbf{Abstract Factory}: comisionul calculat și trei furnizori, printr-un singur punct de acces.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Concluzii}
+  \begin{itemize}\setlength{\itemsep}{0.15cm}
+    \item Cele mai utile au fost șabloanele legate de regulile licitației: State, Chain of Responsibility, Observer.
+    \item Go schimbă forma, nu rolul: includere în loc de moștenire, funcții în loc de clase cu o metodă.
+    \item Costul este un număr mai mare de tipuri. El se justifică doar când există variante reale.
+  \end{itemize}
+  \vspace{0.2cm}
+  \textbf{Limite}
+  \begin{itemize}
+    \item promovările (Decorator) și reluarea jurnalului (Command) nu sunt încă folosite în aplicație
+    \item plățile și decodarea VIN sunt simulate; nu există un test de încărcare
+  \end{itemize}
+  \idee{Un furnizor, o regulă sau o categorie nouă au deja un loc pregătit în structură.}
 \end{frame}
 
 \end{document}

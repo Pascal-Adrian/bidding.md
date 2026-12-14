@@ -1,0 +1,73 @@
+% Shared preamble for both Beamer decks (presentation-ass, presentation-tpss): fonts, colours and
+% layout. Paths are relative to docs/presentation-*/. Use after
+% \documentclass[aspectratio=169,11pt,xcolor=table]{beamer}.
+\usepackage{fontspec}
+\usepackage[romanian]{babel}
+\usepackage{csquotes}
+\usepackage{array,booktabs,listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,calc,arrows.meta}
+\graphicspath{{../figures/}}
+
+% \autor, \universitate, \orasan: the same values as the reports.
+\input{../shared/titlepage}
+
+% Both fonts ship with TeX Live and have ș and ț with a comma below.
+\setsansfont{FiraSans}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-SemiBold,
+  ItalicFont=*-Italic,BoldItalicFont=*-SemiBoldItalic]
+\setmonofont{FiraMono}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Medium,Scale=0.92]
+
+% The app's colours (docs/design.md).
+\definecolor{accent}{HTML}{1847E8}
+\definecolor{ink}{HTML}{0B0D12}
+\definecolor{muted}{HTML}{5B6270}
+\definecolor{soft}{HTML}{EEF2FE}
+\definecolor{line}{HTML}{D5D9E2}
+
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{frametitle}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{alerted text}{fg=accent}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamersize{text margin left=0.8cm,text margin right=0.8cm}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\color{accent}\rule[0.35ex]{0.9ex}{0.9ex}}
+\setbeamertemplate{itemize subitem}{\color{muted}--}
+\setbeamertemplate{frametitle}{\vspace{0.35cm}\insertframetitle\par\vspace{0.05cm}}
+\setbeamertemplate{footline}{%
+  \hbox to \paperwidth{\hspace{0.8cm}\scriptsize\color{muted}\insertshorttitle\hfill
+    \insertframenumber\,/\,\inserttotalframenumber\hspace{0.8cm}}\vspace{0.28cm}}
+
+% Title slide.
+\setbeamertemplate{title page}{%
+  \vspace{1.6cm}%
+  {\fontsize{26}{31}\selectfont\bfseries\inserttitle\par}
+  \vspace{0.35cm}
+  {\large\color{muted}\insertsubtitle\par}
+  \vspace{1.5cm}
+  {\insertauthor\par}
+  {\color{muted}\universitate\par\orasan\par}}
+\author{\autor}
+\newcommand{\titluprezentare}{{\setbeamertemplate{footline}{}\begin{frame}\titlepage\end{frame}}}
+
+% A screenshot in a thin frame (most screens have a white background).
+\newcommand{\captura}[2]{{\setlength{\fboxsep}{0.4pt}\setlength{\fboxrule}{0.5pt}%
+  \fcolorbox{line}{white}{\includegraphics[#1]{screens/#2}}}}
+
+% \idee: the one sentence to remember, under a figure or code. \sursa: a small note.
+\newcommand{\idee}[1]{\par\vspace{0.15cm}{\color{accent}\bfseries #1\par}}
+\newcommand{\sursa}[1]{\par\vspace{0.1cm}{\scriptsize\color{muted}#1\par}}
+
+% L{width}: a left-aligned, unhyphenated table column.
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.25}
+\setlength{\parskip}{0.15cm}
+
+% Go code. Use spaces, not tabs, inside frames.
+\lstdefinelanguage{Go}{
+  morekeywords={break,case,chan,const,continue,default,defer,else,for,func,go,if,import,
+    interface,map,package,range,return,select,struct,switch,type,var},
+  sensitive=true, morecomment=[l]{//}, morestring=[b]"}
+\lstset{language=Go,basicstyle=\ttfamily\fontsize{8.6}{11}\selectfont,
+  keywordstyle=\bfseries\color{accent},commentstyle=\color{muted},
+  columns=fullflexible,keepspaces=true,showstringspaces=false,aboveskip=0.1cm,belowskip=0.1cm}
