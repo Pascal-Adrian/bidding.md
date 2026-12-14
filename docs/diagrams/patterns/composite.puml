@@ -1,15 +1,24 @@
 @startuml composite
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Composite pattern in bidding.md: backend/internal/catalog/category.go.
 ' Roles: Component = Category, Leaf = *Leaf, Composite = *Group,
 ' Client = catalog.Handler (toCategoryResponse) and BuildTree.
 ' Go → UML: interface → «interface», embedding → composition, struct → class.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 40
+skinparam ranksep 40
 hide empty members
+hide circle
 
-title Composite — catalog category tree
-
-interface "Category" as Category <<interface>> <<Component>> {
+class "Handler" as Handler <<Client>> {
+  +Categories(w, r)
+}
+class "BuildTree" as BuildTree <<func>> {
+  +BuildTree(records []CategoryRecord) (*Group, error)
+}
+interface "Category" as Category <<interface, Component>> {
   +ID() int32
   +Slug() string
   +Name() string
@@ -17,22 +26,11 @@ interface "Category" as Category <<interface>> <<Component>> {
   +Find(slug string) (Category, bool)
   +LeafSlugs() []string
 }
-
-class "info" as info <<embedded>> {
-  -id int32
-  -slug string
-  -name string
-  +ID() int32
-  +Slug() string
-  +Name() string
-}
-
 class "Leaf" as Leaf <<Leaf>> {
   +Children() []Category
   +Find(slug string) (Category, bool)
   +LeafSlugs() []string
 }
-
 class "Group" as Group <<Composite>> {
   -children []Category
   +Add(c Category)
@@ -40,41 +38,20 @@ class "Group" as Group <<Composite>> {
   +Find(slug string) (Category, bool)
   +LeafSlugs() []string
 }
-
-class "Handler" as Handler <<Client>> {
-  +Categories(w, r)
-  -toCategoryResponse(c Category) categoryResponse
+class "info" as info <<embedded>> {
+  -id int32
+  -slug, name string
+  +ID() int32
+  +Slug() string
+  +Name() string
 }
 
-class "BuildTree" as BuildTree <<func>> {
-  +BuildTree(records []CategoryRecord) (*Group, error)
-}
-
-Leaf ..|> Category
-Group ..|> Category
+Handler .right.> Category : renders
+Category <|.. Leaf
+Category <|.. Group
+Category "*" --o "1" Group
 Leaf *-- info
 Group *-- info
-Group "1" o-- "*" Category : children
-Handler ..> Category : renders recursively
-BuildTree ..> Group : creates
-BuildTree ..> Leaf : creates
-
-note right of Group
-  Find: match self, else ask each child.
-  LeafSlugs: concatenate the children's.
-  The recursion lives in the nodes,
-  never in the client.
-end note
-
-note bottom of Leaf
-  Children() = nil
-  LeafSlugs() = [own slug]
-end note
-
-note left of BuildTree
-  Seeded tree (00006_categories.sql):
-  (root) → Vehicles → Cars →
-  Sedan, Hatchback, Wagon, SUV, Coupe,
-  Convertible, Minivan, Pickup, Van
-end note
+BuildTree .down.> Group : creates
+BuildTree .down.> Leaf : creates
 @enduml

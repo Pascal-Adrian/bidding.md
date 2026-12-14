@@ -1,4 +1,5 @@
 @startuml decorator-promotions
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Decorator pattern — listing promotions (backend/internal/catalog/promotion.go).
 ' Roles: Component = ListingCard, ConcreteComponent = baseCard,
 ' Decorator = a struct embedding a ListingCard, ConcreteDecorators = Featured, Highlighted, Urgent,
@@ -6,78 +7,50 @@
 ' Go → UML: interface → «interface»; embedding → composition (filled diamond on the decorator).
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 30
+skinparam ranksep 50
 hide empty members
+hide circle
 
-title Decorator — listing promotions (catalog)
-
-interface ListingCard <<interface>> <<Component>> {
+class "Promote" as Promote <<Client, func>> {
+  +Promote(card ListingCard, promos []Promotion) (ListingCard, error)
+}
+interface "ListingCard" as Card <<interface, Component>> {
   +Title() string
   +Badges() []Badge
   +Highlighted() bool
   +Boost() int
   +PromotionFee() money.Money
 }
-
-class baseCard <<ConcreteComponent>> {
+class "baseCard" as Base <<ConcreteComponent>> {
   -title string
-  --
-  +Title() string
-  +Badges() []Badge  → nil
-  +Highlighted() bool  → false
-  +Boost() int  → 0
-  +PromotionFee() money.Money  → 0 EUR
+}
+class "Featured" as F <<ConcreteDecorator>> {
+  +ListingCard
+  +Badges() []Badge
+  +Boost() int
+  +PromotionFee() money.Money
+}
+class "Highlighted" as H <<ConcreteDecorator>> {
+  +ListingCard
+  +Highlighted() bool
+  +Boost() int
+  +PromotionFee() money.Money
+}
+class "Urgent" as U <<ConcreteDecorator>> {
+  +ListingCard
+  +Badges() []Badge
+  +Boost() int
+  +PromotionFee() money.Money
 }
 
-class Featured <<ConcreteDecorator>> {
-  +ListingCard  «embedded»
-  --
-  +Badges() []Badge  → featured + inner
-  +Boost() int  → inner + 100
-  +PromotionFee() money.Money  → inner + €20
-}
-
-class Highlighted <<ConcreteDecorator>> {
-  +ListingCard  «embedded»
-  --
-  +Highlighted() bool  → true
-  +Boost() int  → inner + 10
-  +PromotionFee() money.Money  → inner + €5
-}
-
-class Urgent <<ConcreteDecorator>> {
-  +ListingCard  «embedded»
-  --
-  +Badges() []Badge  → inner + urgent
-  +Boost() int  → inner + 20
-  +PromotionFee() money.Money  → inner + €3
-}
-
-class "Promote" as Promote <<func>> <<Client>> {
-  Promote(card ListingCard, promos []Promotion) (ListingCard, error)
-  --
-  each promotion once, fixed order,
-  unknown name → ValidationError
-}
-
-baseCard ..|> ListingCard
-Featured ..|> ListingCard
-Highlighted ..|> ListingCard
-Urgent ..|> ListingCard
-
-Featured *-- "1" ListingCard : wraps
-Highlighted *-- "1" ListingCard : wraps
-Urgent *-- "1" ListingCard : wraps
-
-Promote ..> Featured : wraps with
-Promote ..> Highlighted : wraps with
-Promote ..> Urgent : wraps with
-
-note bottom of ListingCard
-  Featured{Highlighted{Urgent{base}}}
-  Badges()       = [featured, urgent]
-  Highlighted()  = true
-  Boost()        = 100 + 10 + 20 = 130
-  PromotionFee() = €20 + €5 + €3 = €28
-  Title() passes through every layer.
-end note
+Promote .down.> Card : wraps
+Card <|.. Base
+Card <|.. F
+Card <|.. H
+Card <|.. U
+F *-- "1" Card
+H *-- "1" Card
+U *-- "1" Card
 @enduml

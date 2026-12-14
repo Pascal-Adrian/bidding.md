@@ -1,4 +1,5 @@
 @startuml facade
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Facade pattern in bidding.md: backend/internal/checkout/facade.go.
 ' Roles: Facade = checkout.CheckoutFacade; Clients = checkout.Handler (HTTP) and the event
 ' subscriber (events.go: AuctionWon, BuyerBackedOut, AuctionUnsold); Subsystem classes = checkout.Repository (orders), catalog's fee
@@ -7,70 +8,52 @@
 ' Go → UML: interface → «interface», struct → class, field of another struct type → association.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 18
+skinparam ranksep 60
 hide empty members
+hide circle
 
-title Facade — checkout after the auction
-
-package checkout {
-  class Handler <<Client>> {
-    +Order() / PayFee() / SetStep()
-    +Confirm() / BackOut() / Webhook()
-  }
-  class "Subscribe\n(AuctionWon → Start;\nBuyerBackedOut, AuctionUnsold → cancel)" as Sub <<Client>> <<events.go>>
-  class CheckoutFacade <<Facade>> {
-    +Start(ctx, e auction.AuctionWon) (Order, error)
-    +Order(ctx, auctionID, userID) (View, error)
-    +PayFee(ctx, orderID, userID, provider) (Fee, error)
-    +HandleWebhook(ctx, provider, header, body) error
-    +SetStep(ctx, orderID, userID, n, done) (View, error)
-    +Confirm(ctx, orderID, userID) (View, error)
-    +BackOut(ctx, orderID, userID) (View, error)
-  }
-  interface Repository <<interface>>
-  interface FeeCalculator <<interface>> {
-    +SaleFee(ctx, categoryID, priceEUR) (money.Money, error)
-  }
-  interface Converter <<interface>> {
-    +Convert(ctx, m, to) (money.Money, error)
-  }
-  interface Sales <<interface>> {
-    +Sell(ctx, auctionID, buyerID, price) error
-    +BuyerBackOut(ctx, auctionID, buyerID) error
-  }
+left to right direction
+class "Handler" as Handler <<Client>>
+class "Subscribe" as Sub <<Client, func>>
+class "CheckoutFacade" as F <<Facade>> {
+  +Start(…)
+  +Order(…)
+  +PayFee(…)
+  +HandleWebhook(…)
+  +SetStep(…)
+  +Confirm(…)
+  +BackOut(…)
+}
+interface "Repository" as Repository <<interface>>
+interface "FeeCalculator" as FeeCalculator <<interface>> {
+  +SaleFee(…)
+}
+interface "Converter" as Converter <<interface>> {
+  +Convert(…)
+}
+interface "Sales" as Sales <<interface>> {
+  +Sell(…)
+  +BuyerBackOut(…)
+}
+class "PostgresRepository" as Repo <<Subsystem>>
+class "catalog.Service" as Catalog <<Subsystem>>
+class "money.Converter" as Money <<Subsystem>>
+class "auction.Service" as Auction <<Subsystem>>
+class "payment.Providers" as Payments <<Subsystem>> {
+  +Get(p Provider) (ProviderFactory, error)
 }
 
-package "subsystems" <<Rectangle>> {
-  class "checkout.PostgresRepository\n(orders, checklists, contacts)" as Repo
-  class "catalog.Service\n(fee Strategy per category)" as Catalog
-  class "money.Converter\n(BNM rates via the caching Proxy)" as Money
-  class "payment.Providers\n(MAIB, Paynet, MIA: Abstract Factory)" as Payments
-  class "auction.Service\n(State: AwaitingCompletion → Sold\nor → BuyerBackedOut)" as Auction
-}
-
-Handler --> CheckoutFacade
-Sub --> CheckoutFacade
-CheckoutFacade --> Repository
-CheckoutFacade --> FeeCalculator
-CheckoutFacade --> Converter
-CheckoutFacade --> Payments
-CheckoutFacade --> Sales
-Repo ..|> Repository
-Catalog ..|> FeeCalculator
-Money ..|> Converter
-Auction ..|> Sales
-
-note right of CheckoutFacade
-  One call per user action; the facade knows the order:
-  PayFee  = load order → price to EUR → fee Strategy
-            → provider's Processor (→ lei if needed) → store charge
-  Webhook = provider's Verifier → find charge → settle
-            (paid opens contacts + checklist)
-  Confirm = check steps → store confirmation
-            → both? auction.Sell → complete order
-end note
-
-note bottom of Handler
-  Knows nothing about fees, rates,
-  providers or auction states.
-end note
+Handler --> F
+Sub --> F
+F --> Repository
+F --> FeeCalculator
+F --> Converter
+F --> Sales
+F --> Payments
+Repository <|.. Repo
+FeeCalculator <|.. Catalog
+Converter <|.. Money
+Sales <|.. Auction
 @enduml

@@ -1,21 +1,521 @@
+% Source of truth: docs/patterns.md, "Structural". Excerpts are shortened with "// ..." only.
 \chapter{ȘABLOANE STRUCTURALE}
+\label{ch:structurale}
 
+Șabloanele structurale descriu cum sunt legate obiectele între ele, astfel încât părțile să rămână independente. Trei dintre
+cele prezentate aici au aproape aceeași structură: un obiect care îl învelește pe altul. Le deosebește scopul:
+\textit{Adapter} schimbă interfața, \textit{Decorator} adaugă comportament, iar \textit{Proxy} controlează accesul.
+
+% ---------------------------------------------------------------------------
 \section{Adapter}
-% vehicle, shipping, payment, cursul BNM.
-De completat.
 
+\subsection{Problema}
+Platforma folosește servicii externe, fiecare cu formatul său:
+\begin{itemize}
+  \item \textbf{decodorul VIN} completează automat datele mașinii; răspunde doar cu texte, inclusiv pentru
+    numere, de exemplu \texttt{"1968.0"};
+  \item \textbf{Banca Națională a Moldovei} publică zilnic cursul valutar, în format XML;
+  \item \textbf{furnizorii de plăți} au fiecare propriile formate, coduri de eroare și semnături.
+\end{itemize}
+
+Modulele lucrează cu valori proprii, de exemplu \texttt{vehicle.FuelDiesel} sau o sumă în unități minore. Dacă ar citi direct
+răspunsurile externe, schimbarea unui furnizor ar însemna modificarea modulului.
+
+\subsection{Localizare}
+Adaptorul pentru VIN se află în \path{backend/internal/vehicle/vinmock/adapter.go}, iar cel pentru cursul valutar în
+\path{backend/internal/platform/money/bnm/adapter.go}. Produsele din pachetele furnizorilor de plăți sunt tot adaptoare; ele
+au fost prezentate la Abstract Factory, în capitolul~\ref{ch:creationale}.
+
+\subsection{Realizare}
+Rolurile celor două adaptoare sunt date în tabelul~\ref{tbl:adapter}. Interfața țintă aparține modulului care are nevoie de
+date, nu furnizorului.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Adapter}\label{tbl:adapter}
+  \begin{tabular}{|p{2.4cm}|>{\RaggedRight\arraybackslash}p{6.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{2.4cm+6.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Decodor VIN} & \textbf{Curs valutar} \\ \hline
+    Target & Interfața \texttt{vehicle.VINDecoder} & Interfața \texttt{money.RateProvider} \\ \hline
+    Adapter & \texttt{vinmock.Adapter} & \texttt{bnm.Adapter} \\ \hline
+    Adaptee & \texttt{vinmock.Client}, furnizor simulat & Serviciul HTTP al BNM \\ \hline
+    Client & \texttt{vehicle.Service} & \texttt{money.CachedRates} \\ \hline
+  \end{tabular}
+\end{table}
+
+Listingul~\ref{lst:adapter} arată traducerea: apelul este transmis furnizorului, iar răspunsul este transformat câmp cu câmp.
+Sunt traduse și erorile, astfel încât modulul nu vede codurile furnizorului.
+
+\Needspace{26\baselineskip}
+\begin{lstlisting}[caption={Adaptorul pentru decodorul VIN},label={lst:adapter}]
+type Adapter struct {
+	client *Client
+}
+
+func (a *Adapter) Decode(ctx context.Context, vin string) (
+	vehicle.DecodedVIN, error) {
+	raw, err := a.client.DecodeVINValues(ctx, vin)
+	if err != nil {
+		return vehicle.DecodedVIN{}, fmt.Errorf("%w: %w", vehicle.ErrDecoder, err)
+	}
+	// ... raw JSON -> vars, a map from variable name to value
+	if vars[varErrorCode] != errorCodeOK {
+		return vehicle.DecodedVIN{}, vehicle.ErrVINNotFound
+	}
+	return vehicle.DecodedVIN{
+		VIN:      vin,
+		Make:     makeName(vars[varMake]),          // "VOLKSWAGEN" -> "Volkswagen"
+		Gearbox:  gearbox(vars[varTransmission]),   // DCT, CVT -> automatic
+		Body:     body(vars[varBodyClass]),         // "Sedan/Saloon" -> "sedan"
+		EngineCC: round(vars[varDisplacementCC]),   // "1968.0" -> 1968
+		// ... the other fields
+	}, nil
+}
+\end{lstlisting}
+
+O valoare necunoscută este lăsată necompletată și nu oprește operația: vânzătorul completează un câmp în plus. Adaptorul BNM
+urmează aceeași idee, dar transformă textul \texttt{"20.1169"} în fracția exactă 201169/10000, deoarece sumele nu folosesc
+numere în virgulă mobilă. Dacă BNM nu a publicat încă un curs pentru ziua curentă, sunt încercate cel mult trei zile anterioare.
+
+\subsection{Diagrama de clase}
+Figurile~\ref{fig:adapter} și~\ref{fig:adapter-bnm} arată că ambele adaptoare au aceeași formă: implementează interfața cerută
+și păstrează o legătură către serviciul adaptat.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{patterns/adapter}
+  \caption{Adapter: decodorul VIN}\label{fig:adapter}
+\end{figure}
+
+La cursul valutar nu există un client Go care să fie învelit, deci adaptorul comunică direct cu serviciul HTTP.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\linewidth]{patterns/adapter-bnm}
+  \caption{Adapter: cursul valutar al BNM}\label{fig:adapter-bnm}
+\end{figure}
+
+\subsection{Testare}
+Fiecare adaptor are testele sale, în fișierul \texttt{adapter\_test.go} din pachetul respectiv:
+\begin{itemize}
+  \item \texttt{TestAdapterDecode}: cinci mașini de probă sunt traduse corect;
+  \item \texttt{TestAdapterUnmappedValuesStayUnknown}: valorile necunoscute nu sunt completate;
+  \item \texttt{TestAutofillThenBuild}: datele decodate pot fi folosite de Builder;
+  \item \texttt{TestLatest} și \texttt{TestLatestFallsBack}: citirea documentului BNM și revenirea la zilele anterioare.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{apelarea directă a furnizorului}: denumirile și formatele lui s-ar răspândi în codul modulului;
+  \item \textbf{adaptorul de clasă}, bazat pe moștenire: nu există în Go, iar includerea clientului ar face publice și metodele
+    lui; de aceea este păstrat într-un câmp neexportat;
+  \item \textbf{Facade}: simplifică mai multe componente, pe când aici un singur serviciu trebuie potrivit la o interfață
+    existentă.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Decorator}
-% catalog: promovări; middleware HTTP.
-De completat.
 
+\subsection{Problema}
+Șablonul rezolvă două probleme diferite:
+\begin{itemize}
+  \item \textbf{cererile HTTP} au nevoie de aceleași prelucrări: identificator, adresa clientului, jurnalizare, antete de
+    securitate, limită de timp. Repetate în fiecare handler, ar fi ușor de uitat;
+  \item \textbf{promovările anunțurilor} (evidențiat, colorat, urgent) pot fi combinate oricum, fiecare cu taxa și efectul său.
+    Un tip pentru fiecare combinație ar însemna opt tipuri pentru trei promovări.
+\end{itemize}
+
+\subsection{Localizare}
+Lanțul HTTP este construit în \path{backend/cmd/api/routes.go}, iar decoratorii proprii se află în
+\path{backend/internal/platform/httpx/middleware.go}. Fișierul \path{backend/internal/catalog/promotion.go} conține
+promovările.
+
+\subsection{Realizare}
+Rolurile sunt prezentate în tabelul~\ref{tbl:decorator}. În primul caz decoratorul este o funcție care primește obiectul
+învelit, iar în al doilea o structură care îl include.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Decorator}\label{tbl:decorator}
+  \begin{tabular}{|p{3.5cm}|>{\RaggedRight\arraybackslash}p{6.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.5cm+6.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Cereri HTTP} & \textbf{Promovări} \\ \hline
+    Component & Interfața \texttt{http.Handler} & Interfața \texttt{ListingCard} \\ \hline
+    ConcreteComponent & Handlerul unei rute & \texttt{baseCard} \\ \hline
+    Decorator & Funcție \texttt{func(http.Handler) http.Handler} & Structură care include un \texttt{ListingCard} \\ \hline
+    ConcreteDecorator & \texttt{SecurityHeaders}, \texttt{ExposeRequestID} și cei din biblioteci &
+      \texttt{Featured}, \texttt{Highlighted}, \texttt{Urgent} \\ \hline
+  \end{tabular}
+\end{table}
+
+Pentru cererile HTTP, proiectul scrie doar doi decoratori. Ceilalți provin din bibliotecile \texttt{chi}, \texttt{httplog} și
+\texttt{cors}, care respectă aceeași semnătură, deci pot fi combinați liber. Ordinea face parte din soluție
+(listingul~\ref{lst:middleware}): primul decorator este cel exterior, iar jurnalizarea trebuie să cuprindă tot ce urmează, ca
+să înregistreze și erorile neașteptate.
+
+\begin{lstlisting}[caption={Un decorator HTTP și lanțul de decoratori},label={lst:middleware}]
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// in newRouter: the first one is the outermost
+r.Use(middleware.RequestID)
+r.Use(middleware.ClientIPFromXFF(cfg.TrustedProxies...))
+r.Use(httplog.RequestLogger(logger, &httplog.Options{
+	// ...
+	RecoverPanics: true,
+}))
+r.Use(httpx.ExposeRequestID)
+r.Use(httpx.SecurityHeaders)
+if len(cfg.CORSAllowedOrigins) > 0 {
+	r.Use(corsMiddleware(cfg.CORSAllowedOrigins))
+}
+\end{lstlisting}
+
+La promovări, includerea interfeței oferă decoratorului toate metodele cardului învelit; el le redefinește doar pe cele pe care le
+schimbă (listingul~\ref{lst:promotion}). Titlul, de exemplu, trece neschimbat prin toate straturile.
+
+\Needspace{17\baselineskip}
+\begin{lstlisting}[caption={Decoratorul pentru un anunț evidențiat},label={lst:promotion}]
+type Featured struct {
+	ListingCard // the wrapped card
+}
+
+func (f Featured) Badges() []Badge {
+	return append([]Badge{BadgeFeatured}, f.ListingCard.Badges()...)
+}
+func (f Featured) Boost() int { return f.ListingCard.Boost() + featuredBoost }
+func (f Featured) PromotionFee() money.Money {
+	return addFee(f.ListingCard.PromotionFee(), featuredFee)
+}
+\end{lstlisting}
+
+Un anunț cu toate cele trei promovări este \texttt{Featured\{Highlighted\{Urgent\{card\}\}\}}, iar taxa lui se adună strat cu
+strat: 20 + 5 + 3 = 28 EUR. Funcția \texttt{Promote} aplică fiecare promovare o singură dată și într-o ordine fixă.
+Promovările sunt implementate și testate, dar nu sunt încă folosite de aplicație: cumpărarea și afișarea lor sunt planificate,
+iar taxele sunt orientative.
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:decorator-middleware} prezintă decoratorii HTTP, numerotați de la exterior spre interior.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{patterns/decorator-middleware}
+  \caption{Decorator: prelucrarea cererilor HTTP}\label{fig:decorator-middleware}
+\end{figure}
+
+Figura~\ref{fig:decorator-promotions} prezintă promovările. Fiecare decorator este un card și conține, la rândul său, un
+card, ceea ce permite suprapunerea lor.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\linewidth]{patterns/decorator-promotions}
+  \caption{Decorator: promovarea anunțurilor}\label{fig:decorator-promotions}
+\end{figure}
+
+\subsection{Testare}
+Testele se află în \texttt{routes\_test.go}, \texttt{middleware\_test.go} și \texttt{promotion\_test.go}:
+\begin{itemize}
+  \item \texttt{TestMiddlewareStack}: o rută care eșuează neașteptat răspunde cu 500, dar păstrează identificatorul și antetele
+    de securitate, ceea ce confirmă ordinea;
+  \item \texttt{TestSecurityHeaders} și \texttt{TestExposeRequestID}: decoratorii proprii;
+  \item \texttt{TestPromote}: promovări simple, suprapuse și repetate;
+  \item \texttt{TestDecoratorsWrapAnyCard}: fiecare strat depinde doar de cardul pe care îl învelește.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{apeluri ajutătoare în fiecare handler}: repetate și ușor de omis;
+  \item \textbf{o singură funcție pentru toate prelucrările}: nu ar permite omiterea uneia, de exemplu a limitei de timp la
+    conexiunile WebSocket;
+  \item \textbf{câmpuri logice pe anunț}: fiecare loc care afișează un card ar repeta aceleași condiții;
+  \item \textbf{Strategy}: alege o variantă dintre mai multe, pe când promovările se cumulează.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Facade}
-% checkout: CheckoutFacade.
-De completat.
 
+\subsection{Problema}
+Finalizarea unei vânzări implică cinci părți ale sistemului, într-o ordine fixă: se creează comanda, se calculează
+comisionul, se încasează plata, se verifică notificarea furnizorului și, după confirmarea ambelor părți, licitația este marcată
+ca vândută. Fără un punct unic de intrare, handlerul HTTP și codul care reacționează la evenimente ar trebui să cunoască toate
+aceste părți și ordinea lor.
+
+\subsection{Localizare}
+Fațada se află în \path{backend/internal/checkout/facade.go}, iar interfețele prin care ajunge la subsisteme în
+\texttt{domain.go}. Clienții ei sunt în \texttt{handler.go} și \texttt{events.go}, din același pachet.
+
+\subsection{Realizare}
+Fațada are câte o metodă pentru fiecare acțiune a utilizatorului, de exemplu \texttt{PayFee} sau \texttt{Confirm}.
+Tabelul~\ref{tbl:facade} arată subsistemele pe care le coordonează.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Facade}\label{tbl:facade}
+  \begin{tabular}{|p{2.4cm}|>{\RaggedRight\arraybackslash}p{6.5cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{2.4cm+6.5cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} & \textbf{Responsabilitate} \\ \hline
+    Facade & \texttt{checkout.CheckoutFacade} & Ordinea pașilor \\ \hline
+    Subsistem & \texttt{checkout.PostgresRepository} & Comenzi, liste de pași, contacte \\ \hline
+    Subsistem & \texttt{catalog.Service} & Comisionul, după categorie \\ \hline
+    Subsistem & \texttt{money.Converter} & Conversia în EUR și în lei \\ \hline
+    Subsistem & \texttt{payment.Providers} & Încasarea și verificarea plății \\ \hline
+    Subsistem & \texttt{auction.Service} & Trecerea licitației în starea vândută \\ \hline
+    Client & \texttt{checkout.Handler}, \texttt{Subscribe} & Apelează doar fațada \\ \hline
+  \end{tabular}
+\end{table}
+
+Listingul~\ref{lst:facade} arată plata comisionului. Cine apelează metoda nu știe că unii furnizori acceptă doar lei și nici
+cum se calculează suma.
+
+\Needspace{29\baselineskip}
+\begin{lstlisting}[caption={Plata comisionului prin fațadă},label={lst:facade}]
+func (f *CheckoutFacade) PayFee(ctx context.Context, orderID, userID string,
+	provider payment.Provider) (Fee, error) {
+	d, role, err := f.load(ctx, orderID, userID)
+	// ... only the buyer, only if not paid yet
+	factory, err := f.payments.Get(provider)
+	// ...
+	fee, err := f.feeEUR(ctx, d) // price to EUR, then the category's fee
+	// ...
+	processor := factory.NewProcessor()
+	req := payment.ChargeRequest{OrderID: d.ID, Amount: fee /* ... */}
+	charge, err := processor.Charge(ctx, req)
+	if errors.Is(err, payment.ErrUnsupportedCurrency) { // Paynet, MIA: lei only
+		if req.Amount, err = f.rates.Convert(ctx, fee, money.MDL); err != nil {
+			return Fee{}, fmt.Errorf("checkout: buyer fee in MDL: %w", err)
+		}
+		charge, err = processor.Charge(ctx, req)
+	}
+	// ...
+	o, err := f.orders.StartFee(ctx, d.ID, Fee{ /* ... */ }, f.now().UTC())
+	// ...
+	return o.Fee, nil
+}
+\end{lstlisting}
+
+Tot fațada aplică regulile care privesc mai multe subsisteme: contactele devin vizibile abia după plata comisionului, iar
+licitația este încheiată doar la a doua confirmare.
+
+\subsection{Diagrama de clase}
+În figura~\ref{fig:facade}, clienții din stânga au o singură dependență, iar subsistemele din dreapta nu știu de existența
+fațadei.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\linewidth]{patterns/facade}
+  \caption{Facade: finalizarea vânzării}\label{fig:facade}
+\end{figure}
+
+\subsection{Testare}
+Testele din \texttt{facade\_test.go} folosesc un repository simulat, dar furnizorii de plăți și regula de comision din proiect:
+\begin{itemize}
+  \item \texttt{TestPayFeeProviders}: același comision este încasat în EUR prin MAIB și în lei prin Paynet și MIA;
+  \item \texttt{TestContactsAfterFee}: contactele nu sunt vizibile înainte de plată;
+  \item \texttt{TestWebhookHandling}: notificările repetate sau nepotrivite nu schimbă nimic;
+  \item \texttt{TestChecklistAndConfirm}: vânzarea se încheie doar după ambele confirmări.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{apelarea subsistemelor din handler}: ordinea pașilor ar fi repetată, iar fiecare client ar depinde de cinci
+    componente;
+  \item \textbf{evenimente între subsisteme}: utilizatorul așteaptă un răspuns în aceeași cerere; evenimentele rămân pentru
+    reacțiile celorlalte module;
+  \item \textbf{Mediator}: presupune comunicare în ambele sensuri, iar aici subsistemele nu cunosc fațada.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Composite}
-% catalog: arborele de categorii.
-De completat.
 
+\subsection{Problema}
+Categoriile sunt organizate pe niveluri: Vehicule → Mașini → Sedan, SUV și altele. Pentru orice categorie, indiferent de
+nivel, trebuie să se poată afișa subcategoriile, găsi o categorie după nume și obține lista tipurilor de caroserie. Fără o
+interfață comună, fiecare apelant și-ar scrie propria parcurgere, cu verificări pentru a distinge frunzele de ramuri.
+
+\subsection{Localizare}
+Șablonul se află în \path{backend/internal/catalog/category.go}. Îl folosesc handlerul din același pachet și constructorul de
+anunțuri din modulul \texttt{vehicle}.
+
+\subsection{Realizare}
+Rolurile sunt prezentate în tabelul~\ref{tbl:composite}. Câmpurile comune, precum numele, sunt scrise o singură dată, în
+structura \texttt{info}, inclusă în ambele tipuri de noduri.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Composite}\label{tbl:composite}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Component & Interfața \texttt{Category} \\ \hline
+    Leaf & \texttt{Leaf}: o categorie fără subcategorii, adică un tip de caroserie \\ \hline
+    Composite & \texttt{Group}: o categorie care conține altele \\ \hline
+    Client & \texttt{catalog.Handler}, \texttt{vehicle.CarListingBuilder} \\ \hline
+  \end{tabular}
+\end{table}
+
+Un grup transmite operația copiilor săi prin aceeași interfață, fără să știe dacă aceștia sunt frunze sau alte grupuri
+(listingul~\ref{lst:composite}).
+
+\Needspace{27\baselineskip}
+\begin{lstlisting}[caption={Operațiile recursive ale arborelui de categorii},label={lst:composite}]
+func (l *Leaf) LeafSlugs() []string { return []string{l.slug} }
+
+func (g *Group) LeafSlugs() []string {
+	var slugs []string
+	for _, c := range g.children {
+		slugs = append(slugs, c.LeafSlugs()...)
+	}
+	return slugs
+}
+
+func (g *Group) Find(slug string) (Category, bool) {
+	if g.slug == slug {
+		return g, true
+	}
+	for _, c := range g.children {
+		if found, ok := c.Find(slug); ok { // the child decides how to search itself
+			return found, true
+		}
+	}
+	return nil, false
+}
+\end{lstlisting}
+
+În baza de date, fiecare categorie reține doar identificatorul părintelui. Funcția \texttt{BuildTree} transformă rândurile în
+arbore și refuză datele greșite, de exemplu un ciclu sau un părinte inexistent.
+
+\subsection{Diagrama de clase}
+Figura~\ref{fig:composite} arată relația specifică șablonului: \texttt{Group} implementează \texttt{Category} și conține, la
+rândul său, obiecte \texttt{Category}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\linewidth]{patterns/composite}
+  \caption{Composite: arborele de categorii}\label{fig:composite}
+\end{figure}
+
+\subsection{Testare}
+Testele se află în \texttt{category\_test.go} și \texttt{handler\_test.go}:
+\begin{itemize}
+  \item \texttt{TestCompositeUniformTreatment}: aceleași apeluri funcționează pe rădăcină, pe grupuri și pe frunze;
+  \item \texttt{TestBuildTree} și \texttt{TestBuildTreeBroken}: arborele este construit, iar datele greșite sunt refuzate;
+  \item \texttt{TestCategoriesHandler}: arborele este transmis corect ca răspuns HTTP.
+\end{itemize}
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{o singură structură, cu o listă de copii}: mai simplă, dar fiecare operație ar avea nevoie de propria
+    parcurgere și de verificări pentru frunze;
+  \item \textbf{un model fix, cu două niveluri}: ar trebui rescris la adăugarea unui nivel;
+  \item \textbf{interogări recursive în SQL}: ar împrăștia logica arborelui în mai multe interogări, deși tabelul are doar
+    câteva rânduri.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\Needspace{10\baselineskip}
 \section{Proxy}
-% Proxy cu cache pentru cursul valutar.
-De completat.
+
+\subsection{Problema}
+Prețurile sunt afișate în EUR, împreună cu echivalentul în lei, deci cursul valutar este cerut foarte des. BNM îl stabilește
+însă o singură dată pe zi. Dacă serviciul ar fi apelat de fiecare dată, site-ul ar deveni la fel de lent ca acesta, iar o
+întrerupere a lui ar opri și afișarea prețurilor. Codul care cere cursul nu ar trebui să se ocupe de aceste aspecte.
+
+\subsection{Localizare}
+Proxy-ul se află în \path{backend/internal/platform/money/cache.go}, iar interfața comună în \texttt{exchange.go}, din același
+pachet. Cele două obiecte sunt legate în \path{backend/cmd/api/main.go}.
+
+\subsection{Realizare}
+Este un proxy cu memorie cache: implementează aceeași interfață ca adaptorul BNM și îl apelează doar când este necesar.
+Rolurile sunt prezentate în tabelul~\ref{tbl:proxy}.
+
+\begin{table}[H]
+  \caption{Rolurile șablonului Proxy}\label{tbl:proxy}
+  \begin{tabular}{|p{3.4cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{3.4cm}}|}
+    \hline
+    \textbf{Rol} & \textbf{Tip Go} \\ \hline
+    Subject & Interfața \texttt{money.RateProvider} \\ \hline
+    RealSubject & \texttt{bnm.Adapter}: apelul lent, care poate eșua \\ \hline
+    Proxy & \texttt{money.CachedRates} \\ \hline
+    Client & \texttt{money.Converter}, \texttt{money.RatesHandler} \\ \hline
+  \end{tabular}
+\end{table}
+
+Decizia de a răspunde din memorie sau de a apela serviciul este luată în metoda \texttt{Latest}
+(listingul~\ref{lst:proxy}).
+
+\begin{lstlisting}[caption={Proxy-ul cu memorie cache pentru cursul valutar},label={lst:proxy}]
+func (c *CachedRates) Latest(ctx context.Context) (ExchangeRates, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.now()
+	age := now.Sub(c.fetchedAt)
+	if c.have && age < c.ttl {
+		return c.copy(), nil
+	}
+	if now.Before(c.retryAt) { // provider failed a moment ago: don't hammer it
+		// ... old rates if usable, otherwise the last error
+	}
+
+	fresh, err := c.upstream.Latest(ctx)
+	if err == nil {
+		// ... store fresh in the cache
+		return c.copy(), nil
+	}
+	if ctx.Err() == nil { // the provider failed, not this caller giving up
+		c.retryAt, c.lastErr = now.Add(c.retryAfter), err
+	}
+	if c.have && age < c.maxStale {
+		return c.copy(), nil // stale but usable: better than no prices at all
+	}
+	return ExchangeRates{}, fmt.Errorf("%w: %w", ErrRatesUnavailable, err)
+}
+\end{lstlisting}
+
+Proxy-ul adaugă patru reguli, fără să schimbe interfața:
+\begin{itemize}
+  \item cursul este păstrat \textbf{o oră}, valoare care poate fi configurată;
+  \item cererile simultane așteaptă \textbf{un singur apel} către BNM, datorită blocării cu mutex;
+  \item dacă BNM nu răspunde, ultimul curs este folosit până la \textbf{72 de ore};
+  \item după un eșec, serviciul este apelat din nou cel mai devreme peste \textbf{un minut}.
+\end{itemize}
+
+\subsection{Diagrama de clase}
+În figura~\ref{fig:proxy}, proxy-ul și adaptorul implementează aceeași interfață, iar clienții nu pot deosebi unul de celălalt.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.75\linewidth]{patterns/proxy}
+  \caption{Proxy: cursul valutar păstrat în memorie}\label{fig:proxy}
+\end{figure}
+
+\subsection{Testare}
+Testele din \texttt{cache\_test.go} folosesc un ceas simulat, deci nu așteaptă trecerea timpului:
+\begin{itemize}
+  \item \texttt{TestCachedRatesTTL}: un singur apel cât timp cursul este valabil;
+  \item \texttt{TestCachedRatesStaleOnError}: cursul vechi este folosit cât timp BNM nu răspunde;
+  \item \texttt{TestCachedRatesOneFetchForConcurrentMisses}: 20 de cereri simultane produc un singur apel.
+\end{itemize}
+
+Testul \texttt{TestBehindCache}, din pachetul \texttt{bnm}, verifică proxy-ul împreună cu adaptorul real și un server BNM simulat.
+
+\subsection{Justificarea alegerii}
+Alternativele respinse au fost:
+\begin{itemize}
+  \item \textbf{memoria cache în adaptor}: ar amesteca traducerea datelor cu decizia de a apela serviciul;
+  \item \textbf{memoria cache în fiecare client}: ar repeta logica, iar clienții ar putea folosi cursuri diferite;
+  \item \textbf{Decorator}: are aceeași structură, dar alt scop; aici nu se adaugă informații, ci se controlează accesul la un
+    serviciu lent;
+  \item \textbf{actualizarea periodică în fundal}: ar apela BNM și când nu există vizitatori și ar avea nevoie de aceleași
+    reguli pentru erori.
+\end{itemize}

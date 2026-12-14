@@ -1,93 +1,44 @@
 @startuml decorator-middleware
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Decorator pattern — HTTP middleware (backend/cmd/api/routes.go).
 ' Roles: Component = http.Handler, ConcreteComponent = route handlers,
 ' Decorator = middleware func(next http.Handler) http.Handler (the returned closure keeps next),
 ' ConcreteDecorators = chi's RequestID / ClientIPFromXFF / Timeout, httplog's RequestLogger,
 ' go-chi/cors Handler, and our httpx.ExposeRequestID / httpx.SecurityHeaders.
 ' Go → UML: interface → «interface», func type → class.
+' The numbers are the order in newRouter: 1 is the outermost, 7 the innermost.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 10
+skinparam ranksep 60
 hide empty members
+hide circle
 
-title Decorator — HTTP middleware
-
-interface "http.Handler" as Handler <<interface>> <<Component>> {
-  +ServeHTTP(w http.ResponseWriter, r *http.Request)
+left to right direction
+interface "http.Handler" as Handler <<interface, Component>> {
+  +ServeHTTP(w, r)
 }
-
-class "route handler" as Route <<ConcreteComponent>> {
-  e.g. httpx.Health(db, timeout) http.HandlerFunc
-}
-
-class "middleware" as Decorator <<func type>> <<Decorator>> {
+class "route handler" as Route <<ConcreteComponent>>
+class "middleware" as M <<Decorator, func type>> {
   func(next http.Handler) http.Handler
-  --
-  returns an http.HandlerFunc closure that
-  does work, calls next.ServeHTTP(w, r),
-  does more work
 }
+class "1. middleware.RequestID" as D1 <<ConcreteDecorator>>
+class "2. middleware.ClientIPFromXFF" as D2 <<ConcreteDecorator>>
+class "3. httplog.RequestLogger" as D3 <<ConcreteDecorator>>
+class "4. httpx.ExposeRequestID" as D4 <<ConcreteDecorator>>
+class "5. httpx.SecurityHeaders" as D5 <<ConcreteDecorator>>
+class "6. cors.Handler" as D6 <<ConcreteDecorator>>
+class "7. middleware.Timeout" as D7 <<ConcreteDecorator>>
 
-package "chi/v5/middleware" as chimw {
-  class "RequestID" as RequestID <<ConcreteDecorator>> {
-    X-Request-Id (or a new ID) into the
-    context: GetReqID(ctx)
-  }
-  class "ClientIPFromXFF(trustedCIDRs...)" as ClientIP <<ConcreteDecorator>> {
-    client IP into the context: GetClientIP(ctx);
-    XFF only believed from TRUSTED_PROXIES
-  }
-  class "Timeout(d)" as Timeout <<ConcreteDecorator>> {
-    context deadline, 504; per route group:
-    apiTimeout 10 s on /api and the SPA,
-    longer for uploads, never on /ws
-  }
-}
-
-package "go-chi/httplog/v3" as httplog {
-  class "RequestLogger(logger, opts)" as Logger <<ConcreteDecorator>> {
-    one slog line per request (5xx error, 4xx warn);
-    RecoverPanics: panic → 500 + stack in the log
-  }
-}
-
-package "go-chi/cors" as gocors {
-  class "Handler(Options)" as CORS <<ConcreteDecorator>> {
-    only when CORS_ALLOWED_ORIGINS is set;
-    preflight → 200 + Allow-*
-  }
-}
-
-package "internal/platform/httpx" as httpx {
-  class "ExposeRequestID" as Expose <<ConcreteDecorator>> {
-    X-Request-Id response header;
-    httplog.SetAttrs("http.request.id")
-  }
-  class "SecurityHeaders" as Security <<ConcreteDecorator>> {
-    nosniff, Referrer-Policy,
-    CSP frame-ancestors 'none'
-  }
-}
-
-Route ..|> Handler
-Decorator ..|> Handler : returns
-Decorator o--> "1" Handler : next
-RequestID ..|> Decorator : has type
-ClientIP ..|> Decorator : has type
-Logger ..|> Decorator : has type
-Expose ..|> Decorator : has type
-Security ..|> Decorator : has type
-CORS ..|> Decorator : has type
-Timeout ..|> Decorator : has type
-
-note bottom of Decorator
-  Registered with chi's r.Use in newRouter; the first is the outermost:
-  RequestID( ClientIP( httplog( ExposeRequestID( SecurityHeaders( CORS( router → Timeout( route ) ) ) ) ) ) )
-  The request goes in left to right; the response comes back right to left.
-end note
-
-note bottom of Logger
-  Also decorates the ResponseWriter:
-  middleware.NewWrapResponseWriter(w)
-  records status and bytes written.
-end note
+Handler <|.. Route
+Handler <|.. M
+Handler "1" <--o M : next
+M <|.. D1
+M <|.. D2
+M <|.. D3
+M <|.. D4
+M <|.. D5
+M <|.. D6
+M <|.. D7
 @enduml

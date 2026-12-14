@@ -688,7 +688,7 @@ checks, and adding a level to the tree would mean changing all of them.
 | Component | `Category` interface | `ID`, `Slug`, `Name`, `Children`, `Find`, `LeafSlugs` |
 | Leaf | `*Leaf` | a category with no subcategories (a body type); `Children()` is `nil` |
 | Composite | `*Group` | holds `children []Category`; `Add` appends; operations recurse into the children |
-| Client | `catalog.Handler` (`toCategoryResponse`), `BuildTree`, later search | use only `Category` |
+| Client | `catalog.Handler` (`toCategoryResponse`), `vehicle.CarListingBuilder` (body slug → category id), `BuildTree` | use only `Category` |
 
 Shared fields (`id`, `slug`, `name`) live in an unexported `info` struct that both node types
 embed, so `ID()`, `Slug()` and `Name()` are written once and promoted (Go has no base class).
@@ -931,8 +931,9 @@ card.PromotionFee() // 23.00 EUR
 ```
 
 Badges are keys (`featured`, `urgent`), translated by the frontend. Fees and boosts are
-placeholders until the business sets them. Storing which promotions a listing bought, and
-charging for them, come with the payment module; the decorators don't change for that.
+placeholders until the business sets them. **Not wired into the app yet:** only the tests call
+`NewListingCard` and `Promote`. Buying a promotion, storing it and showing it on the cards are
+planned; the decorators don't change for that.
 
 **Diagram:** `docs/diagrams/patterns/decorator-promotions.puml`
 
@@ -1144,7 +1145,7 @@ func (c *CachedRates) Latest(ctx context.Context) (ExchangeRates, error) {
     if c.have && age < c.maxStale {
         return c.copy(), nil                       // stale but usable
     }
-    return ExchangeRates{}, fmt.Errorf("money: exchange rates unavailable: %w", err)
+    return ExchangeRates{}, fmt.Errorf("%w: %w", ErrRatesUnavailable, err)
 }
 ```
 
