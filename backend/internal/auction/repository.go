@@ -29,6 +29,12 @@ type Repository interface {
 	// Create stores a scheduled auction for the listing. It reports false, and stores nothing,
 	// if the listing already has an auction.
 	Create(ctx context.Context, listingID string, startsAt, endsAt time.Time) (bool, error)
+	// CreateMissing creates the scheduled auction of every listing approved by approvedBefore
+	// that has none, and returns those listings' IDs. A window that should have started
+	// already starts at now instead and keeps its length.
+	CreateMissing(ctx context.Context, approvedBefore, now time.Time) ([]string, error)
+	// AwaitingCompletion returns the auctions in that state since before or earlier.
+	AwaitingCompletion(ctx context.Context, before time.Time) ([]*Auction, error)
 	// ByListing returns the listing's auction, or ErrNotFound.
 	ByListing(ctx context.Context, listingID string) (*Auction, error)
 	// ByID returns the auction, or ErrNotFound. Not locked: for reading only.
@@ -81,6 +87,35 @@ func (r *PostgresRepository) Create(ctx context.Context, listingID string, start
 		return false, fmt.Errorf("auction: create: %w", err)
 	}
 	return n == 1, nil
+}
+
+func (r *PostgresRepository) CreateMissing(ctx context.Context, approvedBefore, now time.Time) ([]string, error) {
+	rows, err := r.q.CreateMissingAuctions(ctx, dbgen.CreateMissingAuctionsParams{
+		ApprovedBefore: pgtype.Timestamptz{Time: approvedBefore, Valid: true},
+		Now:            pgtype.Timestamptz{Time: now, Valid: true},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("auction: create missing: %w", err)
+	}
+	ids := make([]string, len(rows))
+	for i, id := range rows {
+		ids[i] = id.String()
+	}
+	return ids, nil
+}
+
+func (r *PostgresRepository) AwaitingCompletion(ctx context.Context, before time.Time) ([]*Auction, error) {
+	rows, err := r.q.ListAwaitingCompletion(ctx, pgtype.Timestamptz{Time: before, Valid: true})
+	if err != nil {
+		return nil, fmt.Errorf("auction: awaiting completion: %w", err)
+	}
+	auctions := make([]*Auction, len(rows))
+	for i, row := range rows {
+		if auctions[i], err = toAuction(row.Auction, row.Listing); err != nil {
+			return nil, err
+		}
+	}
+	return auctions, nil
 }
 
 func (r *PostgresRepository) ByListing(ctx context.Context, listingID string) (*Auction, error) {

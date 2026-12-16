@@ -23,11 +23,12 @@ import (
 // memLifecycle is a Lifecycle over auctions kept in memory. It runs the real states and the
 // same advance function as Service, so only storage and locking are faked.
 type memLifecycle struct {
-	mu       sync.Mutex
-	auctions map[string]*Auction
-	bids     map[string]Outcome // the high bid per auction
-	events   []eventbus.Event
-	failNext int // the next failNext Advance calls fail, like a database that is down
+	mu            sync.Mutex
+	auctions      map[string]*Auction
+	bids          map[string]Outcome // the high bid per auction
+	events        []eventbus.Event
+	createMissing func() error
+	failNext      int // the next failNext Advance calls fail, like a database that is down
 }
 
 func newMemLifecycle() *memLifecycle {
@@ -50,6 +51,14 @@ func (m *memLifecycle) add(t *testing.T, id string, startsIn, lasts time.Duratio
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.auctions[id] = a
+}
+
+// CreateMissing runs the test's hook, if it set one.
+func (m *memLifecycle) CreateMissing(context.Context) error {
+	if m.createMissing == nil {
+		return nil
+	}
+	return m.createMissing()
 }
 
 func (m *memLifecycle) Due(_ context.Context, before time.Time) ([]Due, error) {
@@ -298,6 +307,27 @@ func TestSchedulerPicksUpNewAuctions(t *testing.T) {
 	})
 }
 
+// TestSchedulerCreatesMissing: an auction that a sweep has to create first is started by that
+// same sweep.
+func TestSchedulerCreatesMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lc := newMemLifecycle()
+		sweeps := 0
+		lc.createMissing = func() error {
+			if sweeps++; sweeps == 2 {
+				lc.add(t, "lost", 0, 24*time.Hour, 0)
+			}
+			return nil
+		}
+		second := time.Now().Add(DefaultSweepInterval)
+		runScheduler(t, lc)
+		sleepUntil(second.Add(time.Second))
+		if got := lc.state("lost"); got != StateActive {
+			t.Errorf("after the sweep that created it: %s, want active", got)
+		}
+	})
+}
+
 // TestSchedulerRetriesAfterError: a failed Advance isn't lost; the next sweep tries again.
 func TestSchedulerRetriesAfterError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -306,6 +336,7 @@ func TestSchedulerRetriesAfterError(t *testing.T) {
 		// don't fire at the same fake instant in an unspecified order.
 		lc.add(t, "a1", 45*time.Second, 24*time.Hour, 0)
 		lc.failNext = 1
+		lc.createMissing = func() error { return errors.New("database is down") } // must not stop the sweep
 		start := time.Now().Add(45 * time.Second)
 		runScheduler(t, lc)
 

@@ -207,12 +207,16 @@ func run(ctx context.Context) error {
 	// what came due while the server was down, and the bus drops events nobody has subscribed
 	// to yet (an auction that ended during a restart would notify no one). The auction
 	// scheduler starts and ends auctions and expires deals; the overdue job reports deals not
-	// completed within 7 days (DealOverdue).
+	// completed within 7 days (DealOverdue). The scheduler and the recovery job also redo the
+	// work of events lost in a crash (ADR 0016).
 	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
 	var jobs sync.WaitGroup
 	jobs.Go(func() { auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx) })
 	jobs.Go(func() {
 		checkout.NewOverdueJob(orders, bus, checkout.DefaultOverdueInterval, logger).Run(schedulerCtx)
+	})
+	jobs.Go(func() {
+		checkout.NewRecoveryJob(checkoutFacade, auctions, checkout.DefaultRecoveryInterval).Run(schedulerCtx)
 	})
 	// Runs at once, so it also warms the rates cache before the first visitor.
 	jobs.Go(func() {

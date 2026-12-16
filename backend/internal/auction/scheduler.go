@@ -12,6 +12,8 @@ const DefaultSweepInterval = 30 * time.Second
 
 // Lifecycle is what the Scheduler drives. *Service implements it.
 type Lifecycle interface {
+	// CreateMissing creates the auctions whose ListingApproved was lost.
+	CreateMissing(ctx context.Context) error
 	// Due returns the auctions whose next deadline is at or before before.
 	Due(ctx context.Context, before time.Time) ([]Due, error)
 	// Advance handles a deadline that has come and returns the next one (zero: none left).
@@ -77,8 +79,12 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// sweep arms a timer for every auction due before the next sweep.
+// sweep creates the auctions that are missing, then arms a timer for every auction due before
+// the next sweep. If the first part fails, the existing auctions still run on time.
 func (s *Scheduler) sweep(ctx context.Context) {
+	if err := s.lc.CreateMissing(ctx); err != nil {
+		s.logger.ErrorContext(ctx, "auction scheduler: create missing auctions", "err", err)
+	}
 	due, err := s.lc.Due(ctx, time.Now().Add(s.interval))
 	if err != nil {
 		s.logger.ErrorContext(ctx, "auction scheduler: sweep", "err", err)

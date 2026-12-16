@@ -36,6 +36,12 @@ func (r *memRepo) get(id string) (*Auction, error) {
 func (r *memRepo) Create(context.Context, string, time.Time, time.Time) (bool, error) {
 	return false, nil
 }
+func (r *memRepo) CreateMissing(context.Context, time.Time, time.Time) ([]string, error) {
+	return nil, nil
+}
+func (r *memRepo) AwaitingCompletion(context.Context, time.Time) ([]*Auction, error) {
+	return nil, nil
+}
 func (r *memRepo) ByListing(context.Context, string) (*Auction, error) { return nil, ErrNotFound }
 func (r *memRepo) Due(context.Context, time.Time) ([]Due, error)       { return nil, nil }
 

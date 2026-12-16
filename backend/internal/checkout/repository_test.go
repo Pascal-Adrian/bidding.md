@@ -96,6 +96,12 @@ func TestPostgresRepository(t *testing.T) {
 		t.Errorf("second CreateOrder for the auction: %s, %v; want the same order", again.ID, err)
 	}
 
+	other := insertFixture(t, tx) // its auction has no order
+	buyers, err := repo.OrderBuyers(ctx, []string{f.auctionID, other.auctionID})
+	if err != nil || len(buyers) != 1 || buyers[f.auctionID] != f.buyer {
+		t.Errorf("OrderBuyers = %v, %v; want only %s", buyers, err, f.auctionID)
+	}
+
 	d, err := repo.DetailsByAuction(ctx, f.auctionID, f.seller)
 	if err != nil || d.ID != o.ID || d.ListingTitle != "2018 Skoda Octavia" || d.CategoryID == 0 ||
 		d.Buyer.Email != f.buyerEmail || d.Buyer.Phone == "" || d.Seller.Phone != "" {

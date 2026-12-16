@@ -1188,7 +1188,9 @@ events); `backend/internal/messaging/events.go` (`Service.Subscribe` opens, clos
 threads on four auction events and checkout's `DealOverdue`; `Push` forwards `MessageSent` to
 the thread's WebSocket topic); `backend/internal/admin/events.go` (`Service.SubscribeEventLog`
 stores every event in `event_log` through `SubscribeEvery`). Subscribers whose work must not be lost wrap it in
-`eventbus.Retry` (`retry.go`), since the bus delivers each event once. `audit` is planned; each
+`eventbus.Retry` (`retry.go`), since the bus delivers each event once; for the two events a sale
+depends on, sweeps also redo the work of an event lost in a crash
+([ADR 0016](adr/0016-recovery-sweeps-for-lost-events.md)). `audit` is planned; each
 module declares its events in its own `events.go`.
 
 **How:**

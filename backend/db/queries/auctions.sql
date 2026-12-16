@@ -56,3 +56,25 @@ VALUES (@auction_id, @buyer_id, @by_moderator, @backed_out_at);
 
 -- name: ListAuctionBackouts :many
 SELECT buyer_id FROM auction_backouts WHERE auction_id = @auction_id;
+
+-- name: CreateMissingAuctions :many
+-- The auctions of listings approved by @approved_before that have none: their ListingApproved
+-- was lost. A window whose start has passed is moved to start at @now with the same length, so
+-- the seller still gets the full time.
+INSERT INTO auctions (listing_id, starts_at, ends_at)
+SELECT l.id, greatest(l.auction_starts_at, @now::timestamptz),
+       l.auction_ends_at + (greatest(l.auction_starts_at, @now::timestamptz) - l.auction_starts_at)
+FROM listings l
+WHERE l.status = 'approved' AND l.auction_starts_at IS NOT NULL
+  AND coalesce(l.reviewed_at, l.updated_at) <= @approved_before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.listing_id = l.id)
+ON CONFLICT (listing_id) DO NOTHING
+RETURNING listing_id;
+
+-- name: ListAwaitingCompletion :many
+-- Won auctions whose sale isn't finished, in that state since @before or earlier (nothing else
+-- updates the row in this state).
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
+FROM auctions
+JOIN listings ON listings.id = auctions.listing_id
+WHERE auctions.state = 'awaiting_completion' AND auctions.updated_at <= @before::timestamptz;

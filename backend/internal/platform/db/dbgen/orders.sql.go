@@ -513,6 +513,37 @@ func (q *Queries) GetOrderDetailsByAuction(ctx context.Context, arg GetOrderDeta
 	return i, err
 }
 
+const listOrderBuyers = `-- name: ListOrderBuyers :many
+SELECT auction_id, buyer_id FROM orders
+WHERE auction_id = ANY($1::uuid[]) AND status <> 'cancelled'
+`
+
+type ListOrderBuyersRow struct {
+	AuctionID pgtype.UUID
+	BuyerID   pgtype.UUID
+}
+
+// Who holds the order (not a cancelled one) of each of these auctions; none = no row.
+func (q *Queries) ListOrderBuyers(ctx context.Context, auctionIds []pgtype.UUID) ([]ListOrderBuyersRow, error) {
+	rows, err := q.db.Query(ctx, listOrderBuyers, auctionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOrderBuyersRow
+	for rows.Next() {
+		var i ListOrderBuyersRow
+		if err := rows.Scan(&i.AuctionID, &i.BuyerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markOrdersOverdue = `-- name: MarkOrdersOverdue :many
 UPDATE orders
 SET overdue_at = $1, updated_at = $1

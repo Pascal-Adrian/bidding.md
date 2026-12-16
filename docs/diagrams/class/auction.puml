@@ -80,6 +80,9 @@ package auction {
     +OfferSecondChance(ctx, auctionID) error
     +MarkUnsold(ctx, auctionID, buyerID) error
     +ExtendNegotiation(ctx, auctionID, by) error
+    +CreateMissing(ctx) error
+    +Won(ctx) ([]AuctionWon, error)
+    +AnnounceWon(ctx, auctionID, buyerID) (bool, error)
   }
   class Deal {
     +Details
@@ -109,6 +112,8 @@ package auction {
   }
   interface Repository <<interface>> {
     +Create(ctx, listingID, startsAt, endsAt) (bool, error)
+    +CreateMissing(ctx, approvedBefore, now) ([]string, error)
+    +AwaitingCompletion(ctx, before) ([]*Auction, error)
     +ByListing(ctx, listingID) (*Auction, error)
     +Change(ctx, id, change ChangeFunc) (*Auction, error)
     +Due(ctx, before) ([]Due, error)
@@ -125,6 +130,7 @@ package auction {
     +At time.Time
   }
   interface Lifecycle <<interface>> {
+    +CreateMissing(ctx) error
     +Due(ctx, before) ([]Due, error)
     +Advance(ctx, auctionID) (time.Time, error)
   }

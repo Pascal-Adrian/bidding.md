@@ -11,6 +11,11 @@ RETURNING *;
 -- name: GetOpenOrderByAuction :one
 SELECT * FROM orders WHERE auction_id = @auction_id AND status <> 'cancelled';
 
+-- name: ListOrderBuyers :many
+-- Who holds the order (not a cancelled one) of each of these auctions; none = no row.
+SELECT auction_id, buyer_id FROM orders
+WHERE auction_id = ANY(@auction_ids::uuid[]) AND status <> 'cancelled';
+
 -- name: CountCompletedPurchases :one
 -- How many sales the user completed as the buyer (bidding's new-account limit).
 SELECT count(*) FROM orders WHERE buyer_id = @buyer_id AND status = 'completed';

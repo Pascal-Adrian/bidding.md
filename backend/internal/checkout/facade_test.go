@@ -114,6 +114,18 @@ func (r *fakeRepo) CompletedPurchases(_ context.Context, buyerID string) (int, e
 	return n, nil
 }
 
+func (r *fakeRepo) OrderBuyers(_ context.Context, auctionIDs []string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	buyers := map[string]string{}
+	for _, o := range r.orders {
+		if slices.Contains(auctionIDs, o.AuctionID) && o.Status != StatusCancelled {
+			buyers[o.AuctionID] = o.BuyerID
+		}
+	}
+	return buyers, nil
+}
+
 func (r *fakeRepo) MarkOverdue(_ context.Context, now time.Time) ([]Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

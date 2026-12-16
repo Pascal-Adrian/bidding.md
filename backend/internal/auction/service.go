@@ -68,7 +68,8 @@ func (s *Service) SubscribeListingApproved(sub eventbus.Subscriber) error {
 
 // onListingApproved creates the scheduled auction with the window the admin confirmed. Every
 // approved listing has a window (buy-it-now included), so an event without one is a bug in
-// the publisher and is refused. A repeated event creates nothing.
+// the publisher and is refused. A repeated event creates nothing. A database hiccup is retried;
+// what is lost even so, CreateMissing finds later.
 func (s *Service) onListingApproved(ctx context.Context, e catalog.ListingApproved) error {
 	if e.AuctionStartsAt.IsZero() || e.AuctionEndsAt.IsZero() {
 		return fmt.Errorf("%w: listing %s: approved without an auction window", ErrInvalid, e.ListingID)
@@ -76,7 +77,12 @@ func (s *Service) onListingApproved(ctx context.Context, e catalog.ListingApprov
 	if !e.AuctionEndsAt.After(e.AuctionStartsAt) {
 		return fmt.Errorf("%w: listing %s: the end must be after the start", ErrInvalid, e.ListingID)
 	}
-	created, err := s.repo.Create(ctx, e.ListingID, e.AuctionStartsAt.UTC(), e.AuctionEndsAt.UTC())
+	var created bool
+	err := eventbus.Retry(ctx, s.logger.With("listing", e.ListingID), eventbus.DefaultRetryPauses, "auction: creating the auction", func() error {
+		var err error
+		created, err = s.repo.Create(ctx, e.ListingID, e.AuctionStartsAt.UTC(), e.AuctionEndsAt.UTC())
+		return err
+	})
 	if err != nil {
 		return err
 	}

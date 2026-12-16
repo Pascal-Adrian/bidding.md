@@ -96,6 +96,22 @@ func (r *PostgresRepository) CancelOpen(ctx context.Context, auctionID string, n
 	return nil
 }
 
+func (r *PostgresRepository) OrderBuyers(ctx context.Context, auctionIDs []string) (map[string]string, error) {
+	ids, err := parseUUIDs(auctionIDs...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListOrderBuyers(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("checkout: order buyers: %w", err)
+	}
+	buyers := make(map[string]string, len(rows))
+	for _, row := range rows {
+		buyers[row.AuctionID.String()] = row.BuyerID.String()
+	}
+	return buyers, nil
+}
+
 func (r *PostgresRepository) CompletedPurchases(ctx context.Context, buyerID string) (int, error) {
 	id, err := parseUUID(buyerID)
 	if err != nil {

@@ -33,6 +33,46 @@ func (q *Queries) CreateAuction(ctx context.Context, arg CreateAuctionParams) (i
 	return result.RowsAffected(), nil
 }
 
+const createMissingAuctions = `-- name: CreateMissingAuctions :many
+INSERT INTO auctions (listing_id, starts_at, ends_at)
+SELECT l.id, greatest(l.auction_starts_at, $1::timestamptz),
+       l.auction_ends_at + (greatest(l.auction_starts_at, $1::timestamptz) - l.auction_starts_at)
+FROM listings l
+WHERE l.status = 'approved' AND l.auction_starts_at IS NOT NULL
+  AND coalesce(l.reviewed_at, l.updated_at) <= $2::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.listing_id = l.id)
+ON CONFLICT (listing_id) DO NOTHING
+RETURNING listing_id
+`
+
+type CreateMissingAuctionsParams struct {
+	Now            pgtype.Timestamptz
+	ApprovedBefore pgtype.Timestamptz
+}
+
+// The auctions of listings approved by @approved_before that have none: their ListingApproved
+// was lost. A window whose start has passed is moved to start at @now with the same length, so
+// the seller still gets the full time.
+func (q *Queries) CreateMissingAuctions(ctx context.Context, arg CreateMissingAuctionsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, createMissingAuctions, arg.Now, arg.ApprovedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var listing_id pgtype.UUID
+		if err := rows.Scan(&listing_id); err != nil {
+			return nil, err
+		}
+		items = append(items, listing_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAuctionByID = `-- name: GetAuctionByID :one
 SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
@@ -277,6 +317,75 @@ func (q *Queries) ListAuctionsDue(ctx context.Context, before pgtype.Timestamptz
 	for rows.Next() {
 		var i ListAuctionsDueRow
 		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAwaitingCompletion = `-- name: ListAwaitingCompletion :many
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
+FROM auctions
+JOIN listings ON listings.id = auctions.listing_id
+WHERE auctions.state = 'awaiting_completion' AND auctions.updated_at <= $1::timestamptz
+`
+
+type ListAwaitingCompletionRow struct {
+	Auction Auction
+	Listing Listing
+}
+
+// Won auctions whose sale isn't finished, in that state since @before or earlier (nothing else
+// updates the row in this state).
+func (q *Queries) ListAwaitingCompletion(ctx context.Context, before pgtype.Timestamptz) ([]ListAwaitingCompletionRow, error) {
+	rows, err := q.db.Query(ctx, listAwaitingCompletion, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAwaitingCompletionRow
+	for rows.Next() {
+		var i ListAwaitingCompletionRow
+		if err := rows.Scan(
+			&i.Auction.ID,
+			&i.Auction.ListingID,
+			&i.Auction.State,
+			&i.Auction.StartsAt,
+			&i.Auction.EndsAt,
+			&i.Auction.BuyerID,
+			&i.Auction.PriceMinor,
+			&i.Auction.ReserveMet,
+			&i.Auction.CreatedAt,
+			&i.Auction.UpdatedAt,
+			&i.Auction.HasBids,
+			&i.Auction.OfferMinor,
+			&i.Auction.OfferBy,
+			&i.Auction.DeadlineAt,
+			&i.Listing.ID,
+			&i.Listing.SellerID,
+			&i.Listing.CategoryID,
+			&i.Listing.Type,
+			&i.Listing.Title,
+			&i.Listing.Description,
+			&i.Listing.Currency,
+			&i.Listing.StartPriceMinor,
+			&i.Listing.ReserveMinor,
+			&i.Listing.BuyNowMinor,
+			&i.Listing.CreatedAt,
+			&i.Listing.Status,
+			&i.Listing.RejectionReason,
+			&i.Listing.SubmittedAt,
+			&i.Listing.ReviewedAt,
+			&i.Listing.ReviewedBy,
+			&i.Listing.UpdatedAt,
+			&i.Listing.PriceEurMinor,
+			&i.Listing.AuctionStartsAt,
+			&i.Listing.AuctionEndsAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
