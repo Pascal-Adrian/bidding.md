@@ -1,238 +1,331 @@
 % ASS deck (software architecture). Build: `make slides` → docs/presentation-ass/presentation-ass.pdf
-% Facts and figures come from docs/report-ass; keep them in sync.
-\documentclass[aspectratio=169,11pt,xcolor=table]{beamer}
+% Facts and figures come from docs/report-ass; keep them in sync. The diagrams are redrawn here,
+% simplified, because the ones in docs/diagrams are too dense for a slide; each names its source.
+\documentclass[aspectratio=169,10pt,t,xcolor=table]{beamer}
 \input{../shared/slides}
 
-\title[Arhitectura platformei bidding.md]{Arhitectura platformei\\de licitații online bidding.md}
+\title[Arhitectura platformei bidding.md]{Arhitectura platformei de licitații online}
 \subtitle{Arhitectura sistemelor software}
-
-% Container diagram styles (here, because a frame can't hold #1).
-\tikzset{
-  box/.style={draw=accent,fill=soft,rounded corners=2pt,align=center,minimum height=1.25cm,
-    text width=#1,font=\small},
-  ext/.style={draw=muted,dashed,rounded corners=2pt,align=center,text width=2.6cm,
-    minimum height=1.1cm,font=\small},
-  flow/.style={-{Stealth[length=2.2mm]},draw=ink},
-  lab/.style={font=\scriptsize,text=muted,align=center}}
 
 \begin{document}
 
 \titluprezentare
 
 \begin{frame}{O mașină se vinde greu printr-un anunț cu preț fix}
-  \begin{itemize}\setlength{\itemsep}{0.25cm}
-    \item \textbf{Prețul} este estimat de vânzător și negociat separat cu fiecare doritor.
-    \item \textbf{Încrederea} este redusă: descrierea și identitatea nu sunt neapărat verificate.
-    \item \textbf{Termenul} lipsește: un anunț poate rămâne activ luni întregi.
-  \end{itemize}
-  \vspace{0.35cm}
-  Licitația online răspunde tuturor: prețul se formează public, anunțul este verificat, iar vânzarea are o dată de
-  încheiere.
+  \vspace{0.2cm}
+  \renewcommand{\arraystretch}{2.1}
+  \begin{tabular}{@{}>{\bfseries}p{2cm}L{6.2cm}>{\columncolor{soft}}L{5.2cm}@{}}
+    & \color{muted}Anunț cu preț fix & \color{accent}\bfseries Licitație online \\
+    Prețul & estimat de vânzător, negociat separat & se formează public \\ \arrayrulecolor{line}\hline
+    Încrederea & descriere și identitate neverificate & anunțul este verificat \\ \hline
+    Termenul & anunțul poate rămâne activ luni întregi & vânzarea are o dată de încheiere \\
+  \end{tabular}
+  \jos
   \idee{Prima versiune: licitații auto pentru piața din Republica Moldova.}
   \sursa{Aproape 64\,000 de autovehicule importate în 2025 (Logos Press, 2026).}
 \end{frame}
 
 \begin{frame}{Ce trebuie să facă platforma}
-  \begin{columns}[T]
-    \begin{column}{0.47\textwidth}
-      \textbf{Înainte și în timpul licitației}
-      \begin{itemize}
-        \item cont cu e-mail și telefon verificate
-        \item anunț aprobat de un moderator
-        \item oferte în timp real, cu termen
-        \item prelungire la ofertele târzii
-        \item preț de rezervă ascuns
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.47\textwidth}
-      \textbf{După licitație}
-      \begin{itemize}
-        \item negociere sub prețul de rezervă
-        \item comision, apoi schimb de contacte
-        \item mesaje private, cu moderare
-        \item confirmare de ambele părți
-      \end{itemize}
-      \vspace{0.3cm}
-      \textbf{În afara domeniului}
-      \begin{itemize}
-        \item plata mașinii și transportul
-      \end{itemize}
-    \end{column}
-  \end{columns}
+  \vspace{0.5cm}
+  \begin{tikzpicture}[x=4.95cm]
+    \draw[line,line width=1.2pt] (0,0) -- (2.9,0);
+    \foreach \titlu/\lista [count=\i from 0] in {
+      Înainte de licitație/{\item cont cu e-mail și telefon verificate\item anunț aprobat de un moderator
+        \item preț de rezervă ascuns},
+      În timpul licitației/{\item oferte în timp real, cu termen\item prelungire la ofertele târzii},
+      După licitație/{\item negociere sub prețul de rezervă\item comision, apoi schimb de contacte
+        \item mesaje private, cu moderare\item confirmare de ambele părți}} {
+      \fill[accent] (\i,0) ++(0.12cm,0) circle (0.12cm);
+      \node[anchor=north west,inner sep=0,text width=4.4cm,align=left] at (\i,-0.45)
+        {\titlucol{\titlu}\begin{itemize}\setlength{\itemsep}{0.12cm}\raggedright\lista\end{itemize}};}
+  \end{tikzpicture}
+  \jos
+  {\color{muted}\textbf{În afara domeniului:} plata mașinii și transportul.\par}
 \end{frame}
 
 \begin{frame}{Șase atribute de calitate, în ordinea priorității}
+  \vspace{0.2cm}
   \small
-  \begin{tabular}{@{}l>{\bfseries}p{3.1cm}L{9.9cm}@{}}
-    \toprule
-    & Atribut & \textbf{Scenariul și măsura} \\ \midrule
-    S1 & Consistență & 50 de oferte simultane, fără ofertă acceptată sub minim \\
-    S2 & Latență & Prețul nou ajunge la ceilalți privitori în sub o secundă (țintă) \\
-    S3 & Disponibilitate & După o repornire, licitațiile cu termen depășit sunt încheiate \\
-    S4 & Securitate & Un utilizator străin nu vede contactele și mesajele părților \\
-    S5 & Utilizabilitate & Oferta minimă se plasează din două atingeri, pe telefon \\
-    S6 & Extensibilitate & O categorie nouă nu modifică licitațiile și ofertele \\ \bottomrule
+  \renewcommand{\arraystretch}{1.9}
+  \begin{tabular}{@{\hspace{4pt}}>{\color{accent}\bfseries}l>{\bfseries}p{2.9cm}L{9.7cm}@{}}
+    \rowcolor{soft} S1 & Consistență & 50 de oferte simultane, fără ofertă acceptată sub minim \\
+    S2 & Latență & Prețul nou ajunge la ceilalți privitori în sub o secundă (țintă) \\ \arrayrulecolor{line}\hline
+    S3 & Disponibilitate & După o repornire, licitațiile cu termen depășit sunt încheiate \\ \hline
+    S4 & Securitate & Un utilizator străin nu vede contactele și mesajele părților \\ \hline
+    S5 & Utilizabilitate & Oferta minimă se plasează din două atingeri, pe telefon \\ \hline
+    S6 & Extensibilitate & O categorie nouă nu modifică licitațiile și ofertele \\
   \end{tabular}
+  \jos
   \idee{S1 decide stilul: oferta, prelungirea și jurnalul reușesc sau eșuează împreună.}
 \end{frame}
 
 \begin{frame}{Patru stiluri comparate după aceleași criterii}
   \small
   \newcolumntype{N}{>{\centering\arraybackslash}p{2.2cm}}
-  \begin{tabular}{@{}p{3.4cm}NN>{\columncolor{soft}\centering\arraybackslash}p{2.7cm}N@{}}
-    \toprule
-    & Monolit stratificat & Microservicii & \textbf{Monolit modular cu evenimente} & Serverless \\ \midrule
-    Consistență (S1) & ++ & -- & ++ & + \\
-    Latență (S2) & + & + & ++ & -- \\
-    Disponibilitate (S3) & -- & ++ & -- & ++ \\
-    Securitate (S4) & ++ & + & ++ & + \\
-    Extensibilitate (S6) & -- & ++ & ++ & + \\
-    Cost de operare & ++ & -- & ++ & + \\
-    Realizare la termen & ++ & -- & + & -- \\ \bottomrule
+  \renewcommand{\arraystretch}{1.5}
+  \begin{tabular}{@{}p{3.7cm}NN>{\columncolor{soft}\centering\arraybackslash}p{2.8cm}N@{}}
+    & Monolit stratificat & Microservicii & \textbf{Monolit modular cu evenimente} & Serverless \\
+    \arrayrulecolor{line}\hline
+    Consistență (S1) & \plin & \gol & \plin & \jumatate \\ \hline
+    Latență (S2) & \jumatate & \jumatate & \plin & \gol \\ \hline
+    Disponibilitate (S3) & \gol & \plin & \gol & \plin \\ \hline
+    Securitate (S4) & \plin & \jumatate & \plin & \jumatate \\ \hline
+    Extensibilitate (S6) & \gol & \plin & \plin & \jumatate \\ \hline
+    Cost de operare & \plin & \gol & \plin & \jumatate \\ \hline
+    Realizare la termen & \plin & \gol & \jumatate & \gol \\
   \end{tabular}
-  \sursa{++ foarte potrivit, + potrivit, -- nepotrivit, pentru acest proiect. Utilizabilitatea (S5) nu depinde de stil.}
+  \jos
+  \sursa{\plin~foarte potrivit\quad \jumatate~potrivit\quad \gol~nepotrivit, pentru acest proiect.\quad
+    Utilizabilitatea (S5) nu depinde de stil.}
 \end{frame}
 
 \begin{frame}{Decizia: monolit modular orientat pe evenimente}
-  \begin{columns}[T]
+  \begin{columns}[T,onlytextwidth]
     \begin{column}{0.47\textwidth}
-      \textbf{Ce câștigăm}
-      \begin{itemize}\setlength{\itemsep}{0.12cm}
+      \titlucol{Ce câștigăm}
+      \begin{itemize}
         \item oferta: o singură tranzacție
         \item reacție nouă = abonat nou
         \item un proces, o bază de date
         \item module separabile în servicii
       \end{itemize}
     \end{column}
-    \begin{column}{0.47\textwidth}
-      \textbf{Ce acceptăm}
-      \begin{itemize}\setlength{\itemsep}{0.12cm}
+    \begin{column}{0.49\textwidth}
+      \titlucol{Ce acceptăm}
+      \begin{itemize}
         \item un singur punct de defectare
-        \item evenimentele din memorie se pot pierde la o cădere
+        \item evenimente pierdute la o cădere
         \item o a doua instanță cere modificări
-        \item limitele sunt verificate prin revizuirea codului
+        \item limite verificate prin revizuirea codului
       \end{itemize}
     \end{column}
   \end{columns}
-  \vspace{0.35cm}
-  Evenimentele anunță ce s-a întâmplat. Când răspunsul este necesar imediat, modulele se apelează printr-o interfață mică.
+  \jos
+  \begin{tikzpicture}
+    \node[anchor=west,inner sep=0,align=left] at (0,0) {\textbf{Răspuns necesar imediat:}\\apel printr-o interfață mică};
+    \node[bloc,minimum width=2.2cm,minimum height=0.7cm] (c) at (7.2,0) {checkout};
+    \node[bloc,minimum width=2.2cm,minimum height=0.7cm] (a) at (13.2,0) {auction};
+    \draw[apel] (c) -- node[et,above] {\texttt{Sales}} (a);
+    \node[anchor=west,inner sep=0,align=left] at (0,-1.35) {\textbf{Ceva s-a întâmplat:}\\eveniment, pentru oricâți abonați};
+    \node[bloc,minimum width=2.2cm,minimum height=0.7cm] (b) at (7.2,-1.35) {auction};
+    \node[nucleu,minimum width=2cm,minimum height=0.7cm] (m) at (10.2,-1.35) {magistrala};
+    \node[bloc,minimum width=2.2cm,minimum height=0.7cm] (s) at (13.2,-1.35) {abonați};
+    \draw[eveniment] (b) -- (m); \draw[eveniment] (m) -- (s);
+  \end{tikzpicture}
+  \jos
   \sursa{ADR 0016; în total, 16 decizii documentate.}
 \end{frame}
 
+% Source: architecture/c4-context.puml.
 \begin{frame}{Contextul: trei roluri și cinci sisteme externe}
-  \centering
-  % Without the title and the legend.
+  \vspace{0.1cm}
   \begin{tikzpicture}
-    \node[inner sep=0] (c4) {\includegraphics[height=6.25cm,trim=0 80 0 32,clip]{architecture/c4-context}};
-    \fill[white] (c4.south east) rectangle ++(-1.5cm,0.2cm);
+    \node[nucleu,minimum width=3cm,minimum height=2.6cm] (p) at (6.6,0)
+      {{\large\bfseries bidding.md}\\[2pt]\footnotesize anunțuri, licitații,\\[-1pt]\footnotesize tranzacții, moderare};
+    \foreach \nume/\ce/\y in {Cumpărător/licitează și achită comisionul/1.9,
+      Vânzător/publică mașina și negociază/0,Moderator/aprobă și intervine/-1.9} {
+      \node[bloc,text width=3cm,minimum height=1.3cm] (r) at (1.6,\y) {\textbf{\nume}\\[-1pt]\footnotesize\ce};
+      \draw[apel] (r.east) -- (p);}
+    \foreach \nume/\ce/\stil/\y in {BNM/cursul valutar zilnic/bloc/2.3,SMTP/e-mailuri cu coduri/bloc/1.15,
+      SMS/coduri pe telefon/extern/0,{MAIB, Paynet, MIA}/comisionul cumpărătorului/extern/-1.15,
+      Decodor VIN/datele mașinii/extern/-2.3} {
+      \node[\stil,text width=4cm,minimum height=0.95cm] (e) at (12.2,\y) {\textbf{\nume}\\[-1pt]\footnotesize\ce};
+      \draw[apel] (p) -- (e.west);}
   \end{tikzpicture}
-  \sursa{C4, nivelul 1. Doar cursul BNM este consultat real; SMS-urile, plățile și decodarea VIN sunt simulate.}
+  \jos
+  \sursa{C4, nivelul 1, simplificat. Contur întrerupt: simulat în această versiune. E-mailurile ajung în Mailpit, local.}
 \end{frame}
 
-% Simplified from architecture/c4-container: the full diagram is too tall to read on a slide.
-\begin{frame}{Containerele: un singur punct de intrare, un singur server}
-  \centering
+% Source: architecture/c4-container.puml.
+\begin{frame}{Un singur punct de intrare, un singur server}
+  \vspace{0.1cm}
   \begin{tikzpicture}
-    \node[box=3.2cm] (spa) {\textbf{Aplicația web}\\React, în browser};
-    \node[box=2.2cm,right=1.6cm of spa] (caddy) {\textbf{Caddy}\\reverse proxy};
-    \node[box=4.4cm,right=1cm of caddy,minimum height=1.7cm] (api)
-      {\textbf{Serverul Go}\\API, WebSocket,\\evenimente, planificator};
-    \node[box=2.6cm,below=1cm of api,xshift=-1.6cm] (pg) {\textbf{PostgreSQL}\\toate datele};
-    \node[box=2.6cm,below=1cm of api,xshift=1.6cm] (media) {\textbf{Fotografii}\\volum pe disc};
-    \node[box=2.7cm,left=1.5cm of pg] (mig) {\textbf{Migrări}\\la pornire};
-    \node[ext,above=0.8cm of api] (extn) {BNM, SMTP,\\plăți, SMS, VIN};
-    \draw[flow] (spa) -- node[lab,above] {HTTP} node[lab,below] {WebSocket} (caddy);
-    \draw[flow] (caddy) -- (api);
-    \draw[flow] (pg.north |- api.south) -- (pg.north);
-    \draw[flow] (media.north |- api.south) -- (media.north);
-    \draw[flow] (mig) -- (pg);
-    \draw[flow] (api) -- (extn);
+    \node[bloc,text width=2.9cm,minimum height=1.5cm] (spa) at (1.55,0) {\textbf{Aplicația web}\\\footnotesize React, în browser};
+    \node[bloc,text width=2.2cm,minimum height=1.5cm] (caddy) at (6,0) {\textbf{Caddy}\\\footnotesize reverse proxy};
+    \node[nucleu,text width=4.3cm,minimum height=1.9cm] (api) at (11.4,0)
+      {\textbf{Serverul Go}\\\footnotesize API, WebSocket,\\\footnotesize evenimente, planificator};
+    \node[extern,text width=4.3cm,minimum height=0.95cm] (ext) at (11.4,2.15) {BNM, SMTP, plăți, SMS, VIN};
+    \node[bloc,text width=2.2cm,minimum height=1.2cm] (mig) at (6,-2.25) {\textbf{Migrări}\\\footnotesize la pornire};
+    \node[bloc,text width=2.2cm,minimum height=1.2cm] (pg) at (10,-2.25) {\textbf{PostgreSQL}\\\footnotesize toate datele};
+    \node[bloc,text width=2.2cm,minimum height=1.2cm] (foto) at (12.9,-2.25) {\textbf{Fotografii}\\\footnotesize volum pe disc};
+    \draw[apel] (spa) -- node[et,above] {HTTP} node[et,below] {WebSocket} (caddy);
+    \draw[apel] (caddy) -- (api);
+    \draw[apel] (api) -- (ext);
+    \draw[apel] (pg.north |- api.south) -- (pg.north);
+    \draw[apel] (foto.north |- api.south) -- (foto.north);
+    \draw[apel] (mig) -- (pg);
   \end{tikzpicture}
+  \jos
   \sursa{C4, nivelul 2, simplificat; diagrama completă este în raport.}
 \end{frame}
 
+% Source: architecture/component.puml, only the calls between business modules.
 \begin{frame}{Modulele se apelează doar prin interfețe mici}
-  \centering
-  \includegraphics[height=6.2cm,trim=0 173 184 165,clip]{architecture/component}
-  \sursa{C4, nivelul 3, fragment: apelurile sincrone dintre modulele de domeniu. Pe săgeți sunt numele interfețelor.}
+  \vspace{0.1cm}
+  \begin{tikzpicture}[x=5.3cm,y=2.05cm,
+      m/.style={bloc,text width=3.4cm,minimum height=1.1cm}]
+    \node[m] (vehicle) at (0,2) {\textbf{vehicle}\\\footnotesize datele mașinii, VIN};
+    \node[m] (catalog) at (0,1) {\textbf{catalog}\\\footnotesize anunțuri, comisioane};
+    \node[m] (checkout) at (0,0) {\textbf{checkout}\\\footnotesize finalizarea vânzării};
+    \node[m] (bidding) at (1,2) {\textbf{bidding}\\\footnotesize oferte, validare};
+    \node[m,nucleu] (auction) at (1,1) {\textbf{auction}\\\footnotesize ciclul de viață};
+    \node[m] (payment) at (1,0) {\textbf{payment}\\\footnotesize MAIB, Paynet, MIA};
+    \node[m] (messaging) at (2,2) {\textbf{messaging}\\\footnotesize conversații, rapoarte};
+    \node[m] (user) at (2,1) {\textbf{user}\\\footnotesize conturi, sesiuni};
+    \node[m] (admin) at (2,0) {\textbf{admin}\\\footnotesize verificare, jurnal};
+    \tikzset{p/.style={et,font=\ttfamily\scriptsize,fill=white}}
+    \draw[apel] (vehicle) -- node[p,right=1pt,align=left] {Catalog,\\[-2pt]ListingStore} (catalog);
+    \draw[apel] (checkout) -- node[p,right=1pt] {FeeCalculator} (catalog);
+    \draw[apel] (vehicle.south east) -- node[p] {Auctions} (auction.north west);
+    \draw[apel] (checkout.north east) -- node[p] {Sales} (auction.south west);
+    \draw[apel] (checkout) -- node[p] {Providers} (payment);
+    \draw[apel] ([xshift=-0.25cm]bidding.south) -- node[p,left=1pt] {Auctions} ([xshift=-0.25cm]auction.north);
+    \draw[apel] ([xshift=0.25cm]auction.north) -- node[p,right=1pt] {Outcomes} ([xshift=0.25cm]bidding.south);
+    \draw[apel] (messaging.south west) -- node[p] {Deals} (auction.north east);
+    \draw[apel] (messaging) -- node[p,right=1pt] {Accounts} (user);
+    \draw[apel] (admin) -- node[p,right=1pt] {Accounts} (user);
+  \end{tikzpicture}
+  \jos
+  \sursa{C4, nivelul 3, fragment. Modulele \texttt{search}, \texttt{notification} și \texttt{live} nu apelează alte module
+    de domeniu.}
 \end{frame}
 
 \begin{frame}{Restul comunicării trece prin 26 de evenimente}
-  \centering
-  \includegraphics[width=12.8cm,trim=0 0 0 30,clip]{architecture/component-events}
+  \hartaevenimente
+  \jos
   \idee{Modulul care publică nu își cunoaște abonații.}
 \end{frame}
 
+% Source: sequence/live-bid.puml.
 \begin{frame}{Drumul unei oferte până la ceilalți privitori}
-  \centering
-  \includegraphics[width=14.2cm,trim=0 194 0 0,clip]{sequence/live-bid}
+  \begin{tikzpicture}[x=3.03cm]
+    \foreach \nume/\pas [count=\i from 0] in {
+      bidding/{salvează oferta, cu rândul licitației blocat},
+      eventbus/{primește \texttt{BidPlaced}},
+      live/{este abonat la \texttt{BidPlaced}},
+      ws.Hub/{trimite către toți cei de pe pagină},
+      browser/{actualizează cache-ul RTK Query}} {
+      \node[bloc,minimum width=2.1cm,minimum height=0.95cm] (n\i) at (\i,0) {\textbf{\nume}};
+      \node[anchor=north,text width=2.45cm,align=center,font=\footnotesize,inner sep=0] at (\i,-0.75) {\pas};}
+    \node[nucleu,minimum width=2.1cm,minimum height=0.95cm] at (n0) {\textbf{bidding}};
+    \draw[eveniment] (n0) -- (n1);
+    \draw[eveniment] (n1) -- (n2);
+    \draw[apel] (n2) -- (n3);
+    \draw[apel] (n3) -- (n4);
+    \node[et,anchor=south west,inner sep=0] (srv) at ([yshift=0.25cm]n0.north west) {Serverul Go};
+    \node[et,anchor=south west,inner sep=0] (br) at ([yshift=0.25cm]n4.north west) {Fiecare pagină};
+    \node[anchor=north east,inner sep=0] (rez) at ([yshift=-2.1cm]n4.south east)
+      {\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.5pt}\fcolorbox{line}{white}{%
+        \includegraphics[width=5.4cm,trim=0 560 0 850,clip]{screens/live-phone}}};
+    \node[anchor=west,align=left,inner sep=0] at ([yshift=-3.2cm]n0.south west)
+      {Prețul și timpul rămas se schimbă\\pe ecran, fără reîncărcare.};
+    \draw[apel] ([yshift=-1.5cm]n4.south) -- ([yshift=-2.05cm]n4.south);
+  \end{tikzpicture}
+  \jos
   \idee{Întâi se salvează oferta, apoi se publică evenimentul.}
 \end{frame}
 
-\begin{frame}{Deployment: topologia țintă rulează astăzi local}
-  \begin{columns}[c]
-    \begin{column}{0.46\textwidth}
-      \includegraphics[height=6.9cm]{architecture/deployment}
+% Source: architecture/deployment.puml.
+\begin{frame}{Topologia țintă rulează astăzi local}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.6\textwidth}
+      \begin{tikzpicture}[d/.style={bloc,minimum width=2cm,minimum height=0.8cm,font=\footnotesize},
+          lipsa/.style={extern,minimum width=2cm,minimum height=0.65cm,font=\footnotesize}]
+        \node[d,fill=white,draw=line] (br) at (3.6,0) {Browser};
+        \node[lipsa] (tls) at (0.9,0) {DNS, TLS};
+        \node[d] (caddy) at (3.6,-1.4) {\textbf{caddy}};
+        \node[d,nucleu,font=\footnotesize] (be) at (3.6,-2.75) {\textbf{backend}};
+        \node[d] (mig) at (0.9,-2.75) {\textbf{migrate}};
+        \node[d] (pg) at (0.9,-4.1) {\textbf{postgres}};
+        \node[d] (med) at (3.6,-4.1) {fotografii};
+        \node[d] (mail) at (6.3,-4.1) {\textbf{mailpit}};
+        \node[d,fill=white,draw=line] (bnm) at (6.3,0) {BNM};
+        \node[lipsa] (bak) at (2.25,-5.35) {copii externe};
+        \node[lipsa] (smtp) at (6.3,-5.35) {SMTP real};
+        \begin{scope}[on background layer]
+          \node[draw=line,line width=0.8pt,rounded corners=4pt,fit=(caddy)(mig)(pg)(mail),inner sep=0.18cm] (host) {};
+        \end{scope}
+        \node[et,anchor=north west] at (host.north west) {Docker, o mașină};
+        \draw[apel] (br) -- (caddy); \draw[apel] (caddy) -- (be);
+        \draw[apel] (be) -- (pg.north east); \draw[apel] (be) -- (med); \draw[apel] (be) -- (mail.north west);
+        \draw[apel] (mig) -- (pg); \draw[apel] (be.east) -| (bnm);
+        \begin{scope}[every path/.style={draw=muted,densely dashed,-{Stealth[length=2mm]}}]
+          \draw (tls) -- (caddy.north west); \draw (pg) -- (bak); \draw (med) -- (bak); \draw (mail) -- (smtp);
+        \end{scope}
+      \end{tikzpicture}
     \end{column}
-    \begin{column}{0.5\textwidth}
-      \textbf{Construcția locală} (\texttt{make prod-up})
+    \begin{column}{0.37\textwidth}
+      \small
+      \titlucol{Construcția locală}
       \begin{itemize}
         \item o imagine de circa 33 MB, fără shell
         \item migrările rulează înaintea serverului
         \item doar Caddy este expus
       \end{itemize}
-      \vspace{0.2cm}
-      \textbf{Ce mai cere o instalare publică} (gri)
+      \vspace{0.35cm}
+      \titlucol{Ce mai cere o instalare publică}
       \begin{itemize}
         \item domeniu și certificat TLS
         \item furnizor de e-mail real
         \item copii de siguranță externe
       \end{itemize}
+      \vspace{0.35cm}
       \sursa{Nu există o instalare publică: fără buget de găzduire, cu plăți și SMS simulate (ADR 0015).}
     \end{column}
   \end{columns}
 \end{frame}
 
 \begin{frame}{Evaluarea: trei scenarii îndeplinite, trei parțial}
-  \small
-  \begin{tabular}{@{}L{3.1cm}L{8.8cm}l@{}}
-    \toprule
-    \textbf{Scenariu} & \textbf{Dovada} & \textbf{Rezultat} \\ \midrule
-    S1 Consistență & 50 de oferte simultane; fără blocare, testele eșuează & \alert{Îndeplinit} \\
-    S3 Disponibilitate & Termenele depășite sunt tratate la prima verificare & \alert{Îndeplinit} \\
-    S4 Securitate & Accesul străin este refuzat, la HTTP și WebSocket & \alert{Îndeplinit} \\
-    S2 Latență & Mecanismul este testat, dar pragul nu a fost măsurat & Parțial \\
-    S5 Utilizabilitate & Fluxul trece pe telefon, fără teste cu utilizatori reali & Parțial \\
-    S6 Extensibilitate & Nucleul nu depinde de automobile, singura categorie & Parțial \\ \bottomrule
-  \end{tabular}
-
   \vspace{0.2cm}
+  \small
+  \renewcommand{\arraystretch}{1.9}
+  \begin{tabular}{@{}>{\color{accent}\bfseries}l>{\bfseries}p{2.8cm}L{8.2cm}l@{}}
+    S1 & Consistență & 50 de oferte simultane; fără blocare, testele eșuează & \plin~Îndeplinit \\ \arrayrulecolor{line}\hline
+    S3 & Disponibilitate & Termenele depășite sunt tratate la prima verificare & \plin~Îndeplinit \\ \hline
+    S4 & Securitate & Accesul străin este refuzat, la HTTP și WebSocket & \plin~Îndeplinit \\ \hline
+    S2 & Latență & Mecanismul este testat, dar pragul nu a fost măsurat & \jumatate~Parțial \\ \hline
+    S5 & Utilizabilitate & Fluxul trece pe telefon, fără teste cu utilizatori reali & \jumatate~Parțial \\ \hline
+    S6 & Extensibilitate & Nucleul nu depinde de automobile, singura categorie & \jumatate~Parțial \\
+  \end{tabular}
+  \jos
   \textbf{Riscuri principale:} lipsa copiilor de siguranță, pierderea evenimentelor la o cădere.
 \end{frame}
 
 \begin{frame}{Demonstrație: aceeași licitație pe trei ecrane}
-  \centering
-  \captura{height=5.4cm}{live-phone}\hspace{0.2cm}%
-  \captura{height=5.4cm}{live-tablet}\hspace{0.2cm}%
-  \captura{width=7cm}{live-desktop}
+  \begin{tikzpicture}
+    \node[anchor=south west,inner sep=0] (t) at (0,0) {\captura{height=5.2cm}{live-phone}};
+    \node[anchor=south west,inner sep=0] (b) at (2.75,0) {\captura{height=5.2cm}{live-tablet}};
+    \node[anchor=south west,inner sep=0] (d) at (7,0) {\captura{width=7.35cm}{live-desktop}};
+    \foreach \n/\titlu/\ce in {t/Telefon/conduce,b/Tabletă/depășit,d/Calculator/depășit}
+      \node[anchor=north west,inner sep=0,font=\footnotesize] at ([yshift=-0.12cm]\n.south west)
+        {\textbf{\titlu}, \textcolor{muted}{\ce}};
+  \end{tikzpicture}
+  \jos
   \idee{Oferta de pe telefon apare pe celelalte ecrane fără reîncărcare.}
-  \sursa{Aplicația pornită local, cu date demonstrative.}
 \end{frame}
 
 \begin{frame}{Concluzii}
-  \begin{itemize}\setlength{\itemsep}{0.2cm}
-    \item Cerințele de timp real nu au impus servicii distribuite: un proces și tranzacțiile bazei de date au fost
-      suficiente.
-    \item Evenimentele sunt potrivite pentru reacții, nu pentru decizii. Alegerea depinde de consecința unui mesaj pierdut.
-    \item Corectitudinea ofertelor este demonstrată; comportamentul sub încărcare nu este încă măsurat.
-  \end{itemize}
-  \vspace{0.3cm}
-  \textbf{Pașii următori}
-  \begin{enumerate}
-    \item înaintea lansării: crearea sigură a licitației, test de încărcare, copii de siguranță
-    \item după lansare: interfața în română și rusă, notificări prin e-mail
-    \item la creștere: mai multe instanțe, cu NATS în locul magistralei din memorie
-  \end{enumerate}
+  \vspace{0.2cm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+      \titlucol{Ce am învățat}
+      \begin{itemize}\setlength{\itemsep}{0.25cm}
+        \item Cerințele de timp real nu au impus servicii distribuite: un proces și tranzacțiile bazei de date au fost
+          suficiente.
+        \item Evenimentele sunt potrivite pentru reacții, nu pentru decizii. Alegerea depinde de consecința unui mesaj
+          pierdut.
+        \item Corectitudinea ofertelor este demonstrată; comportamentul sub încărcare nu este încă măsurat.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.41\textwidth}
+      \titlucol{Pașii următori}
+      \begin{enumerate}\setlength{\itemsep}{0.25cm}
+        \item \textbf{Înaintea lansării:} crearea sigură a licitației, test de încărcare, copii de siguranță
+        \item \textbf{După lansare:} interfața în română și rusă, notificări prin e-mail
+        \item \textbf{La creștere:} mai multe instanțe, cu NATS în locul magistralei din memorie
+      \end{enumerate}
+    \end{column}
+  \end{columns}
 \end{frame}
 
 \end{document}

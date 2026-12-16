@@ -1,10 +1,15 @@
 % TPSS deck (design patterns). Build: `make slides` → docs/presentation-tpss/presentation-tpss.pdf
-% Facts, code and figures come from docs/report-tpss; keep them in sync.
-\documentclass[aspectratio=169,11pt,xcolor=table]{beamer}
+% Facts, code and figures come from docs/report-tpss; keep them in sync. The
+% diagrams are redrawn here, simplified, because the ones in docs/diagrams are too dense for a slide;
+% each names its source.
+\documentclass[aspectratio=169,10pt,t,xcolor=table]{beamer}
 \input{../shared/slides}
 
-\title[Șabloane de proiectare în bidding.md]{Șabloane de proiectare\\în platforma de licitații bidding.md}
+\title[Șabloane de proiectare în bidding.md]{Șabloane de proiectare\\într-o platformă\\de licitații}
 \subtitle{Tehnici și practici de proiectare software}
+
+% \sablon{name}{where}: an entry of the pattern overview.
+\newcommand{\sablon}[2]{{\bfseries #1\par}{\footnotesize\color{muted}#2\par}\vspace{0.1cm}}
 
 \begin{document}
 
@@ -12,76 +17,88 @@
 
 \begin{frame}{Regulile unei licitații se schimbă și se combină}
   bidding.md vinde automobile prin licitații cu termen, în timp real. Dificultatea nu este afișarea anunțurilor, ci regulile:
-  \begin{itemize}\setlength{\itemsep}{0.2cm}
-    \item aceeași operație este permisă sau refuzată în funcție de \textbf{etapa licitației}
-    \item o ofertă trece prin \textbf{mai multe verificări}, într-o ordine precisă
-    \item comisionul și pasul de licitare \textbf{diferă pe categorii}
-    \item furnizorii de plăți au \textbf{interfețe și valute diferite}
-    \item o singură ofertă declanșează \textbf{reacții în mai multe module}
-  \end{itemize}
+
+  \vspace{0.3cm}
+  \renewcommand{\arraystretch}{1.6}
+  \begin{tabular}{@{}L{9.4cm}>{\color{accent}\bfseries}l@{}}
+    O operație este permisă sau refuzată după etapa licitației & State \\ \arrayrulecolor{line}\hline
+    O ofertă trece prin mai multe verificări, în ordine & Chain of Responsibility \\ \hline
+    Comisionul și pasul de licitare diferă pe categorii & Strategy \\ \hline
+    Furnizorii de plăți au interfețe și valute diferite & Adapter, Abstract Factory \\ \hline
+    O singură ofertă declanșează reacții în mai multe module & Observer \\
+  \end{tabular}
+  \jos
   \idee{Fiecare șablon a pornit de la o problemă a platformei, nu invers.}
 \end{frame}
 
-\begin{frame}{Arhitectura pe scurt: module Go legate prin evenimente}
-  \centering
-  \includegraphics[width=11.9cm,trim=0 0 0 30,clip]{architecture/component-events}
+\begin{frame}{Pe scurt: module Go legate prin evenimente}
+  \hartaevenimente
+  \jos
   \idee{Magistrala este șablonul Observer: cine publică nu își cunoaște abonații.}
-  \sursa{Un server Go, o aplicație React și o bază PostgreSQL.}
 \end{frame}
 
 \begin{frame}{14 șabloane, fiecare cu un loc precis}
-  \footnotesize
-  \renewcommand{\arraystretch}{1.1}
-  \begin{columns}[T]
-    \begin{column}{0.48\textwidth}
-      \begin{tabular}{@{}>{\bfseries}p{2.6cm}p{3.85cm}@{}}
-        \toprule
-        \multicolumn{2}{@{}l}{\color{accent}\bfseries Creaționale} \\ \midrule
-        Factory Method & tipurile de anunț \\
-        Abstract Factory & furnizorii de plăți \\
-        Builder & anunțul auto \\
-        Prototype & relistarea unei mașini \\ \midrule
-        \multicolumn{2}{@{}l}{\color{accent}\bfseries Structurale} \\ \midrule
-        Adapter & VIN, curs BNM, plăți \\
-        Decorator & cereri HTTP, promovări \\
-        Facade & finalizarea vânzării \\
-        Composite & arborele de categorii \\
-        Proxy & cursul valutar reținut \\ \bottomrule
-      \end{tabular}
+  \vspace{0.2cm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.31\textwidth}
+      {\color{muted}Creaționale\par}\vspace{0.2cm}
+      \sablon{Factory Method}{tipurile de anunț}
+      \sablon{\alert{Abstract Factory}}{furnizorii de plăți}
+      \sablon{Builder}{anunțul auto}
+      \sablon{Prototype}{relistarea unei mașini}
     \end{column}
-    \begin{column}{0.48\textwidth}
-      \begin{tabular}{@{}>{\bfseries}p{2.6cm}p{3.85cm}@{}}
-        \toprule
-        \multicolumn{2}{@{}l}{\color{accent}\bfseries Comportamentale} \\ \midrule
-        Observer & magistrala de evenimente \\
-        State & etapele licitației \\
-        Strategy & comision, pas de licitare \\
-        Command & plasarea, retragerea ofertei \\
-        Chain of Resp. & validarea ofertei \\ \bottomrule
-      \end{tabular}
-
-      \vspace{0.6cm}
-      \normalsize
-      În continuare: \alert{State}, \alert{Chain of Responsibility}, \alert{Abstract Factory} și \alert{Decorator}.
+    \begin{column}{0.31\textwidth}
+      {\color{muted}Structurale\par}\vspace{0.2cm}
+      \sablon{Adapter}{VIN, curs BNM, plăți}
+      \sablon{\alert{Decorator}}{cereri HTTP, promovări}
+      \sablon{Facade}{finalizarea vânzării}
+      \sablon{Composite}{arborele de categorii}
+      \sablon{Proxy}{cursul valutar reținut}
+    \end{column}
+    \begin{column}{0.33\textwidth}
+      {\color{muted}Comportamentale\par}\vspace{0.2cm}
+      \sablon{Observer}{magistrala de evenimente}
+      \sablon{\alert{State}}{etapele licitației}
+      \sablon{Strategy}{comision, pas de licitare}
+      \sablon{Command}{plasarea, retragerea ofertei}
+      \sablon{\alert{Chain of Responsibility}}{validarea ofertei}
     \end{column}
   \end{columns}
+  \jos
+  \sursa{Cu albastru: șabloanele prezentate în continuare.}
 \end{frame}
 
+% Source: state/auction-lifecycle.puml.
 \begin{frame}{State: fiecare etapă știe ce operații permite}
-  \begin{columns}[c]
-    \begin{column}{0.6\textwidth}
-      \includegraphics[height=6.8cm]{patterns/state}
-    \end{column}
-    \begin{column}{0.36\textwidth}
-      \textbf{12 stări, 17 operații.}
+  \begin{tikzpicture}[x=3.05cm,y=1.42cm,
+      s/.style={bloc,text width=2.05cm,minimum height=0.82cm,font=\footnotesize\bfseries,inner sep=2pt}]
+    \node[s] (sch) at (0,0) {Scheduled};
+    \node[s,nucleu,font=\footnotesize\bfseries] (act) at (1,0) {Active};
+    \node[s,nucleu,font=\footnotesize\bfseries] (ext) at (1,1) {Extended};
+    \node[s] (end) at (2,0) {Ended};
+    \node[s] (neg) at (2,1) {Negotiation};
+    \node[s] (awa) at (3,0) {Awaiting\\[-1pt]Completion};
+    \node[s] (sold) at (4,0) {Sold};
+    \node[s] (can) at (0,-1) {Cancelled};
+    \node[s] (rel) at (1,-1) {Relisted};
+    \node[s] (uns) at (2,-1) {Unsold};
+    \node[s] (sec) at (3,-1) {Second\\[-1pt]ChanceOffer};
+    \node[s] (bbo) at (4,-1) {Buyer\\[-1pt]BackedOut};
+    \draw[apel] (sch) -- (act); \draw[apel] (sch) -- (can);
+    \draw[apel] (act) -- node[et,left] {ofertă în ultimele 2 min} (ext);
+    \draw[apel] (act) -- (end); \draw[apel] (ext.south east) -- (end.north west);
+    \draw[apel] (end) -- node[et,right] {sub rezervă} (neg); \draw[apel] (end) -- (awa);
+    \draw[apel] (end) -- node[et,left] {fără oferte} (uns); \draw[apel] (neg.east) -| (awa.north);
+    \draw[apel] (awa) -- (sold); \draw[apel] (awa.south east) -- (bbo.north west);
+    \draw[apel] (bbo) -- (sec); \draw[apel] (sec) -- (awa); \draw[apel] (sec) -- (uns); \draw[apel] (uns) -- (rel);
+  \end{tikzpicture}
 
-      Fără șablon, fiecare operație ar conține câte un \texttt{switch} peste toate stările.
-
-      \texttt{Auction} este contextul. Starea curentă decide rezultatul și trece licitația în starea următoare.
-
-      \idee{Din 204 combinații, doar 25 sunt permise.}
-    \end{column}
-  \end{columns}
+  \vspace{0.2cm}
+  \texttt{Auction} este contextul. Starea curentă decide rezultatul și trece licitația în starea următoare. Fără șablon,
+  fiecare operație ar conține un \texttt{switch} peste toate stările.
+  \jos
+  \idee{12 stări × 17 operații = 204 combinații, dintre care doar 25 sunt permise.}
+  \sursa{Nu sunt desenate trecerile spre Unsold din Negotiation, AwaitingCompletion și BuyerBackedOut.}
 \end{frame}
 
 \begin{frame}[fragile]{State în Go: refuzul este comportamentul implicit}
@@ -106,14 +123,36 @@ func (scheduled) start(a *Auction, now time.Time) error {
   \end{itemize}
 \end{frame}
 
+% Source: patterns/chain-of-responsibility.puml and the errors in bidding/chain.go.
 \begin{frame}{Chain of Responsibility: o ofertă, cinci verificări}
-  \centering
-  \includegraphics[width=13cm]{patterns/chain-of-responsibility}
+  \vspace{0.35cm}
+  \begin{tikzpicture}[x=2.95cm]
+    \foreach \tip/\regula/\er [count=\i from 0] in {
+      BidderVerified/{e-mail și telefon verificate}/ErrNotVerified,
+      NotSeller/{nu este propria licitație}/ErrOwnAuction,
+      AuctionOpen/{licitația primește oferte}/ErrAuctionNotOpen,
+      MinimumIncrement/{suma atinge minimul}/ErrBelowMinimum,
+      BidLimit/{limita conturilor noi}/ErrOverLimit} {
+      \node[bloc,text width=2.4cm,minimum height=1.5cm,inner sep=2pt] (v\i) at (\i,0)
+        {{\fontsize{7.6}{10}\selectfont\bfseries\tip}\\[2pt]\footnotesize\regula};
+      \node[et,text width=2.6cm,font=\ttfamily\fontsize{7}{9}\selectfont] (e\i) at (\i,-1.6) {\er};
+      \draw[apel,draw=muted] (v\i) -- (e\i);}
+    \foreach \a/\b in {0/1,1/2,2/3,3/4} \draw[apel] (v\a) -- (v\b);
+  \end{tikzpicture}
+
+  \vspace{0.35cm}
+  \small
+  \begin{tabular}{@{}>{\color{muted}}l@{\hspace{0.5cm}}l@{}}
+    Client & \texttt{PlaceBid} trimite \texttt{BidAttempt} primului element din lanț \\
+    Handler & interfața \texttt{BidHandler}: \texttt{Handle} și \texttt{setNext} \\
+    Succesor & \texttt{link}, inclus în fiecare verificare, păstrează elementul următor
+  \end{tabular}
+  \jos
   \idee{Prima verificare care eșuează oprește lanțul, iar utilizatorul vede motivul exact.}
 \end{frame}
 
-\begin{frame}[fragile]{Chain of Responsibility în Go: ordinea stă într-un singur loc}
-\begin{lstlisting}
+\begin{frame}[fragile]{Chain of Responsibility în Go: ordinea, într-un singur loc}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{7.9}{9.2}\selectfont\color{ink}]
 type NotSeller struct{ link }          // link holds the next handler
 
 func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
@@ -134,10 +173,31 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
   O regulă nouă înseamnă un tip nou și o linie în lanț.
 \end{frame}
 
-\begin{frame}{Abstract Factory: obiectele unui furnizor rămân împreună}
-  \centering
-  \includegraphics[width=14.2cm]{patterns/abstract-factory}
-  \sursa{Sunt desenate două dintre cele trei familii: MAIB, Paynet, MIA. Toate sunt simulate în această versiune.}
+% Source: patterns/abstract-factory.puml, with the Paynet family too.
+\begin{frame}{Abstract Factory: un furnizor, o familie de obiecte}
+  \vspace{0.1cm}
+  \begin{tikzpicture}[f/.style={nucleu,minimum width=2.6cm,minimum height=0.85cm},
+      o/.style={bloc,minimum width=3.3cm,minimum height=0.85cm,font=\footnotesize}]
+    \node[nod,draw=line,minimum width=2.6cm,minimum height=1cm] (af) at (1.3,0)
+      {{\scriptsize\color{muted}«interface»}\\[-2pt]\textbf{ProviderFactory}};
+    \foreach \x/\p in {5.6/Processor,9.15/Refunder,12.7/WebhookVerifier}
+      \node[nod,draw=line,minimum width=3.2cm,minimum height=1cm] at (\x,0)
+        {{\scriptsize\color{muted}«interface»}\\[-2pt]\textbf{\p}};
+    \foreach \fam/\y in {maib/-1.4,paynet/-2.55,mia/-3.7} {
+      \begin{scope}[on background layer]
+        \fill[surface,rounded corners=4pt] (-0.1,\y-0.52) rectangle (14.4,\y+0.52);
+      \end{scope}
+      \node[f] (f) at (1.3,\y) {\fam.Factory};
+      \node[o] (a) at (5.6,\y) {\fam.Processor};
+      \node[o] (b) at (9.15,\y) {\fam.Refunder};
+      \node[o] (c) at (12.7,\y) {\fam.WebhookVerifier};
+      \draw[apel] (f) -- node[et,above=-1pt] {creează} (a);}
+  \end{tikzpicture}
+
+  \vspace{0.15cm}
+  Cumpărătorul alege furnizorul, iar \texttt{CheckoutFacade} primește întreaga lui familie.
+  \jos
+  \sursa{Un rând este o familie, o coloană este un tip de produs. Toți furnizorii sunt simulați în această versiune.}
 \end{frame}
 
 \begin{frame}[fragile]{Abstract Factory în Go: clientul cunoaște doar interfața}
@@ -161,13 +221,24 @@ charge, err := processor.Charge(ctx, req)
   \end{itemize}
 \end{frame}
 
+% Source: patterns/decorator-middleware.puml; order from backend/cmd/api/routes.go.
 \begin{frame}[fragile]{Decorator: straturi în jurul fiecărei cereri HTTP}
-  \begin{columns}[c]
-    \begin{column}{0.54\textwidth}
-      \includegraphics[width=\linewidth]{patterns/decorator-middleware}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.49\textwidth}
+      \begin{tikzpicture}
+        \foreach \strat/\i in {RequestID/0,ClientIPFromXFF/1,RequestLogger/2,ExposeRequestID/3,SecurityHeaders/4,
+          {cors, dacă este configurat}/5,Timeout/6} {
+          \pgfmathsetmacro{\n}{6+\i*7}
+          \path[fill=accent!\n,rounded corners=3pt]
+            (0.2*\i,-0.45*\i) rectangle (7-0.2*\i,-4.5+0.11*\i);
+          \node[anchor=north west,font=\footnotesize,inner sep=0] at (0.2*\i+0.15,-0.45*\i-0.1)
+            {\the\numexpr\i+1\relax.~\strat};}
+        \node[nucleu,minimum width=4.2cm,minimum height=0.55cm,font=\footnotesize\bfseries,inner sep=1pt]
+          at (3.5,-3.47) {handlerul rutei};
+      \end{tikzpicture}
     \end{column}
-    \begin{column}{0.42\textwidth}
-\begin{lstlisting}[basicstyle=\ttfamily\fontsize{7.8}{10}\selectfont]
+    \begin{column}{0.48\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\fontsize{7.8}{9.8}\selectfont\color{ink}]
 func SecurityHeaders(
     next http.Handler) http.Handler {
   return http.HandlerFunc(func(
@@ -183,89 +254,102 @@ func SecurityHeaders(
 \end{lstlisting}
     \end{column}
   \end{columns}
-  \vspace{0.1cm}
   \begin{itemize}
-    \item Doi decoratori sunt scriși în proiect, ceilalți vin din biblioteci cu aceeași semnătură.
+    \item Doi decoratori sunt scriși în proiect (4 și 5); ceilalți, din biblioteci, au aceeași semnătură.
     \item Ordinea contează: jurnalizarea cuprinde tot ce urmează, deci vede și erorile neașteptate.
   \end{itemize}
 \end{frame}
 
 \begin{frame}{Testele demonstrează comportamentul șabloanelor}
-  \begin{columns}[T]
-    \begin{column}{0.44\textwidth}
-      Fiecare șablon are cel puțin un test propriu.
-      \begin{itemize}
-        \item 349 de funcții de test pentru server
-        \item 255 de teste pentru interfață
-        \item fluxul complet în browser, pe telefon și pe calculator
-      \end{itemize}
-      \sursa{Toate au trecut la 14 decembrie 2026.}
+  \vspace{0.2cm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.38\textwidth}
+      \newcommand{\cifra}{\titlefont\fontsize{30}{32}\selectfont\color{accent}}
+      {\cifra 349\par}funcții de test pentru server
+      \par\vspace{0.3cm}
+      {\cifra 255\par}de teste pentru interfață
+      \par\vspace{0.35cm}
+      Fluxul complet rulează în browser, pe telefon și pe calculator.
     \end{column}
-    \begin{column}{0.52\textwidth}
-      \textbf{Oferte simultane, câte 30 de rulări}
-
-      \small
-      \begin{tabular}{@{}p{2.3cm}p{2.1cm}p{2.2cm}@{}}
-        \toprule
-        & Cu blocare & Fără blocare \\ \midrule
-        Două identice & 30 reușite & 30 eșuate \\
-        Cincizeci & 30 reușite & 30 eșuate \\ \bottomrule
+    \begin{column}{0.56\textwidth}
+      \titlucol{Oferte simultane, câte 30 de rulări}
+      \renewcommand{\arraystretch}{1.5}
+      \begin{tabular}{@{}p{2.7cm}p{2.3cm}p{2.3cm}@{}}
+        & \color{muted}Cu blocare & \color{muted}Fără blocare \\ \arrayrulecolor{line}\hline
+        Două identice & \plin~30 reușite & \gol~30 eșuate \\ \hline
+        Cincizeci & \plin~30 reușite & \gol~30 eșuate \\
       \end{tabular}
 
-      \normalsize
-      \vspace{0.2cm}
+      \vspace{0.25cm}
       Primul test adaugă în lanț o verificare care oprește prima ofertă în tranzacție, apoi o trimite pe a doua.
     \end{column}
   \end{columns}
-  \vspace{0.2cm}
+  \jos
   \idee{Fără blocarea rândului licitației testele eșuează, deci verifică mecanismul real.}
+  \sursa{Fiecare șablon are cel puțin un test propriu. Toate au trecut la 14 decembrie 2026.}
 \end{frame}
 
 \begin{frame}{Demonstrație: o ofertă în ultimele două minute}
-  \begin{columns}[c]
-    \begin{column}{0.65\textwidth}
-      \captura{height=5.7cm}{late-bid-phone}\hspace{0.1cm}%
-      \captura{height=5.7cm}{live-phone}\hspace{0.1cm}%
-      \captura{height=4.2cm}{live-tablet}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.66\textwidth}
+      \begin{tikzpicture}
+        \node[anchor=south west,inner sep=0] (a) at (0,0) {\captura{height=5.6cm}{late-bid-phone}};
+        \node[anchor=south west,inner sep=0] (b) at (2.85,0) {\captura{height=5.6cm}{live-phone}};
+        \node[anchor=south west,inner sep=0] (c) at (5.7,0) {\captura{width=3.7cm}{live-tablet}};
+        \foreach \n/\titlu in {a/Oferta,b/Ofertantul conduce,c/Celălalt este depășit}
+          \node[anchor=north west,inner sep=0,font=\footnotesize\bfseries] at ([yshift=-0.12cm]\n.south west) {\titlu};
+      \end{tikzpicture}
     \end{column}
-    \begin{column}{0.33\textwidth}
-      \begin{itemize}\setlength{\itemsep}{0.2cm}
-        \item \textbf{State}: timpul crește cu două minute
-        \item \textbf{Strategy}: minimul devine 9\,700 EUR
-        \item \textbf{Observer}: celălalt utilizator vede că a fost depășit
-        \item \textbf{Proxy} și \textbf{Adapter}: suma în lei, la cursul BNM
-      \end{itemize}
+    \begin{column}{0.31\textwidth}
+      \raggedright
+      \titlucol{State} timpul crește cu două minute\par\vspace{0.25cm}
+      \titlucol{Strategy} minimul devine 9\,700 EUR\par\vspace{0.25cm}
+      \titlucol{Observer} celălalt utilizator vede că a fost depășit\par\vspace{0.25cm}
+      \titlucol{Proxy și Adapter} suma în lei, la cursul BNM
     \end{column}
   \end{columns}
 \end{frame}
 
 \begin{frame}{Demonstrație: publicarea și finalizarea}
-  \begin{columns}[T]
-    \begin{column}{0.48\textwidth}
-      \captura{width=0.98\linewidth}{sell-vin-desktop}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.485\textwidth}
+      \captura{width=0.99\linewidth}{sell-vin-desktop}
 
-      \textbf{Adapter} și \textbf{Builder}: nouă câmpuri completate după codul VIN, apoi validate împreună.
+      \vspace{0.15cm}
+      \titlucol{Adapter și Builder}
+      Nouă câmpuri completate după codul VIN, apoi validate împreună.
     \end{column}
-    \begin{column}{0.48\textwidth}
-      \captura{width=0.98\linewidth}{deal-desktop}
+    \begin{column}{0.485\textwidth}
+      \captura{width=0.99\linewidth}{deal-desktop}
 
-      \textbf{Facade} și \textbf{Abstract Factory}: comisionul calculat și trei furnizori, printr-un singur punct de acces.
+      \vspace{0.15cm}
+      \titlucol{Facade și Abstract Factory}
+      Comisionul calculat și trei furnizori, printr-un singur punct de acces.
     \end{column}
   \end{columns}
 \end{frame}
 
 \begin{frame}{Concluzii}
-  \begin{itemize}\setlength{\itemsep}{0.15cm}
-    \item Cele mai utile au fost șabloanele legate de regulile licitației: State, Chain of Responsibility, Observer.
-    \item Go schimbă forma, nu rolul: includere în loc de moștenire, funcții în loc de clase cu o metodă.
-    \item Costul este un număr mai mare de tipuri. El se justifică doar când există variante reale.
-  \end{itemize}
   \vspace{0.2cm}
-  \textbf{Limite}
-  \begin{itemize}
-    \item promovările (Decorator) și reluarea jurnalului (Command) nu sunt încă folosite în aplicație
-    \item plățile și decodarea VIN sunt simulate; nu există un test de încărcare
-  \end{itemize}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+      \titlucol{Ce am învățat}
+      \begin{itemize}\setlength{\itemsep}{0.25cm}
+        \item Cele mai utile au fost șabloanele legate de regulile licitației: State, Chain of Responsibility, Observer.
+        \item Go schimbă forma, nu rolul: includere în loc de moștenire, funcții în loc de clase cu o metodă.
+        \item Costul este un număr mai mare de tipuri. El se justifică doar când există variante reale.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.41\textwidth}
+      \titlucol{Limite}
+      \begin{itemize}\setlength{\itemsep}{0.25cm}
+        \item Promovările (Decorator) și reluarea jurnalului (Command) nu sunt încă folosite în aplicație.
+        \item Plățile și decodarea VIN sunt simulate.
+        \item Nu există un test de încărcare.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \jos
   \idee{Un furnizor, o regulă sau o categorie nouă au deja un loc pregătit în structură.}
 \end{frame}
 
