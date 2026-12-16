@@ -224,7 +224,7 @@ func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.Pro
 		return err
 	}
 	// The fee was paid by another charge, or the order was cancelled meanwhile: give this one back.
-	refundRef, err := refund(ctx, factory, ev)
+	refundRef, err := refund(ctx, factory, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
 	if err != nil {
 		log.ErrorContext(ctx, "payment webhook: refund of a late buyer fee failed", "order", d.ID, "amount", ev.Amount, "err", err)
 		return err
@@ -238,7 +238,7 @@ func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.Pro
 // the deal, or the buyer backed out, while the payment page was open): the deal can't happen,
 // so the platform keeps nothing. The order's pending charge is then recorded as refunded.
 func (f *CheckoutFacade) refundCancelled(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent, log *slog.Logger) error {
-	refundRef, err := refund(ctx, factory, ev)
+	refundRef, err := refund(ctx, factory, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
 	if err != nil {
 		log.ErrorContext(ctx, "payment webhook: refund of a cancelled order's buyer fee failed", "order", ev.OrderID, "amount", ev.Amount, "err", err)
 		return err
@@ -249,16 +249,6 @@ func (f *CheckoutFacade) refundCancelled(ctx context.Context, factory payment.Pr
 	}
 	log.WarnContext(ctx, "buyer fee paid on a cancelled order, refunded", "order", ev.OrderID, "amount", ev.Amount, "refund", refundRef)
 	return nil
-}
-
-// refund gives a paid charge back in full. A refund that is too large means it was refunded
-// already (a repeated callback), which is fine.
-func refund(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent) (string, error) {
-	r, err := factory.NewRefunder().Refund(ctx, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
-	if err != nil && !errors.Is(err, payment.ErrRefundTooLarge) {
-		return "", fmt.Errorf("checkout: refund a buyer fee: %w", err)
-	}
-	return r.RefundRef, nil
 }
 
 // SetStep ticks (done) or clears step n (1–4) of the caller's checklist.

@@ -214,7 +214,7 @@ func (ended) settle(a *Auction, now time.Time) error {
 	d := a.details
 	switch {
 	case d.BuyerID == "":
-		markUnsold(a, now, UnsoldNoBids, "")
+		markUnsold(a, now, AuctionUnsold{Reason: UnsoldNoBids})
 	case d.ReserveMet:
 		a.moveTo(awaitingCompletion{}, AuctionWon{Ref: a.ref(), BuyerID: d.BuyerID, Amount: d.Price, At: now})
 	default:
@@ -236,7 +236,7 @@ func (awaitingCompletion) sell(a *Auction, price money.Money, now time.Time) err
 // markUnsold: a moderator closes a deal that fell through without anyone backing out (checkout
 // cancels the order on AuctionUnsold).
 func (awaitingCompletion) markUnsold(a *Auction, now time.Time) error {
-	markUnsold(a, now, UnsoldClosed, "")
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldClosed, BuyerID: a.details.BuyerID, Won: true})
 	return nil
 }
 
@@ -301,7 +301,7 @@ func (negotiation) decline(a *Auction, userID string, now time.Time) error {
 	if err := checkDeadline(a, now); err != nil {
 		return err
 	}
-	markUnsold(a, now, UnsoldDeclined, userID)
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldDeclined, BuyerID: a.details.BuyerID, ByID: userID})
 	return nil
 }
 
@@ -324,7 +324,7 @@ func (negotiation) extend(a *Auction, by time.Duration, now time.Time) error {
 
 // markUnsold: a moderator closes the negotiation.
 func (negotiation) markUnsold(a *Auction, now time.Time) error {
-	markUnsold(a, now, UnsoldClosed, "")
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldClosed, BuyerID: a.details.BuyerID})
 	return nil
 }
 
@@ -349,8 +349,10 @@ func (buyerBackedOut) offerSecondChance(a *Auction, bidderID string, amount mone
 	return nil
 }
 
+// markUnsold: a moderator gives up on the sale. The buyer who backed out is no longer a party, so
+// the event names no buyer.
 func (buyerBackedOut) markUnsold(a *Auction, now time.Time) error {
-	markUnsold(a, now, UnsoldClosed, "")
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldClosed})
 	return nil
 }
 
@@ -402,7 +404,7 @@ func (secondChanceOffer) decline(a *Auction, userID string, now time.Time) error
 	if err := checkDeadline(a, now); err != nil {
 		return err
 	}
-	markUnsold(a, now, UnsoldDeclined, userID)
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldDeclined, BuyerID: a.details.BuyerID, ByID: userID})
 	return nil
 }
 
@@ -417,7 +419,7 @@ func checkSecondChanceParty(a *Auction, userID string) error {
 func (secondChanceOffer) expire(a *Auction, now time.Time) error { return expire(a, now) }
 
 func (secondChanceOffer) markUnsold(a *Auction, now time.Time) error {
-	markUnsold(a, now, UnsoldClosed, "")
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldClosed, BuyerID: a.details.BuyerID})
 	return nil
 }
 
@@ -468,7 +470,7 @@ func expire(a *Auction, now time.Time) error {
 	if now.Before(a.details.DeadlineAt) {
 		return fmt.Errorf("%w: open until %s", ErrTooEarly, a.details.DeadlineAt.Format(time.RFC3339))
 	}
-	markUnsold(a, now, UnsoldExpired, "")
+	markUnsold(a, now, AuctionUnsold{Reason: UnsoldExpired, BuyerID: a.details.BuyerID})
 	return nil
 }
 
@@ -481,8 +483,10 @@ func checkDeadline(a *Auction, now time.Time) error {
 	return nil
 }
 
-// markUnsold ends the deal without a sale; byID is who declined, if anyone.
-func markUnsold(a *Auction, now time.Time, reason UnsoldReason, byID string) {
+// markUnsold ends the deal without a sale. The state fills in why and who (Reason, BuyerID, ByID,
+// Won); the rest of the event is the same for all of them.
+func markUnsold(a *Auction, now time.Time, e AuctionUnsold) {
 	a.details.Offer, a.details.OfferBy, a.details.DeadlineAt = money.Money{}, "", time.Time{}
-	a.moveTo(unsold{}, AuctionUnsold{Ref: a.ref(), Reason: reason, ByID: byID, At: now})
+	e.Ref, e.At = a.ref(), now
+	a.moveTo(unsold{}, e)
 }

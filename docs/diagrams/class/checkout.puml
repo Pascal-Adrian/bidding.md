@@ -23,6 +23,7 @@ package checkout {
     +SetStep(ctx, orderID, userID, n int, done bool) (View, error)
     +Confirm(ctx, orderID, userID) (View, error)
     +BackOut(ctx, orderID, userID) (View, error)
+    +RefundDue(ctx) error
     +Subscribe(sub eventbus.Subscriber) error
     -complete(ctx, o Order) (Order, error)
     -settleReplaced(ctx, factory, ev, log) error
@@ -82,6 +83,7 @@ package checkout {
     pending
     paid
     failed
+    refund_due
     refunded
   }
   enum Role <<string>> {
@@ -96,6 +98,7 @@ package checkout {
     +StartFee(ctx, id, fee, now) (Order, error)
     +SettleFee(ctx, provider, ref, status, now) (Order, error)
     +RefundFee(ctx, provider, ref, now) (Order, error)
+    +RefundsDue(ctx) ([]Order, error)
     +SettleLateFee(ctx, id, fee, now) (Order, error)
     +SetStep(ctx, id, role, n, done, now) (Order, error)
     +Confirm(ctx, id, role, now) (Order, error)
@@ -120,6 +123,11 @@ package checkout {
     -interval time.Duration
     +Run(ctx)
     +Sweep(ctx) error
+  }
+  class RefundJob {
+    -facade *CheckoutFacade
+    -interval time.Duration
+    +Run(ctx)
   }
   interface WonAuctions <<interface>> {
     +Won(ctx) ([]auction.AuctionWon, error)
@@ -159,6 +167,7 @@ CheckoutFacade --> Repository
 OverdueJob --> Repository
 OverdueJob ..> DealOverdue : publishes
 RecoveryJob --> CheckoutFacade : Start
+RefundJob --> CheckoutFacade : RefundDue
 RecoveryJob --> WonAuctions : implemented by\nauction.Service
 CheckoutFacade --> FeeCalculator
 CheckoutFacade --> Converter

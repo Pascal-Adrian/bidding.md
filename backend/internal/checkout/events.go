@@ -16,7 +16,8 @@ import (
 //
 //	auction.AuctionWon       CheckoutFacade.Start: the order for the buyer and the seller
 //	auction.BuyerBackedOut   cancels that buyer's order (a moderator marked it, or the buyer)
-//	auction.AuctionUnsold    cancels an open order (a moderator closed the deal)
+//	auction.AuctionUnsold    cancels an open order and refunds its paid fee (a moderator closed
+//	                         the deal)
 //
 // and publishes one, from OverdueJob:
 //
@@ -54,9 +55,13 @@ func (f *CheckoutFacade) Subscribe(sub eventbus.Subscriber) error {
 				return f.cancel(ctx, e.AuctionID, e.BuyerID)
 			})
 		case auction.AuctionUnsold:
-			return f.withRetry(ctx, "cancelling the open order", e.AuctionID, func() error {
+			err := f.withRetry(ctx, "cancelling the open order", e.AuctionID, func() error {
 				return f.orders.CancelOpen(ctx, e.AuctionID, f.now().UTC())
 			})
+			if err != nil {
+				return err
+			}
+			return f.RefundDue(ctx) // what fails here stays due: RefundJob tries again
 		default:
 			return fmt.Errorf("checkout: unexpected event %T", e)
 		}

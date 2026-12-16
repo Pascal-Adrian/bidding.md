@@ -64,6 +64,19 @@ describe('AuctionPage', () => {
     expect(within(firstTimer().parentElement!.parentElement!).getByText('€14,900')).toBeInTheDocument()
   })
 
+  it('shows the lower price after a retraction', async () => {
+    renderPage()
+    await screen.findByRole('heading', { level: 1 })
+    await waitFor(() => expect(live.clients.size).toBeGreaterThan(0))
+
+    server.use(http.get('/api/auctions/a1', () => HttpResponse.json(auctionFixture({ highBid: 1_310_000, bidCount: 1 }))))
+    live.broadcast(
+      JSON.stringify({ type: 'bid_retracted', auctionId: 'a1', bidId: 'b9', retractedAt: new Date().toISOString() }),
+    )
+
+    expect((await screen.findAllByText('€13,100')).length).toBeGreaterThan(0)
+  })
+
   it('shows the end when the server says so', async () => {
     renderPage()
     await screen.findByRole('heading', { level: 1 })

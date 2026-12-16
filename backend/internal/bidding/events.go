@@ -28,7 +28,7 @@ type BidPlaced struct {
 func (BidPlaced) EventName() string { return "bidding.bid_placed" }
 
 // BidRetracted: a RetractBid command executed. HighBidderID and HighBid are the high bid
-// after the retraction (empty and zero when no bid stands). Planned subscribers: live (ws hub),
+// after the retraction (empty and zero when no bid stands). Subscriber: live (ws hub); planned:
 // notification (the new high bidder), admin (retractions are watched for abuse).
 type BidRetracted struct {
 	AuctionID    string

@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import en from '@/locales/en.json'
 import { NotificationsPage } from '@/features/notifications/components/notifications-page'
 import type { Notification, NotificationPage } from '@/features/notifications/types/notification'
+import { targetOf } from '@/features/notifications/utils/notification-text'
 import { server } from '@/testing/mocks/server'
 import { renderWithProviders } from '@/testing/test-utils'
 
@@ -88,6 +89,31 @@ describe('NotificationsPage', () => {
     await user.click(await screen.findByRole('button', { name: new RegExp(en['notifications.won.title']) }))
     expect(await screen.findByText('deal page')).toBeInTheDocument()
     expect(api.read).toEqual(['n9'])
+  })
+
+  it('tells about offers and auctions that ended unsold', async () => {
+    const without = { amount: undefined, currency: undefined }
+    serve([
+      notification({ id: 'n1', kind: 'negotiation_offer', role: 'seller' }),
+      notification({ id: 'n2', kind: 'second_chance_accepted', role: 'bidder' }),
+      notification({ id: 'n3', kind: 'auction_unsold', role: 'seller', ...without }),
+      notification({ id: 'n4', kind: 'deal_declined', role: 'bidder', ...without }),
+      notification({ id: 'n5', kind: 'deal_closed', role: 'buyer', ...without }),
+    ])
+    renderPage()
+    expect(await screen.findByText('2018 VW Passat: the high bidder offers €15,600. Accept, decline or make a counter-offer.')).toBeInTheDocument()
+    for (const key of ['acceptedBidder', 'unsold', 'declinedBidder', 'closed'] as const) {
+      expect(screen.getByText(en[`notifications.${key}.title`])).toBeInTheDocument()
+    }
+    expect(screen.queryByText(/{{/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['seller', '/activity'],
+    ['buyer', '/deals/a1'],
+    ['bidder', '/auctions/a1'],
+  ] as const)('sends the %s of a closed deal to %s', (role, path) => {
+    expect(targetOf(notification({ kind: 'deal_closed', role }))).toBe(path)
   })
 
   it('has nothing to mark when everything is read', async () => {

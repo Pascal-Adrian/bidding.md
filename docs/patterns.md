@@ -1012,6 +1012,9 @@ The rules the facade applies across the subsystems:
   replaced (the buyer paid on an old page) becomes the fee if the fee is still unpaid
   (`SettleLateFee`); if it was paid already, the late charge is refunded through the same
   family's `Refunder`, so the buyer never pays twice.
+- **Closed deals:** when a moderator closes the deal, the paid fee is marked `refund_due` with the
+  cancellation, refunded through the family that took it (`RefundDue`, `refund.go`), and retried by
+  `RefundJob` until it is done. A buyer who backs out doesn't get it back (ADR 0018).
 - **Pending charges:** returned as they are (a double click starts no second payment), and
   replaced after `ChargeExpiry` (30 min).
 - **Second-chance buyer:** `Start` refuses (`ErrConflict`) when the auction's open order
@@ -1039,6 +1042,8 @@ fee Strategy:
   becomes the fee, and a charge paid after that is refunded in full (a resent callback
   doesn't refund twice). `TestStartOtherBuyersOpenOrder`: an `AuctionWon` for another buyer
   while an order is open is `ErrConflict`.
+- `TestClosedDealRefundsFee`: the refund stays due while the provider is down, then is made once, in
+  full. `TestRefundAlreadyMade`: one that was made but not recorded is only recorded.
 - `TestPayFeeRatesUnavailable`.
 - `TestWebhookHandling`: a failed payment is retried; callbacks sent to the wrong provider,
   with a mismatching amount, or repeated, change nothing.
@@ -1180,10 +1185,11 @@ wired in `backend/cmd/api/main.go`. First concrete observer:
 `backend/internal/user/verification.go` (`Service.SubscribeVerification` emails a verification
 code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
 (`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`);
-`backend/internal/live/live.go` (`live.Subscribe` pushes `bidding.BidPlaced`,
-`auction.AuctionExtended` and `auction.AuctionEnded` to browsers through the WebSocket hub in
+`backend/internal/live/live.go` (`live.Subscribe` pushes
+`auction.AuctionStarted`, `bidding.BidPlaced`, `bidding.BidRetracted`, `auction.AuctionExtended`
+and `auction.AuctionEnded` to browsers through the WebSocket hub in
 `backend/internal/platform/ws/hub.go`); `backend/internal/notification/events.go`
-(`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
+(`Service.Subscribe` stores an in-app notification per recipient on eight bidding and auction
 events); `backend/internal/messaging/events.go` (`Service.Subscribe` opens, closes and flags deal
 threads on four auction events and checkout's `DealOverdue`; `Push` forwards `MessageSent` to
 the thread's WebSocket topic); `backend/internal/admin/events.go` (`Service.SubscribeEventLog`
@@ -1200,7 +1206,7 @@ module declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`); planned: `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `AuctionStarted`, `BidPlaced`, `BidRetracted`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `NegotiationOfferMade`, `SecondChanceOffered`, `SecondChanceAccepted`, `AuctionUnsold` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`); planned: `audit` |
 | attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)`, `SubscribeEvery(subscriber, h)` (all events, whatever the name) / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
@@ -1244,15 +1250,15 @@ topic names, decides which topics a browser may join (`live.AllowTopic`) and map
 messages without bidder IDs or the reserve.
 
 ```go
-// live (ConcreteObserver of the bus, one subscription for three events) → hub (Subject for browsers)
+// live (ConcreteObserver of the bus, one subscription for five events) → hub (Subject for browsers)
 eventbus.OnAny(sub, "live", func(_ context.Context, e eventbus.Event) error {
     switch e := e.(type) {
     case bidding.BidPlaced:
         return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
-    case auction.AuctionExtended: …
-    case auction.AuctionEnded: …
+    case auction.AuctionStarted, bidding.BidRetracted, auction.AuctionExtended, auction.AuctionEnded: …
     }
-}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+}, auction.AuctionStarted{}, bidding.BidPlaced{}, bidding.BidRetracted{},
+    auction.AuctionExtended{}, auction.AuctionEnded{})
 
 // ws.Hub.Broadcast: notify every connection subscribed to the topic, never block.
 for c := range h.topics[topic] {

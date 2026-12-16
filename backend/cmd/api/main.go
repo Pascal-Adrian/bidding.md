@@ -218,6 +218,9 @@ func run(ctx context.Context) error {
 	jobs.Go(func() {
 		checkout.NewRecoveryJob(checkoutFacade, auctions, checkout.DefaultRecoveryInterval).Run(schedulerCtx)
 	})
+	jobs.Go(func() {
+		checkout.NewRefundJob(checkoutFacade, checkout.DefaultRefundInterval).Run(schedulerCtx)
+	})
 	// Runs at once, so it also warms the rates cache before the first visitor.
 	jobs.Go(func() {
 		catalog.NewRatesJob(rates, snapshot, listings, catalog.DefaultRatesInterval, logger).Run(schedulerCtx)

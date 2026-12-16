@@ -62,7 +62,7 @@ Live updates go over **one WebSocket per browser tab** at `GET /ws`, built on
   auction and bid history after every (re)connect** and treats messages only as
   "something changed" hints with the new values. Postgres stays the source of truth.
 - Messages carry no bidder IDs. Bidder numbers come from the history endpoint, refetched on
-  `bid_placed`. `BidRetracted` isn't pushed yet: watchers see a retraction on their next refetch.
+  `bid_placed` and `bid_retracted` (pushed since 2026-12-16, as is `auction_started`).
 - The hub keeps everything in one process's memory. With more than one backend instance, a
   broadcast would reach only that instance's browsers. Moving the bus to NATS (planned,
   modifiability) fixes this, because every instance's `live` would receive every event.

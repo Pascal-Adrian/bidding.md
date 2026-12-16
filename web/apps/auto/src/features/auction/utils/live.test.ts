@@ -50,6 +50,24 @@ describe('applyLiveMessage', () => {
     expect(auction).toMatchObject({ phase: 'ended', highBid: 1_500_000, reserveMet: true })
   })
 
+  it('opens the bidding on auction_started', () => {
+    const auction = auctionFixture({ phase: 'upcoming', endsAt, highBid: null, bidCount: 0 })
+    expect(applyLiveMessage(auction, { type: 'auction_started', auctionId: 'a1', endsAt })).toBe(false)
+    expect(auction).toMatchObject({ phase: 'live', endsAt })
+  })
+
+  it('asks for a refetch on a retraction, without guessing the price', () => {
+    const auction = auctionFixture({ endsAt, highBid: 1_480_000, bidCount: 2 })
+    const changed = applyLiveMessage(auction, {
+      type: 'bid_retracted',
+      auctionId: 'a1',
+      bidId: 'b2',
+      retractedAt: '2026-12-10T17:00:00Z',
+    })
+    expect(changed).toBe(true)
+    expect(auction).toMatchObject({ highBid: 1_480_000, bidCount: 2 })
+  })
+
   it('ignores another auction', () => {
     const auction = auctionFixture({ endsAt })
     expect(applyLiveMessage(auction, { type: 'auction_extended', auctionId: 'other', endsAt: '2026-12-11T00:00:00Z' })).toBe(false)

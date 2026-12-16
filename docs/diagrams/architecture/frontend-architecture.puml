@@ -81,7 +81,7 @@ s_libapi --> p_api
 p_api --> cache : results and tags
 p_api --> b_api : fetch, session cookie
 s_live --> b_ws : subscribe topics
-f_auction ..> s_live : onCacheEntryAdded:\nfold bid_placed / extended / ended\ninto getAuction
+f_auction ..> s_live : onCacheEntryAdded:\nfold started / bid_placed / retracted /\nextended / ended\ninto getAuction
 f_deals ..> s_live : onCacheEntryAdded:\nappend messages to getThread
 s_components ..> b_media : <img> listing photos
 

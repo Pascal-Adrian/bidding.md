@@ -45,8 +45,8 @@ class "module handler" as Concrete <<ConcreteObserver>> {
 
 package "live" {
   class "Subscribe" as LiveSubscribe <<ConcreteObserver>> {
-    on BidPlaced, AuctionExtended,
-    AuctionEnded → Broadcast
+    on AuctionStarted, BidPlaced, BidRetracted,
+    AuctionExtended, AuctionEnded → Broadcast
     (one subscription, type switch)
   }
   interface "Broadcaster" as Broadcaster <<interface>> {

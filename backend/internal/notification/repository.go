@@ -47,6 +47,7 @@ func (r *PostgresRepository) Create(ctx context.Context, n Notification) (Notifi
 	if err != nil {
 		return Notification{}, err
 	}
+	hasAmount := n.Amount != (money.Money{}) // NULL for the kinds without an amount
 	row, err := r.q.CreateNotification(ctx, dbgen.CreateNotificationParams{
 		ID:          ids[0],
 		UserID:      ids[1],
@@ -54,8 +55,8 @@ func (r *PostgresRepository) Create(ctx context.Context, n Notification) (Notifi
 		Role:        dbgen.NotificationRole(n.Role),
 		AuctionID:   ids[2],
 		ListingID:   ids[3],
-		AmountMinor: n.Amount.Amount,
-		Currency:    dbgen.CurrencyCode(n.Amount.Currency),
+		AmountMinor: pgtype.Int8{Int64: n.Amount.Amount, Valid: hasAmount},
+		Currency:    dbgen.NullCurrencyCode{CurrencyCode: dbgen.CurrencyCode(n.Amount.Currency), Valid: hasAmount},
 		CreatedAt:   timestamptz(n.CreatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) { // INSERT … SELECT found no listing
@@ -146,8 +147,10 @@ func toNotification(row dbgen.Notification) Notification {
 		AuctionID:    row.AuctionID.String(),
 		ListingID:    row.ListingID.String(),
 		ListingTitle: row.ListingTitle,
-		Amount:       money.Money{Amount: row.AmountMinor, Currency: money.Currency(row.Currency)},
 		CreatedAt:    row.CreatedAt.Time.UTC(),
+	}
+	if row.AmountMinor.Valid {
+		n.Amount = money.Money{Amount: row.AmountMinor.Int64, Currency: money.Currency(row.Currency.CurrencyCode)}
 	}
 	if row.ReadAt.Valid {
 		n.ReadAt = row.ReadAt.Time.UTC()

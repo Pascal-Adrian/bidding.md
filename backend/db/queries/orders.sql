@@ -77,12 +77,17 @@ WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status = 'pending'
 RETURNING *;
 
 -- name: RefundOrderFee :one
--- The pending charge of a cancelled order was paid and the facade refunded it.
--- No row = no such pending charge on a cancelled order (recorded already).
+-- The facade gave back a cancelled order's fee: a pending charge that was paid after the
+-- cancellation, or a paid fee that was owed back (refund_due).
+-- No row = no such charge on a cancelled order (recorded already).
 UPDATE orders
 SET fee_status = 'refunded', updated_at = @now
-WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status = 'pending' AND status = 'cancelled'
+WHERE fee_provider = @provider AND fee_ref = @ref AND fee_status IN ('pending', 'refund_due') AND status = 'cancelled'
 RETURNING *;
+
+-- name: ListRefundsDue :many
+-- Cancelled orders whose paid fee must still be given back, oldest first.
+SELECT * FROM orders WHERE fee_status = 'refund_due' ORDER BY cancelled_at;
 
 -- name: SettleLateOrderFee :one
 -- A charge that was replaced (StartOrderFee after ChargeExpiry) was paid after all: it becomes
@@ -146,8 +151,10 @@ RETURNING *;
 
 -- name: CancelOpenOrder :execrows
 -- The auction ended unsold while an order was open (a moderator closed the deal): cancel it.
+-- The deal didn't fail because of the buyer, so a paid fee is owed back (refund_due).
 UPDATE orders
-SET status = 'cancelled', cancelled_at = @now, updated_at = @now
+SET status = 'cancelled', cancelled_at = @now, updated_at = @now,
+    fee_status = CASE WHEN fee_status = 'paid' THEN 'refund_due'::fee_status ELSE fee_status END
 WHERE auction_id = @auction_id AND status IN ('awaiting_fee', 'in_progress');
 
 -- name: MarkOrdersOverdue :many

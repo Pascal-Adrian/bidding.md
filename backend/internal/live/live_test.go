@@ -49,6 +49,17 @@ func TestSubscribe_BroadcastsAuctionEvents(t *testing.T) {
 				Amount: 1_250_000, Currency: "EUR", PlacedAt: placed, EndsAt: ends},
 		},
 		{
+			name:  "auction started",
+			event: auction.AuctionStarted{Ref: auction.Ref{AuctionID: auctionID, SellerID: "secret-user"}, StartedAt: placed, EndsAt: ends},
+			want:  AuctionStartedMessage{Type: TypeAuctionStarted, AuctionID: auctionID, EndsAt: ends},
+		},
+		{
+			name: "bid retracted",
+			event: bidding.BidRetracted{AuctionID: auctionID, ListingID: "l1", BidID: "b1", BidderID: "secret-user",
+				Amount: eur(1_250_000), RetractedAt: placed, HighBidderID: "secret-user", HighBid: eur(1_200_000)},
+			want: BidRetractedMessage{Type: TypeBidRetracted, AuctionID: auctionID, BidID: "b1", RetractedAt: placed},
+		},
+		{
 			name:  "auction extended",
 			event: auction.AuctionExtended{Ref: auction.Ref{AuctionID: auctionID}, BidAt: placed, NewEndsAt: ends},
 			want:  AuctionExtendedMessage{Type: TypeAuctionExtended, AuctionID: auctionID, EndsAt: ends},

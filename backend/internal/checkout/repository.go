@@ -181,6 +181,18 @@ func (r *PostgresRepository) RefundFee(ctx context.Context, provider payment.Pro
 	return toOrder(row), nil
 }
 
+func (r *PostgresRepository) RefundsDue(ctx context.Context) ([]Order, error) {
+	rows, err := r.q.ListRefundsDue(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("checkout: refunds due: %w", err)
+	}
+	orders := make([]Order, len(rows))
+	for i, row := range rows {
+		orders[i] = toOrder(row)
+	}
+	return orders, nil
+}
+
 func (r *PostgresRepository) SettleLateFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error) {
 	uid, err := parseUUID(id)
 	if err != nil {

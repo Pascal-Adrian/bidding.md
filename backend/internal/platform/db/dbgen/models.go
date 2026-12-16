@@ -377,11 +377,12 @@ func (ns NullCurrencyCode) Value() (driver.Value, error) {
 type FeeStatus string
 
 const (
-	FeeStatusUnpaid   FeeStatus = "unpaid"
-	FeeStatusPending  FeeStatus = "pending"
-	FeeStatusPaid     FeeStatus = "paid"
-	FeeStatusFailed   FeeStatus = "failed"
-	FeeStatusRefunded FeeStatus = "refunded"
+	FeeStatusUnpaid    FeeStatus = "unpaid"
+	FeeStatusPending   FeeStatus = "pending"
+	FeeStatusPaid      FeeStatus = "paid"
+	FeeStatusFailed    FeeStatus = "failed"
+	FeeStatusRefundDue FeeStatus = "refund_due"
+	FeeStatusRefunded  FeeStatus = "refunded"
 )
 
 func (e *FeeStatus) Scan(src interface{}) error {
@@ -598,11 +599,17 @@ func (ns NullModeratorActionKind) Value() (driver.Value, error) {
 type NotificationKind string
 
 const (
-	NotificationKindOutbid            NotificationKind = "outbid"
-	NotificationKindAuctionWon        NotificationKind = "auction_won"
-	NotificationKindAuctionSold       NotificationKind = "auction_sold"
-	NotificationKindReserveNotMet     NotificationKind = "reserve_not_met"
-	NotificationKindSecondChanceOffer NotificationKind = "second_chance_offer"
+	NotificationKindOutbid               NotificationKind = "outbid"
+	NotificationKindAuctionWon           NotificationKind = "auction_won"
+	NotificationKindAuctionSold          NotificationKind = "auction_sold"
+	NotificationKindReserveNotMet        NotificationKind = "reserve_not_met"
+	NotificationKindSecondChanceOffer    NotificationKind = "second_chance_offer"
+	NotificationKindNegotiationOffer     NotificationKind = "negotiation_offer"
+	NotificationKindSecondChanceAccepted NotificationKind = "second_chance_accepted"
+	NotificationKindAuctionUnsold        NotificationKind = "auction_unsold"
+	NotificationKindDealDeclined         NotificationKind = "deal_declined"
+	NotificationKindDealExpired          NotificationKind = "deal_expired"
+	NotificationKindDealClosed           NotificationKind = "deal_closed"
 )
 
 func (e *NotificationKind) Scan(src interface{}) error {
@@ -970,8 +977,8 @@ type Notification struct {
 	AuctionID    pgtype.UUID
 	ListingID    pgtype.UUID
 	ListingTitle string
-	AmountMinor  int64
-	Currency     CurrencyCode
+	AmountMinor  pgtype.Int8
+	Currency     NullCurrencyCode
 	CreatedAt    pgtype.Timestamptz
 	ReadAt       pgtype.Timestamptz
 }

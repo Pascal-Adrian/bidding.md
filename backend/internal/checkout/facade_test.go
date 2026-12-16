@@ -96,9 +96,24 @@ func (r *fakeRepo) CancelOpen(_ context.Context, auctionID string, now time.Time
 	for _, o := range r.orders {
 		if o.AuctionID == auctionID && (o.Status == StatusAwaitingFee || o.Status == StatusInProgress) {
 			o.Status, o.CancelledAt = StatusCancelled, now
+			if o.Fee.Status == FeePaid {
+				o.Fee.Status = FeeRefundDue
+			}
 		}
 	}
 	return nil
+}
+
+func (r *fakeRepo) RefundsDue(context.Context) ([]Order, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var due []Order
+	for _, o := range r.orders {
+		if o.Fee.Status == FeeRefundDue {
+			due = append(due, *o)
+		}
+	}
+	return due, nil
 }
 
 // MarkOverdue mirrors MarkOrdersOverdue, oldest order first.
@@ -198,7 +213,9 @@ func (r *fakeRepo) RefundFee(_ context.Context, p payment.Provider, ref string, 
 	if err != nil {
 		return Order{}, err
 	}
-	o, err = r.change(o.ID, func(o *Order) bool { return o.Fee.Status == FeePending && o.Status == StatusCancelled },
+	o, err = r.change(o.ID, func(o *Order) bool {
+		return (o.Fee.Status == FeePending || o.Fee.Status == FeeRefundDue) && o.Status == StatusCancelled
+	},
 		func(o *Order) { o.Fee.Status = FeeRefunded })
 	if errors.Is(err, ErrConflict) {
 		return Order{}, ErrNotFound
@@ -778,6 +795,85 @@ func TestBuyerBackedOutEvent(t *testing.T) {
 	}
 	if got := h.repo.orders[o.ID]; got.Status != StatusCancelled || !got.CancelledAt.Equal(h.now) {
 		t.Errorf("order %s cancelled at %s, want cancelled now", got.Status, got.CancelledAt)
+	}
+}
+
+// flakyProvider is a family whose refunds fail while down is set.
+type flakyProvider struct {
+	payment.ProviderFactory
+	down bool
+}
+
+func (p *flakyProvider) NewRefunder() payment.Refunder {
+	if p.down {
+		return downRefunder{}
+	}
+	return p.ProviderFactory.NewRefunder()
+}
+
+type downRefunder struct{}
+
+func (downRefunder) Refund(context.Context, payment.RefundRequest) (payment.Refund, error) {
+	return payment.Refund{}, payment.ErrProvider
+}
+
+// TestClosedDealRefundsFee: a moderator closes a deal whose fee is paid. While the provider is
+// down the refund stays due; the next run gives the money back in full, and runs after that
+// change nothing.
+func TestClosedDealRefundsFee(t *testing.T) {
+	h := newHarness(t)
+	provider := &flakyProvider{ProviderFactory: h.f.payments[payment.MAIB], down: true}
+	h.f.payments[payment.MAIB] = provider
+	o := h.start(t)
+	fee := h.pay(t, o.ID, payment.MAIB, true)
+	ctx := context.Background()
+	bus := eventbus.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	if err := h.f.Subscribe(bus); err != nil {
+		t.Fatal(err)
+	}
+	bus.Publish(ctx, auction.AuctionUnsold{Ref: won().Ref, Reason: auction.UnsoldClosed, At: h.now})
+	if err := bus.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.repo.orders[o.ID]; got.Status != StatusCancelled || got.Fee.Status != FeeRefundDue {
+		t.Fatalf("provider down: order %s, fee %s; want cancelled, refund_due", got.Status, got.Fee.Status)
+	}
+
+	provider.down = false
+	for range 2 {
+		if err := h.f.RefundDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.repo.orders[o.ID]; got.Fee.Status != FeeRefunded {
+			t.Fatalf("fee %s after RefundDue, want refunded", got.Fee.Status)
+		}
+	}
+	_, err := provider.NewRefunder().Refund(ctx, payment.RefundRequest{
+		ProviderRef: fee.Ref, Amount: money.Money{Amount: 1, Currency: fee.Amount.Currency}})
+	if !errors.Is(err, payment.ErrRefundTooLarge) {
+		t.Errorf("refund what is left of the charge: %v, want ErrRefundTooLarge (refunded in full)", err)
+	}
+}
+
+// TestRefundAlreadyMade: the provider refunded the fee but recording it failed (a crash in
+// between). The next run only records it.
+func TestRefundAlreadyMade(t *testing.T) {
+	h := newHarness(t)
+	o := h.start(t)
+	fee := h.pay(t, o.ID, payment.Paynet, true)
+	ctx := context.Background()
+	if err := h.repo.CancelOpen(ctx, auctionID, h.now); err != nil {
+		t.Fatal(err)
+	}
+	req := payment.RefundRequest{ProviderRef: fee.Ref, Amount: fee.Amount}
+	if _, err := h.f.payments[payment.Paynet].NewRefunder().Refund(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.f.RefundDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.repo.orders[o.ID]; got.Fee.Status != FeeRefunded {
+		t.Errorf("fee %s, want refunded", got.Fee.Status)
 	}
 }
 

@@ -25,7 +25,7 @@ func (q *Queries) CountUnreadNotifications(ctx context.Context, userID pgtype.UU
 const createNotification = `-- name: CreateNotification :one
 INSERT INTO notifications (id, user_id, kind, role, auction_id, listing_id, listing_title,
                            amount_minor, currency, created_at)
-SELECT $1, $2, $3, $4, $5, l.id, l.title, $6, $7, $8
+SELECT $1, $2, $3, $4, $5, l.id, l.title, $6::bigint, $7::currency_code, $8
 FROM listings l
 WHERE l.id = $9
 RETURNING id, user_id, kind, role, auction_id, listing_id, listing_title, amount_minor, currency, created_at, read_at
@@ -37,8 +37,8 @@ type CreateNotificationParams struct {
 	Kind        NotificationKind
 	Role        NotificationRole
 	AuctionID   pgtype.UUID
-	AmountMinor int64
-	Currency    CurrencyCode
+	AmountMinor pgtype.Int8
+	Currency    NullCurrencyCode
 	CreatedAt   pgtype.Timestamptz
 	ListingID   pgtype.UUID
 }

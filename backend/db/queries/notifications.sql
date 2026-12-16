@@ -3,7 +3,7 @@
 -- table like search's (ADR 0001). No row = the listing doesn't exist.
 INSERT INTO notifications (id, user_id, kind, role, auction_id, listing_id, listing_title,
                            amount_minor, currency, created_at)
-SELECT @id, @user_id, @kind, @role, @auction_id, l.id, l.title, @amount_minor, @currency, @created_at
+SELECT @id, @user_id, @kind, @role, @auction_id, l.id, l.title, sqlc.narg(amount_minor)::bigint, sqlc.narg(currency)::currency_code, @created_at
 FROM listings l
 WHERE l.id = @listing_id
 RETURNING *;

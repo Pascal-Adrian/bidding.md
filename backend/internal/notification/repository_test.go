@@ -163,6 +163,24 @@ func TestPostgresRepository(t *testing.T) {
 			t.Errorf("ion's CountUnread = %d, want 1 (untouched)", n)
 		}
 	})
+
+	// Migration 00030's kinds, with and without an amount.
+	t.Run("deal kinds", func(t *testing.T) {
+		withAmount := []Kind{KindNegotiationOffer, KindSecondChanceAccepted}
+		without := []Kind{KindAuctionUnsold, KindDealDeclined, KindDealExpired, KindDealClosed}
+		for _, kind := range withAmount {
+			if n := create(f.ion, kind); n.Kind != kind || n.Amount != first.Amount {
+				t.Errorf("stored %+v, want kind %s with its amount", n, kind)
+			}
+		}
+		for _, kind := range without {
+			n, err := repo.Create(ctx, Notification{ID: uuid.NewV7().String(), UserID: f.ion, Kind: kind, Role: RoleSeller,
+				AuctionID: f.auctionID, ListingID: f.listingID, CreatedAt: at})
+			if err != nil || n.Kind != kind || n.Amount != (money.Money{}) {
+				t.Errorf("Create(%s) = %+v, %v; want it stored without an amount", kind, n, err)
+			}
+		}
+	})
 }
 
 func ids(ns []Notification) []string {

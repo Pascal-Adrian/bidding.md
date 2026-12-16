@@ -14,15 +14,22 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
-// Kind is what happened. The values match the notification_kind enum (migration 00015).
+// Kind is what happened. The values match the notification_kind enum (migrations
+// 00015 and 00030).
 type Kind string
 
 const (
-	KindOutbid            Kind = "outbid"              // someone bid more than you
-	KindAuctionWon        Kind = "auction_won"         // the auction ended with a buyer
-	KindAuctionSold       Kind = "auction_sold"        // the deal was completed
-	KindReserveNotMet     Kind = "reserve_not_met"     // ended below the reserve: negotiation
-	KindSecondChanceOffer Kind = "second_chance_offer" // the buyer backed out, you're next
+	KindOutbid               Kind = "outbid"                 // someone bid more than you
+	KindAuctionWon           Kind = "auction_won"            // the auction ended with a buyer
+	KindAuctionSold          Kind = "auction_sold"           // the deal was completed
+	KindReserveNotMet        Kind = "reserve_not_met"        // ended below the reserve: negotiation
+	KindNegotiationOffer     Kind = "negotiation_offer"      // the other party made an offer
+	KindSecondChanceOffer    Kind = "second_chance_offer"    // the buyer backed out: the next bidder may buy
+	KindSecondChanceAccepted Kind = "second_chance_accepted" // the other party accepted, it's your turn
+	KindAuctionUnsold        Kind = "auction_unsold"         // ended with no bids (seller)
+	KindDealDeclined         Kind = "deal_declined"          // the other party walked away
+	KindDealExpired          Kind = "deal_expired"           // nobody agreed before the deadline
+	KindDealClosed           Kind = "deal_closed"            // a moderator closed the deal
 )
 
 // Role is what the recipient was in the auction; the same kind reads differently for each.
@@ -36,7 +43,8 @@ const (
 )
 
 // Notification is one message to one user. Amount is the bid or price that the kind is about
-// (the new high bid for outbid, the sale price for won/sold), in the listing's currency.
+// (the new high bid for outbid, the sale price for won/sold, the offer), in the listing's
+// currency. The kinds about an auction that ended unsold have none (the zero Money).
 type Notification struct {
 	ID           string
 	UserID       string
@@ -88,15 +96,19 @@ type Prefs struct {
 
 // Wants reports whether a user with these switches gets n. What a buyer must act on (won,
 // second-chance offer, negotiating below the reserve) can't be switched off: missing it would
-// break the deal. A seller's results can.
+// break the deal. Nor can an offer that waits for the seller's answer. A seller's results can.
 func (p Prefs) Wants(n Notification) bool {
 	switch {
 	case p.Deleted:
 		return false
 	case n.Kind == KindOutbid:
 		return p.Outbid
-	case n.Role == RoleSeller && (n.Kind == KindAuctionSold || n.Kind == KindReserveNotMet || n.Kind == KindAuctionWon):
-		return p.Results
+	case n.Role == RoleSeller:
+		switch n.Kind {
+		case KindAuctionSold, KindReserveNotMet, KindAuctionWon,
+			KindAuctionUnsold, KindDealDeclined, KindDealExpired, KindDealClosed:
+			return p.Results
+		}
 	}
 	return true
 }

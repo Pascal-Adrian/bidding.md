@@ -660,6 +660,34 @@ func TestNegotiation(t *testing.T) {
 	}
 }
 
+// TestMarkUnsoldNamesTheBuyer: a closed deal's event names the other party, so they can be told:
+// as the buyer if they had won, and nobody once the buyer had backed out.
+func TestMarkUnsoldNamesTheBuyer(t *testing.T) {
+	tests := []struct {
+		state StateName
+		buyer string
+		won   bool
+	}{
+		{StateAwaitingCompletion, highBidder, true},
+		{StateNegotiation, highBidder, false},
+		{StateBuyerBackedOut, "", false},
+		{StateSecondChanceOffer, nextBidder, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.state), func(t *testing.T) {
+			a := auctionIn(t, tt.state)
+			now := endsAt.Add(6 * time.Hour)
+			if err := a.MarkUnsold(now); err != nil {
+				t.Fatal(err)
+			}
+			want := AuctionUnsold{Ref: a.ref(), Reason: UnsoldClosed, BuyerID: tt.buyer, Won: tt.won, At: now}
+			if got := a.TakeEvents()[0]; got != want {
+				t.Errorf("event %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // TestDealDeadlines: a negotiation is open for 72 h after the end, a second-chance offer for
 // 48 h after it was sent; before that Expire is refused, from then on it is unsold.
 func TestDealDeadlines(t *testing.T) {
