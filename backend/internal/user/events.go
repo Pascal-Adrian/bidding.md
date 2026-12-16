@@ -2,11 +2,13 @@ package user
 
 import "time"
 
+// Events carry the user's ID, never their email or phone: admin's event log keeps every event,
+// and must not keep what deleting the account erases (ADR 0012). Subscribers look it up.
+
 // UserRegistered is published after a new account is stored. Planned subscribers:
 // notification (welcome + verification email), audit.
 type UserRegistered struct {
 	UserID       string
-	Email        string
 	RegisteredAt time.Time // UTC
 }
 
@@ -18,7 +20,6 @@ func (UserRegistered) EventName() string { return "user.registered" }
 // Subscribers: user.reset_code (emails the code).
 type PasswordResetRequested struct {
 	UserID      string
-	Email       string
 	RequestedAt time.Time // UTC
 }
 

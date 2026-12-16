@@ -169,8 +169,19 @@ func TestPostgresRepository(t *testing.T) {
 	if _, err := repo.SetStep(ctx, o.ID, RoleBuyer, 1, false, at); !errors.Is(err, ErrConflict) {
 		t.Errorf("unticking after confirming: %v, want ErrConflict", err)
 	}
+	if n, err := repo.CompletedPurchases(ctx, f.buyer); err != nil || n != 0 {
+		t.Errorf("CompletedPurchases before completing = %d, %v; want 0", n, err)
+	}
 	if o, err = repo.Complete(ctx, o.ID, paidAt); err != nil || o.Status != StatusCompleted || !o.CompletedAt.Equal(paidAt) {
 		t.Fatalf("Complete = %+v, %v", o, err)
+	}
+	for _, tt := range []struct {
+		user string
+		want int
+	}{{f.buyer, 1}, {f.seller, 0}, {"not-a-uuid", 0}} {
+		if n, err := repo.CompletedPurchases(ctx, tt.user); err != nil || n != tt.want {
+			t.Errorf("CompletedPurchases(%s) = %d, %v; want %d", tt.user, n, err, tt.want)
+		}
 	}
 	if _, err := repo.Complete(ctx, o.ID, paidAt); !errors.Is(err, ErrConflict) {
 		t.Errorf("completing twice: %v, want ErrConflict", err)

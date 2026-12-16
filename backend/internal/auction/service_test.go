@@ -539,13 +539,20 @@ func TestServiceDeals(t *testing.T) {
 	if err := svc2.BackOut(ctx, id2, s2.sellerID); !errors.Is(err, ErrNotParty) {
 		t.Errorf("moderator BackOut of someone who isn't the buyer: %v, want ErrNotParty", err)
 	}
+	if err := svc2.MarkUnsold(ctx, id2, s2.sellerID); !errors.Is(err, ErrNotParty) {
+		t.Errorf("closing a won deal from another buyer's thread: %v, want ErrNotParty", err)
+	}
+	if a, err := repo.ByID(ctx, id2); err != nil || a.State() != StateAwaitingCompletion {
+		t.Errorf("after the refused close: %v, %v; want the deal still running", a.State(), err)
+	}
 	if err := svc2.BackOut(ctx, id2, s2.bidderID); err != nil {
 		t.Fatalf("moderator BackOut: %v", err)
 	}
 	if err := svc2.OfferSecondChance(ctx, id2); !errors.Is(err, ErrNoNextBidder) {
 		t.Errorf("OfferSecondChance with nobody left: %v, want ErrNoNextBidder", err)
 	}
-	if err := svc2.MarkUnsold(ctx, id2); err != nil {
+	// Once the buyer backed out, the deal is closed from their thread whoever is asked about.
+	if err := svc2.MarkUnsold(ctx, id2, s2.bidderID); err != nil {
 		t.Errorf("MarkUnsold: %v", err)
 	}
 	if a, err := repo.ByID(ctx, id2); err != nil || a.State() != StateUnsold {

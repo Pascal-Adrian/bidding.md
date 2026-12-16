@@ -11,6 +11,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
 // handlerRouter mounts the handler like cmd/api; the X-Test-User header stands in for
@@ -105,6 +106,16 @@ func TestHandler(t *testing.T) {
 		status, got := call(tt.method, tt.path, tt.user, tt.admin, tt.body)
 		if status != tt.want || (tt.wantCode != "" && code(got) != tt.wantCode) {
 			t.Errorf("%s: %d %v, want %d %s", tt.name, status, got, tt.want, tt.wantCode)
+		}
+	}
+
+	// The user module's refusals of a suspension.
+	for _, refusal := range []error{user.ErrAdminAccount, user.ErrNotFound} {
+		h.accounts.err = refusal
+		status, got := call(http.MethodPost, "/api/admin/threads/"+h.thread.ID+"/actions", moderator, true,
+			`{"action": "suspend", "userId": "seller-1", "days": 3}`)
+		if status != http.StatusUnprocessableEntity || code(got) != "request_refused" {
+			t.Errorf("suspend refused with %v: %d %v, want 422 request_refused", refusal, status, got)
 		}
 	}
 

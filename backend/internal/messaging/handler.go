@@ -12,6 +12,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/httpx"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/user"
 )
 
 // Handler serves deal messaging (routes.go mounts it; every route needs a session):
@@ -235,8 +236,8 @@ func viewer(w http.ResponseWriter, r *http.Request) (Viewer, bool) {
 	return Viewer{UserID: id.UserID, Moderator: id.Role == auth.RoleAdmin}, true
 }
 
-// writeError is the one place where messaging errors (and the auction errors a moderator's
-// action can return) become HTTP responses.
+// writeError is the one place where messaging errors (and the auction and user errors a
+// moderator's action can return) become HTTP responses.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var verr ValidationError
 	switch {
@@ -251,6 +252,10 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.Is(err, ErrInvalid):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "request_refused",
 			Message: strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")})
+	case errors.Is(err, user.ErrAdminAccount):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "request_refused", Message: "admins can't be suspended"})
+	case errors.Is(err, user.ErrNotFound):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, httpx.Error{Code: "request_refused", Message: "this account no longer exists"})
 	case errors.Is(err, auction.ErrNotParty):
 		httpx.WriteError(w, http.StatusConflict, httpx.Error{Code: "not_current_buyer", Message: "this thread's buyer is no longer the auction's buyer"})
 	case errors.Is(err, auction.ErrNoNextBidder):

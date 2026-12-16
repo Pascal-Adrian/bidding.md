@@ -16,6 +16,7 @@ package checkout {
     -logger *slog.Logger
     -now() time.Time
     +Start(ctx, e auction.AuctionWon) (Order, error)
+    +CompletedPurchases(ctx, userID) (int, error)
     +Order(ctx, auctionID, userID) (View, error)
     +PayFee(ctx, orderID, userID, provider) (Fee, error)
     +HandleWebhook(ctx, provider, header, body) error
@@ -101,6 +102,7 @@ package checkout {
     +Complete(ctx, id, now) (Order, error)
     +Cancel(ctx, auctionID, buyerID, now) (Order, error)
     +CancelOpen(ctx, auctionID, now) error
+    +CompletedPurchases(ctx, buyerID) (int, error)
     +MarkOverdue(ctx, now) ([]Order, error)
   }
   class OverdueJob {

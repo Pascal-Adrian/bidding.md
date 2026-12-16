@@ -65,6 +65,12 @@ func (f *CheckoutFacade) Start(ctx context.Context, e auction.AuctionWon) (Order
 	return o, nil
 }
 
+// CompletedPurchases is how many sales userID completed as the buyer. Bidding asks: the
+// new-account bid limit ends with the first one.
+func (f *CheckoutFacade) CompletedPurchases(ctx context.Context, userID string) (int, error) {
+	return f.orders.CompletedPurchases(ctx, userID)
+}
+
 // Order returns the checkout of an auction as the caller sees it. Someone who isn't the buyer
 // or the seller gets ErrNotFound, as if there were no order.
 func (f *CheckoutFacade) Order(ctx context.Context, auctionID, userID string) (View, error) {

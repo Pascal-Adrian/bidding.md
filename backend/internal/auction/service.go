@@ -374,9 +374,15 @@ func (s *Service) ExtendNegotiation(ctx context.Context, auctionID string, by ti
 }
 
 // MarkUnsold is a moderator closing a deal without a sale (AwaitingCompletion, Negotiation,
-// BuyerBackedOut, SecondChanceOffer → Unsold).
-func (s *Service) MarkUnsold(ctx context.Context, auctionID string) error {
+// BuyerBackedOut, SecondChanceOffer → Unsold). buyerID is the buyer of the deal the moderator is
+// looking at: ErrNotParty if the car has since been won by someone else (the moderator acted
+// from an old thread). The other states aren't checked: a second-chance offer has no thread of
+// its own until it is accepted, so it is closed from the previous buyer's.
+func (s *Service) MarkUnsold(ctx context.Context, auctionID, buyerID string) error {
 	return s.moderate(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+		if a.State() == StateAwaitingCompletion && buyerID != a.details.BuyerID {
+			return ErrNotParty
+		}
 		return a.MarkUnsold(s.now())
 	})
 }

@@ -88,7 +88,7 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (Login, err
 
 	// The account is stored, so a failed publish must not fail the registration: the event
 	// only drives side effects (emails). Log it so it can be noticed.
-	ev := UserRegistered{UserID: u.ID, Email: u.Email, RegisteredAt: u.CreatedAt.UTC()}
+	ev := UserRegistered{UserID: u.ID, RegisteredAt: u.CreatedAt.UTC()}
 	if err := s.events.Publish(ctx, ev); err != nil {
 		s.logger.ErrorContext(ctx, "publish user.registered", "user_id", u.ID, "err", err)
 	}
@@ -124,9 +124,18 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (Login, error) {
 	return s.startSession(ctx, u, req.Device)
 }
 
-// Suspend suspends the user until until (a moderator's action, from messaging) and logs them
-// out everywhere. Until then Login is refused, so they can't bid or post either.
+// Suspend suspends the user until until (a moderator's action, from messaging or admin) and
+// logs them out everywhere. Until then Login is refused, so they can't bid or post either.
+// Errors: ErrAdminAccount, ErrNotFound (unknown or deleted). The admin rule is checked here, not
+// only by the callers, so no path to a suspension can skip it.
 func (s *Service) Suspend(ctx context.Context, userID string, until time.Time) error {
+	u, err := s.repo.ActiveUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u.Role == RoleAdmin {
+		return ErrAdminAccount
+	}
 	if err := s.repo.SuspendUser(ctx, userID, until.UTC()); err != nil {
 		return err
 	}

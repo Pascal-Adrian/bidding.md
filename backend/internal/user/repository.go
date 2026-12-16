@@ -105,6 +105,18 @@ func (r *PostgresRepository) SetRole(ctx context.Context, email string, role Rol
 	return nil
 }
 
+func (r *PostgresRepository) ActiveUserByID(ctx context.Context, userID string) (User, error) {
+	var id pgtype.UUID
+	if err := id.Scan(userID); err != nil {
+		return User{}, ErrNotFound
+	}
+	row, err := r.q.GetActiveUserByID(ctx, id)
+	if err != nil {
+		return User{}, notFound(err, "get active user")
+	}
+	return toUser(row), nil
+}
+
 func (r *PostgresRepository) SuspendUser(ctx context.Context, userID string, until time.Time) error {
 	var id pgtype.UUID
 	if err := id.Scan(userID); err != nil {

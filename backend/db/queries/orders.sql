@@ -11,6 +11,10 @@ RETURNING *;
 -- name: GetOpenOrderByAuction :one
 SELECT * FROM orders WHERE auction_id = @auction_id AND status <> 'cancelled';
 
+-- name: CountCompletedPurchases :one
+-- How many sales the user completed as the buyer (bidding's new-account limit).
+SELECT count(*) FROM orders WHERE buyer_id = @buyer_id AND status = 'completed';
+
 -- name: GetOrderDetails :one
 -- The order with what the checkout page shows around it. The listing's title and category and
 -- both parties' contacts are read from catalog's and user's tables, read-only (ADR 0001); the

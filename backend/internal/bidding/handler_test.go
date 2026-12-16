@@ -1,6 +1,7 @@
 package bidding
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -42,12 +43,20 @@ type apiError struct {
 	} `json:"error"`
 }
 
+// fakePurchases is checkout's count of completed purchases, by user ID.
+type fakePurchases map[string]int
+
+func (p fakePurchases) CompletedPurchases(_ context.Context, userID string) (int, error) {
+	return p[userID], nil
+}
+
 // TestBidEndpoints drives place, retract and history through HTTP against Postgres.
 func TestBidEndpoints(t *testing.T) {
 	tx := newTestTx(t)
 	svc, auctions, _ := newServices(tx, &recordingBus{})
 	r := startAuction(t, tx, auctions)
-	router := testRouter(NewHandler(svc, discardLogger()))
+	purchases := fakePurchases{}
+	router := testRouter(NewHandler(svc, purchases, discardLogger()))
 	ana, bob := r.bidders[0], r.bidders[1]
 	bids := "/api/auctions/" + r.auctionID + "/bids"
 
@@ -140,5 +149,13 @@ func TestBidEndpoints(t *testing.T) {
 	h = history(bob)
 	if h.HighBid == nil || h.HighBid.ID != placed.ID || h.MinimumBid != 510000 || h.Bids[0].RetractedAt.IsZero() || !h.Bids[0].Mine {
 		t.Errorf("history after the retraction = %+v", h)
+	}
+
+	// The new-account limit (€100,000) ends with the first completed purchase.
+	const overLimit = `{"amount":12000000,"currency":"EUR"}`
+	wantError(do(http.MethodPost, bids, bob, overLimit), http.StatusForbidden, "bid_limit")
+	purchases[bob] = 1
+	if rec := do(http.MethodPost, bids, bob, overLimit); rec.Code != http.StatusCreated {
+		t.Errorf("bid over the limit after a completed purchase: %d %s, want 201", rec.Code, rec.Body)
 	}
 }

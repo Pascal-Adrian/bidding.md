@@ -191,7 +191,7 @@ func (s *Service) Act(ctx context.Context, threadID, moderatorID string, req Act
 	case ActionExtendNegotiation:
 		err = s.deals.ExtendNegotiation(ctx, t.AuctionID, time.Duration(req.Hours)*time.Hour)
 	case ActionClose:
-		err = s.deals.MarkUnsold(ctx, t.AuctionID)
+		err = s.deals.MarkUnsold(ctx, t.AuctionID, t.BuyerID)
 	}
 	if err != nil {
 		return ModeratorAction{}, err

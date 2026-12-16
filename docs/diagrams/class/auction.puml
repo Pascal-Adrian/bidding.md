@@ -73,7 +73,8 @@ package auction {
     +Accept / Decline(ctx, auctionID, userID) (Deal, error)
     +BackOut(ctx, auctionID, buyerID) error
     +BuyerBackOut(ctx, auctionID, buyerID) error
-    +OfferSecondChance / MarkUnsold(ctx, auctionID) error
+    +OfferSecondChance(ctx, auctionID) error
+    +MarkUnsold(ctx, auctionID, buyerID) error
     +ExtendNegotiation(ctx, auctionID, by) error
   }
   class Deal {

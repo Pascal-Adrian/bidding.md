@@ -234,6 +234,8 @@ type Repository interface {
 	Cancel(ctx context.Context, auctionID, buyerID string, now time.Time) (Order, error)
 	// CancelOpen cancels the auction's open order, whoever the buyer; no open order is fine.
 	CancelOpen(ctx context.Context, auctionID string, now time.Time) error
+	// CompletedPurchases counts buyerID's completed orders as the buyer.
+	CompletedPurchases(ctx context.Context, buyerID string) (int, error)
 	// MarkOverdue flags every open order past its deadline at now (once each) and returns them.
 	MarkOverdue(ctx context.Context, now time.Time) ([]Order, error)
 }

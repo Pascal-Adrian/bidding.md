@@ -96,7 +96,7 @@ func testDeps() routerDeps {
 		Search:        search.NewHandler(searchSvc, discard),
 		Sitemap:       sitemap(searchSvc, "https://auto.bidding.md", discard),
 		Robots:        robots("https://auto.bidding.md"),
-		Bidding:       bidding.NewHandler(nil, discard),
+		Bidding:       bidding.NewHandler(nil, nil, discard),
 		Notifications: notification.NewHandler(nil, discard),
 		Media:         http.NotFoundHandler(),
 		WS:            testHub(),

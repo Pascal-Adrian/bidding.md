@@ -96,7 +96,7 @@ package messaging {
     +BackOut(ctx, auctionID, buyerID) error
     +OfferSecondChance(ctx, auctionID) error
     +ExtendNegotiation(ctx, auctionID, by) error
-    +MarkUnsold(ctx, auctionID) error
+    +MarkUnsold(ctx, auctionID, buyerID) error
   }
   interface Accounts <<interface>> {
     +Suspend(ctx, userID, until) error

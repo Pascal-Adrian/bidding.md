@@ -48,6 +48,7 @@ package user {
   interface Repository <<interface>> {
     +CreateUser(ctx, email, passwordHash string) (User, error)
     +UserByEmail(ctx, email string) (User, error)
+    +ActiveUserByID(ctx, id string) (User, error)
     +CreateSession(ctx, s Session) error
     +UserBySession(ctx, tokenHash []byte, now time.Time) (User, error)
     +DeleteSession(ctx, tokenHash []byte) error
@@ -95,6 +96,7 @@ package user {
     +SubscribePasswordReset(sub eventbus.Subscriber) error
     +ResetPassword(ctx, req ResetPasswordRequest) error
     -startSession(ctx, u User) (Login, error)
+    -emailCode(ctx, userID string, send func) error
     -sendEmailCode(ctx, userID, email string) error
     -sendResetCode(ctx, userID, email string) error
     -useCode(ctx, userID string, ch Channel, code string, now time.Time) (VerificationCode, error)
@@ -157,14 +159,12 @@ package user {
 
   class UserRegistered {
     +UserID string
-    +Email string
     +RegisteredAt time.Time
     +EventName() string
   }
 
   class PasswordResetRequested {
     +UserID string
-    +Email string
     +RequestedAt time.Time
     +EventName() string
   }

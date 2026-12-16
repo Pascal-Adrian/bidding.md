@@ -46,6 +46,9 @@ read it newest first, with a keyset cursor on `id`.
   apart from `user.Service.Reactivate`.
 - `SubscribeEvery` is a new bus capability (still the Observer pattern: a subscriber with a wider
   subscription). The NATS swap later maps it to a wildcard subject (`>`).
+- The log keeps events after an account is deleted, so events must not carry personal data (email,
+  phone), only user IDs (ADR 0012). `UserRegistered` and `PasswordResetRequested` lost their `Email`
+  field for this, and migration 00026 cleaned the rows logged before.
 - `event_log` grows with every event; it has no retention yet. Add a cleanup job (e.g. drop rows
   older than a year) if it gets large.
 - The review checks only point the moderator at something; they never block an approval.

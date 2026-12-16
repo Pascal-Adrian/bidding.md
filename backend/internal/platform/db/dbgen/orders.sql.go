@@ -221,6 +221,18 @@ func (q *Queries) ConfirmSeller(ctx context.Context, arg ConfirmSellerParams) (O
 	return i, err
 }
 
+const countCompletedPurchases = `-- name: CountCompletedPurchases :one
+SELECT count(*) FROM orders WHERE buyer_id = $1 AND status = 'completed'
+`
+
+// How many sales the user completed as the buyer (bidding's new-account limit).
+func (q *Queries) CountCompletedPurchases(ctx context.Context, buyerID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countCompletedPurchases, buyerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createOrder = `-- name: CreateOrder :one
 INSERT INTO orders (auction_id, listing_id, buyer_id, seller_id, price_minor, currency,
                     deadline_at, created_at, updated_at)

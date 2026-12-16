@@ -34,7 +34,7 @@ type Bidder struct {
 	ID       string
 	Verified bool // email and phone verified (auth.Identity.Verified)
 	// CompletedDeals counts sales the bidder completed as a buyer. The new-account bid limit
-	// applies until the first one. Deals aren't stored yet, so it is 0 for everyone for now.
+	// applies until the first one. The handler reads it from checkout (Purchases).
 	CompletedDeals int
 }
 

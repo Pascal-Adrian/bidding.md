@@ -617,8 +617,7 @@ paths:
         moves the end by 2 minutes, AuctionExtended), then the validation chain, in this order:
         the caller verified email and phone, the caller isn't the seller, the auction takes
         bids, the amount is in the auction's currency and at least `minimumBid`, and it is
-        within the new-account limit (€100,000 until the first completed purchase; for now
-        every account). The bid and its command log entry are stored in one transaction.
+        within the new-account limit (€100,000 until the first completed purchase). The bid and its command log entry are stored in one transaction.
         Rate-limited to 20 per minute per user.
       operationId: placeBid
       tags: [bidding]
@@ -1330,7 +1329,8 @@ paths:
           bid of someone who hasn't backed out.
         - `extend_negotiation` (hours 1–168): the negotiation's deadline moves later.
         - `close`: awaiting_completion, negotiation, buyer_backed_out or second_chance_offer
-          → unsold (reason closed); an open order is cancelled.
+          → unsold (reason closed); an open order is cancelled. A won deal can only be closed
+          from its current buyer's thread (not_current_buyer).
       operationId: adminThreadAction
       tags: [admin, messaging]
       security:
@@ -1363,7 +1363,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422":
-          description: Missing or invalid fields (validation_failed), a userId that isn't this thread's buyer or seller, or a moderator who is a party to this deal (request_refused)
+          description: Missing or invalid fields (validation_failed), a userId that isn't this thread's buyer or seller, suspending an admin or a deleted account, or a moderator who is a party to this deal (request_refused)
           content:
             application/json:
               schema:

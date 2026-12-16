@@ -102,6 +102,18 @@ func (r *fakeRepo) CancelOpen(_ context.Context, auctionID string, now time.Time
 }
 
 // MarkOverdue mirrors MarkOrdersOverdue, oldest order first.
+func (r *fakeRepo) CompletedPurchases(_ context.Context, buyerID string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, o := range r.orders {
+		if o.BuyerID == buyerID && o.Status == StatusCompleted {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (r *fakeRepo) MarkOverdue(_ context.Context, now time.Time) ([]Order, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

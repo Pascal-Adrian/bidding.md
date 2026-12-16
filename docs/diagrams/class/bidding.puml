@@ -123,8 +123,12 @@ package bidding {
     +HasHigh bool
     +MinimumBid money.Money
   }
+  interface Purchases <<interface>> {
+    +CompletedPurchases(ctx, userID string) (int, error)
+  }
   class Handler {
     -svc *Service
+    -purchases Purchases
     -logger *slog.Logger
     +PlaceBid(w, r)
     +RetractBid(w, r)
@@ -193,6 +197,7 @@ Service --> Command : Execute
 Service ..> History : returns
 History *-- Book
 Handler --> Service
+Handler --> Purchases : implemented by\ncheckout.CheckoutFacade
 Handler ..> PlaceBid : creates
 Handler ..> RetractBid : creates
 Service --> Auctions

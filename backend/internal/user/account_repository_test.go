@@ -152,12 +152,18 @@ func TestPostgresAccountWatchAndDelete(t *testing.T) {
 	if err := repo.CreateSession(ctx, Session{TokenHash: []byte("v"), UserID: u.ID, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := repo.ActiveUserByID(ctx, u.ID); err != nil || got.Email != "victor@example.md" {
+		t.Errorf("ActiveUserByID = %q, %v", got.Email, err)
+	}
 	avatar, err := repo.DeleteAccount(ctx, u.ID, time.Now())
 	if err != nil || avatar != "avatars/v.jpg" {
 		t.Fatalf("DeleteAccount = %q, %v", avatar, err)
 	}
 	if _, err := repo.UserByEmail(ctx, "victor@example.md"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the deleted account is still found by its email: %v", err)
+	}
+	if _, err := repo.ActiveUserByID(ctx, u.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ActiveUserByID of the deleted account: %v, want ErrNotFound", err)
 	}
 	if _, err := repo.UserBySession(ctx, []byte("v"), time.Now()); !errors.Is(err, ErrNotFound) {
 		t.Error("the deleted account is still logged in")

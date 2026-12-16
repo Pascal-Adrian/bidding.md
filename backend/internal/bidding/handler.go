@@ -1,6 +1,7 @@
 package bidding
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -22,12 +23,19 @@ import (
 // Placing and retracting need RequireAuth and are rate-limited per user; the history is public
 // (OptionalAuth) and marks the caller's own bids when there is a caller (routes.go).
 type Handler struct {
-	svc    *Service
-	logger *slog.Logger
+	svc       *Service
+	purchases Purchases
+	logger    *slog.Logger
 }
 
-func NewHandler(svc *Service, logger *slog.Logger) *Handler {
-	return &Handler{svc: svc, logger: logger}
+// Purchases is what bidding needs from the checkout module: how many sales a user completed as
+// the buyer. checkout.CheckoutFacade implements it.
+type Purchases interface {
+	CompletedPurchases(ctx context.Context, userID string) (int, error)
+}
+
+func NewHandler(svc *Service, purchases Purchases, logger *slog.Logger) *Handler {
+	return &Handler{svc: svc, purchases: purchases, logger: logger}
 }
 
 // placeBidRequest is the body of POST /bids: the amount in minor units and its currency,
@@ -102,11 +110,18 @@ func (h *Handler) PlaceBid(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	// Read before the command runs, not inside the auction's locked transaction: that would hold
+	// the lock longer and need a second connection. A completed purchase stays completed, so
+	// the count can't become too high in between.
+	completed, err := h.purchases.CompletedPurchases(r.Context(), id.UserID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	cmd := PlaceBid{
 		Auction: chi.URLParam(r, "auctionID"),
-		// Deals aren't stored yet, so every bidder has the new-account limit (BidLimit).
-		Bidder: Bidder{ID: id.UserID, Verified: id.Verified},
-		Amount: money.Money{Amount: req.Amount, Currency: money.Currency(req.Currency)},
+		Bidder:  Bidder{ID: id.UserID, Verified: id.Verified, CompletedDeals: completed},
+		Amount:  money.Money{Amount: req.Amount, Currency: money.Currency(req.Currency)},
 	}
 	rec, err := h.svc.Execute(r.Context(), cmd)
 	if err != nil {

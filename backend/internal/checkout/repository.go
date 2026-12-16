@@ -96,6 +96,18 @@ func (r *PostgresRepository) CancelOpen(ctx context.Context, auctionID string, n
 	return nil
 }
 
+func (r *PostgresRepository) CompletedPurchases(ctx context.Context, buyerID string) (int, error) {
+	id, err := parseUUID(buyerID)
+	if err != nil {
+		return 0, nil // no such user, so no purchases
+	}
+	n, err := r.q.CountCompletedPurchases(ctx, id)
+	if err != nil {
+		return 0, fmt.Errorf("checkout: count completed purchases: %w", err)
+	}
+	return int(n), nil
+}
+
 func (r *PostgresRepository) MarkOverdue(ctx context.Context, now time.Time) ([]Order, error) {
 	rows, err := r.q.MarkOrdersOverdue(ctx, timestamptz(now))
 	if err != nil {

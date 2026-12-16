@@ -250,7 +250,7 @@ func run(ctx context.Context) error {
 		Admin:         admin.NewHandler(admins, logger),
 		Vehicles:      vehicle.NewHandler(vehicles, logger),
 		Search:        search.NewHandler(searchSvc, logger),
-		Bidding:       bidding.NewHandler(bids, logger),
+		Bidding:       bidding.NewHandler(bids, checkoutFacade, logger),
 		Notifications: notification.NewHandler(notifications, logger),
 		Media:         media.Handler(),
 		WS:            hub,

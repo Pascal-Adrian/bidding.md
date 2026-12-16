@@ -192,16 +192,20 @@ func (d *fakeDeals) ExtendNegotiation(_ context.Context, auctionID string, by ti
 	return d.err
 }
 
-func (d *fakeDeals) MarkUnsold(_ context.Context, auctionID string) error {
-	d.calls = append(d.calls, "close "+auctionID)
+func (d *fakeDeals) MarkUnsold(_ context.Context, auctionID, buyerID string) error {
+	d.calls = append(d.calls, "close "+auctionID+" "+buyerID)
 	return d.err
 }
 
 type fakeAccounts struct {
 	suspended map[string]time.Time
+	err       error
 }
 
 func (a *fakeAccounts) Suspend(_ context.Context, userID string, until time.Time) error {
+	if a.err != nil {
+		return a.err
+	}
 	a.suspended[userID] = until
 	return nil
 }
@@ -430,7 +434,7 @@ func TestAct(t *testing.T) {
 		{"back out", ActionRequest{Action: ActionBackOut, Note: "No answer for 7 days."}, "back_out auction-1 buyer-1", buyer},
 		{"second chance", ActionRequest{Action: ActionSecondChance}, "second_chance auction-1", ""},
 		{"extend", ActionRequest{Action: ActionExtendNegotiation, Hours: 24}, "extend auction-1 24h0m0s", ""},
-		{"close", ActionRequest{Action: ActionClose}, "close auction-1", ""},
+		{"close", ActionRequest{Action: ActionClose}, "close auction-1 buyer-1", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

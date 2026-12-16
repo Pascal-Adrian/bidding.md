@@ -1787,9 +1787,9 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 the two patterns meet here: the chain decides *whether* the amount is checked, the strategy
 *what* the minimum is. `BidLimit` converts the bid to EUR (`money.Rates`), so the limit is the
 same for EUR, USD and MDL listings. It applies until the bidder's first completed purchase.
-Deals aren't stored yet, so the caller passes `CompletedDeals = 0` and everyone is limited for
-now. There is no balance or deposit check: the platform doesn't take payments, and if it ever
-does, that is one more handler. The €100,000 limit is a placeholder: completed deals aren't stored yet, so every bidder counts as new, and a lower limit would block bidding on dearer cars.
+The bid handler reads `CompletedDeals` from checkout (the `Purchases` port, implemented by
+`CheckoutFacade.CompletedPurchases`) before the command takes the auction's lock. There is no balance or deposit check: the platform doesn't take payments, and if it ever
+does, that is one more handler. The €100,000 limit is a placeholder until the business sets it.
 
 The chain runs on an `AuctionSnapshot` read while the auction row is locked, so the high bid
 and the state can't change between the check and the bid. `AuctionOpen` repeats what
