@@ -27,8 +27,7 @@ package auction {
     +ID, ListingID, SellerID string
     +Currency money.Currency
     +StartsAt, EndsAt time.Time
-    +Reserve money.Money
-    +BuyNow money.Money
+    +Terms catalog.SaleTerms
     +HasBids bool
     +BuyerID string
     +Price money.Money
@@ -38,6 +37,11 @@ package auction {
     +DeadlineAt time.Time
     +SellerMustAccept() bool
   }
+  interface "catalog.SaleTerms" as SaleTerms <<interface>> {
+    +BuyNowPrice() (money.Money, bool)
+    +ReserveMet(highBid money.Money) (bool, error)
+  }
+  Details --> SaleTerms : the listing type's rules
   class Outcome {
     +HighBidderID string
     +HighBid money.Money

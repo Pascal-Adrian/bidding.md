@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 )
 
@@ -32,6 +35,7 @@ func testRouter(h *Handler) http.Handler {
 		r.Post("/", h.PlaceBid)
 		r.Delete("/{bidID}", h.RetractBid)
 	})
+	r.Post("/api/auctions/{auctionID}/buy-now", h.BuyNow)
 	return r
 }
 
@@ -157,5 +161,74 @@ func TestBidEndpoints(t *testing.T) {
 	purchases[bob] = 1
 	if rec := do(http.MethodPost, bids, bob, overLimit); rec.Code != http.StatusCreated {
 		t.Errorf("bid over the limit after a completed purchase: %d %s, want 201", rec.Code, rec.Body)
+	}
+}
+
+// TestBuyNowEndpoint: a purchase ends the auction for the buyer, is logged and replays to the
+// same bids; once there is a bid (or no buy-now price) it is refused and leaves no trace.
+func TestBuyNowEndpoint(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	bus := &recordingBus{}
+	svc, auctions, store := newServices(tx, bus)
+	router := testRouter(NewHandler(svc, fakePurchases{}, discardLogger()))
+	buy := func(auctionID, user string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auctions/"+auctionID+"/buy-now", nil)
+		if user != "" {
+			req.Header.Set("X-Test-User", user)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var e apiError
+		_ = json.Unmarshal(rec.Body.Bytes(), &e)
+		return rec.Code, e.Error.Code
+	}
+	price := int64(900_000)
+
+	r := startAuctionOf(t, tx, auctions, "buy_it_now", &price)
+	if status, code := buy(r.auctionID, ""); status != http.StatusUnauthorized {
+		t.Errorf("anonymous: %d %s, want 401", status, code)
+	}
+	if status, code := buy(r.auctionID, r.sellerID); status != http.StatusForbidden || code != "own_auction" {
+		t.Errorf("the seller: %d %s, want 403 own_auction", status, code)
+	}
+	bus.events = nil
+	if status, code := buy(r.auctionID, r.bidders[0]); status != http.StatusCreated {
+		t.Fatalf("buy now: %d %s, want 201", status, code)
+	}
+	if names := bus.names(); !slices.Equal(names, []string{"auction.ended", "auction.won"}) {
+		t.Errorf("events %v, want ended, won", names)
+	}
+	deal, err := auctions.Deal(ctx, r.auctionID, r.bidders[0])
+	if err != nil || deal.State != auction.StateAwaitingCompletion || deal.Price != eur(price) {
+		t.Errorf("deal = %s at %s, %v; want awaiting_completion at the buy-now price", deal.State, deal.Price, err)
+	}
+	stored, err := store.Book(ctx, r.auctionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := svc.Replay(ctx, r.auctionID)
+	if err != nil || len(stored.Bids) != 1 || !reflect.DeepEqual(stored, replayed) {
+		t.Errorf("stored %+v, replayed %+v, %v; want the same single purchase", stored, replayed, err)
+	}
+	if status, code := buy(r.auctionID, r.bidders[1]); status != http.StatusConflict || code != "auction_not_open" {
+		t.Errorf("buying a sold car: %d %s, want 409 auction_not_open", status, code)
+	}
+
+	// Someone bid first: refused, and the purchase record is rolled back.
+	r = startAuctionOf(t, tx, auctions, "buy_it_now", &price)
+	if _, err := svc.Execute(ctx, PlaceBid{r.auctionID, verified(r.bidders[0]), eur(5_000_00)}); err != nil {
+		t.Fatal(err)
+	}
+	if status, code := buy(r.auctionID, r.bidders[1]); status != http.StatusConflict || code != "buy_now_closed" {
+		t.Errorf("after a bid: %d %s, want 409 buy_now_closed", status, code)
+	}
+	if book, err := store.Book(ctx, r.auctionID); err != nil || len(book.Bids) != 1 {
+		t.Errorf("bids after the refusal: %+v, %v; want only the first bid", book, err)
+	}
+
+	r = startAuction(t, tx, auctions)
+	if status, code := buy(r.auctionID, r.bidders[0]); status != http.StatusConflict || code != "no_buy_now" {
+		t.Errorf("an auction without buy-now: %d %s, want 409 no_buy_now", status, code)
 	}
 }

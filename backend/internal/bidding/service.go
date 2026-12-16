@@ -13,28 +13,30 @@ import (
 )
 
 // Auctions is what bidding needs from the auction module: its row lock, with the anti-sniping
-// rule for a bid (AcceptBid), or with the "no bid stands any more" check for a retraction
-// (AcceptRetraction). auction.Service implements it.
+// rule for a bid (AcceptBid), with the "no bid stands any more" check for a retraction
+// (AcceptRetraction), or ending the auction for a purchase (BuyNow). auction.Service implements it.
 type Auctions interface {
 	AcceptBid(ctx context.Context, auctionID string, place auction.PlaceFunc) (auction.Details, error)
 	AcceptRetraction(ctx context.Context, auctionID string, retract auction.PlaceFunc) (auction.Details, error)
+	BuyNow(ctx context.Context, auctionID, buyerID string, record auction.PlaceFunc) (auction.Details, error)
 }
 
 // Service is the Invoker of the bid commands.
 type Service struct {
-	auctions   Auctions
-	store      *Store
-	chain      BidHandler
-	increments *IncrementSchedule
-	bus        eventbus.Publisher
-	logger     *slog.Logger
+	auctions    Auctions
+	store       *Store
+	chain       BidHandler
+	buyNowChain BidHandler
+	increments  *IncrementSchedule
+	bus         eventbus.Publisher
+	logger      *slog.Logger
 }
 
-// NewService returns the bidding service. chain validates every bid (DefaultChain);
-// increments gives the minimum next bid in History (the same schedule as the chain's).
-func NewService(auctions Auctions, store *Store, chain BidHandler, increments *IncrementSchedule,
+// NewService returns the bidding service. chain validates every bid (DefaultChain)
+// and buyNowChain every purchase (BuyNowChain); increments gives the minimum next bid in History (the same schedule as the chain's).
+func NewService(auctions Auctions, store *Store, chain, buyNowChain BidHandler, increments *IncrementSchedule,
 	bus eventbus.Publisher, logger *slog.Logger) *Service {
-	return &Service{auctions: auctions, store: store, chain: chain, increments: increments, bus: bus, logger: logger}
+	return &Service{auctions: auctions, store: store, chain: chain, buyNowChain: buyNowChain, increments: increments, bus: bus, logger: logger}
 }
 
 // Execute runs a command: with the auction row locked (SELECT … FOR UPDATE, through the
@@ -59,7 +61,7 @@ func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
 		if err != nil {
 			return err
 		}
-		ex := &Execution{Auction: l, StartPrice: c.startPrice, CategoryPath: c.categoryPath, Book: book, Chain: s.chain,
+		ex := &Execution{Auction: l, StartPrice: c.startPrice, CategoryPath: c.categoryPath, Book: book, Chain: s.chain, BuyNowChain: s.buyNowChain,
 			CheckBidder: func(ctx context.Context, bidderID string) (bool, error) { return s.store.lockBidder(ctx, q, bidderID) }}
 		if rec, event, err = cmd.Execute(ctx, ex); err != nil {
 			return err
@@ -72,6 +74,9 @@ func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
 	}
 	if err != nil {
 		return Record{}, err
+	}
+	if event == nil {
+		return rec, nil
 	}
 	if err := s.bus.Publish(ctx, event); err != nil {
 		s.logger.ErrorContext(ctx, "bidding: publish event", "event", event.EventName(), "err", err)

@@ -205,21 +205,22 @@ func (s *Service) AcceptBid(ctx context.Context, auctionID string, place PlaceFu
 	return a.Details(), nil
 }
 
-// BuyNow sells the auction at its buy-now price to buyerID (the bidding module calls it, after
-// its own checks on the buyer). Under the row lock it takes the time, runs Auction.BuyNow
-// (refused once there is a bid: ErrBuyNowClosed) and Settle, and calls record to store the
-// purchase in the same transaction. It holds the same lock as AcceptBid, so a bid and a
+// BuyNow sells the auction at its buy-now price to buyerID (the bidding module calls it). Under
+// the row lock it takes the time and calls record, which checks the buyer and stores the
+// purchase in the same transaction, still seeing the auction open; then it runs Auction.BuyNow
+// (refused once there is a bid: ErrBuyNowClosed) and Settle. A refusal from either side rolls
+// everything back. It holds the same lock as AcceptBid, so a bid and a
 // buy-now at the same moment can't both win: whichever locks first decides.
 func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record PlaceFunc) (Details, error) {
 	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
 		at := s.now()
+		if err := record(ctx, q, Locked{Details: a.Details(), State: a.State(), At: at}); err != nil {
+			return err
+		}
 		if err := a.BuyNow(buyerID, at); err != nil {
 			return err
 		}
-		if err := a.Settle(at); err != nil {
-			return err
-		}
-		return record(ctx, q, Locked{Details: a.Details(), State: a.State(), At: at})
+		return a.Settle(at)
 	})
 	if err != nil {
 		return Details{}, err

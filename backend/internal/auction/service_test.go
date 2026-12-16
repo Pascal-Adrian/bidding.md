@@ -147,8 +147,13 @@ func TestListingApprovedCreatesAuction(t *testing.T) {
 	if a.State() != StateScheduled || !d.StartsAt.Equal(e.AuctionStartsAt) || !d.EndsAt.Equal(e.AuctionEndsAt) {
 		t.Errorf("auction %s %s–%s, want scheduled with the event's window", a.State(), d.StartsAt, d.EndsAt)
 	}
-	if d.SellerID != s.sellerID || d.Reserve != (money.Money{Amount: seededReserve, Currency: money.EUR}) {
-		t.Errorf("seller %s reserve %v, want the listing's", d.SellerID, d.Reserve)
+	if d.SellerID != s.sellerID {
+		t.Errorf("seller %s, want the listing's", d.SellerID)
+	}
+	for bid, want := range map[int64]bool{seededReserve - 1: false, seededReserve: true} {
+		if met, err := d.Terms.ReserveMet(eur(bid)); err != nil || met != want {
+			t.Errorf("ReserveMet(%d) = %t, %v; want %t (the listing's reserve)", bid, met, err, want)
+		}
 	}
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM auctions WHERE listing_id = $1`, s.listingID).Scan(&n); err != nil || n != 1 {

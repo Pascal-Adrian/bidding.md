@@ -18,8 +18,8 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
-// Handler serves /api/auctions/{auctionID}/bids. It is the Command pattern's Client: it turns
-// a request into a PlaceBid or RetractBid and hands it to the invoker (Service.Execute).
+// Handler serves /api/auctions/{auctionID}/bids and …/buy-now. It is the Command pattern's
+// Client: it turns a request into a PlaceBid, RetractBid or BuyNow and hands it to the invoker (Service.Execute).
 // Placing and retracting need RequireAuth and are rate-limited per user; the history is public
 // (OptionalAuth) and marks the caller's own bids when there is a caller (routes.go).
 type Handler struct {
@@ -110,20 +110,51 @@ func (h *Handler) PlaceBid(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	// Read before the command runs, not inside the auction's locked transaction: that would hold
-	// the lock longer and need a second connection. A completed purchase stays completed, so
-	// the count can't become too high in between.
-	completed, err := h.purchases.CompletedPurchases(r.Context(), id.UserID)
+	bidder, err := h.bidder(r, id)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
 	cmd := PlaceBid{
 		Auction: chi.URLParam(r, "auctionID"),
-		Bidder:  Bidder{ID: id.UserID, Verified: id.Verified, CompletedDeals: completed},
+		Bidder:  bidder,
 		Amount:  money.Money{Amount: req.Amount, Currency: money.Currency(req.Currency)},
 	}
 	rec, err := h.svc.Execute(r.Context(), cmd)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, placedResponse{ID: rec.BidID, Amount: rec.Amount.Amount,
+		Currency: string(rec.Amount.Currency), PlacedAt: rec.At})
+}
+
+// bidder is the caller as the validation chains see them. The completed purchases are read
+// before the command runs, not inside the auction's locked transaction: that would hold the
+// lock longer and need a second connection. A completed purchase stays completed, so the count
+// can't become too high in between.
+func (h *Handler) bidder(r *http.Request, id auth.Identity) (Bidder, error) {
+	completed, err := h.purchases.CompletedPurchases(r.Context(), id.UserID)
+	if err != nil {
+		return Bidder{}, err
+	}
+	return Bidder{ID: id.UserID, Verified: id.Verified, CompletedDeals: completed}, nil
+}
+
+// BuyNow handles POST /api/auctions/{auctionID}/buy-now (no body: the price is the listing's):
+// 201 with the purchase, stored as the auction's last bid. The auction is over at once and the
+// caller is its buyer.
+func (h *Handler) BuyNow(w http.ResponseWriter, r *http.Request) {
+	id, ok := identity(w, r)
+	if !ok {
+		return
+	}
+	buyer, err := h.bidder(r, id)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	rec, err := h.svc.Execute(r.Context(), BuyNow{Auction: chi.URLParam(r, "auctionID"), Buyer: buyer})
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -209,6 +240,10 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		return
 	case errors.Is(err, auction.ErrNotFound):
 		status, code, message = http.StatusNotFound, "auction_not_found", "auction not found"
+	case errors.Is(err, auction.ErrNoBuyNow):
+		status, code, message = http.StatusConflict, "no_buy_now", "this auction has no buy-now price"
+	case errors.Is(err, auction.ErrBuyNowClosed):
+		status, code, message = http.StatusConflict, "buy_now_closed", "someone has bid, so buy-now is no longer available"
 	case errors.Is(err, ErrBidNotFound):
 		status, code = http.StatusNotFound, "bid_not_found"
 	case errors.Is(err, ErrAuctionNotOpen):
@@ -235,7 +270,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		return
 	}
 	// The bidding messages are written for people ("the bid is below the minimum: at least
-	// 5200.00 EUR"), so they are sent without the package prefix; the two that may wrap the
-	// auction module's errors get a fixed message instead.
+	// 5200.00 EUR"), so they are sent without the package prefix; those that may
+	// wrap the auction module's errors get a fixed message instead.
 	httpx.WriteError(w, status, httpx.Error{Code: code, Message: message})
 }

@@ -1,13 +1,13 @@
 @startuml command
 ' Command pattern — bid commands (backend/internal/bidding/command.go, service.go).
-' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, Receiver = Book (+ Store),
+' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, BuyNow, Receiver = Book (+ Store),
 ' Invoker = Service.Execute, history = Record rows in bid_commands, replayed by Service.Replay.
 ' Go → UML: interface → «interface», struct → class, func field → operation.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title Command — PlaceBid / RetractBid, logged and replayable (bidding)
+title Command — PlaceBid / RetractBid / BuyNow, logged and replayable (bidding)
 
 interface Command <<interface>> <<Command>> {
   +AuctionID() string
@@ -33,10 +33,18 @@ class RetractBid <<ConcreteCommand>> {
   -lock() : Auctions.AcceptRetraction (no bid left → buy-now reopens)
 }
 
+class BuyNow <<ConcreteCommand>> {
+  +Auction string
+  +Buyer Bidder
+  --
+  +Execute() : purchase chain → last bid at the buy-now price
+  -lock() : Auctions.BuyNow (ends the auction)
+}
+
 class Service <<Invoker>> {
   -auctions Auctions
   -store *Store
-  -chain BidHandler
+  -chain, buyNowChain BidHandler
   -bus eventbus.Publisher
   --
   +Execute(ctx, cmd Command) (Record, error)
@@ -48,7 +56,7 @@ note right of Service
   2. load the bid book in that transaction
   3. cmd.Execute(ex): checks, then Record.apply
   4. store.save: bid change + bid_commands row
-  5. after commit: publish the event
+  5. after commit: publish the event, if any
   A rejected command rolls back: nothing logged
 end note
 
@@ -57,7 +65,7 @@ class Execution {
   +StartPrice money.Money
   +CategoryPath []string
   +Book *Book
-  +Chain BidHandler
+  +Chain, BuyNowChain BidHandler
 }
 
 class Book <<Receiver>> {
@@ -94,14 +102,17 @@ class Store <<Receiver>> {
 interface Auctions <<interface>> {
   +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
   +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
+  +BuyNow(ctx, id, buyerID, record auction.PlaceFunc) (auction.Details, error)
 }
 
 class "bidding.Handler (HTTP)" as Client <<Client>>
 
 PlaceBid ..|> Command
 RetractBid ..|> Command
+BuyNow ..|> Command
 Client ..> PlaceBid : creates
 Client ..> RetractBid : creates
+Client ..> BuyNow : creates
 Client --> Service : Execute(cmd)
 Service --> Command : runs
 Service --> Auctions : lock

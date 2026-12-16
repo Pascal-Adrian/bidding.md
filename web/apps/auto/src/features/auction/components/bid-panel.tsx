@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@bidding/ui/components/button'
 import { BidStatusRow } from '@/features/auction/components/bid-status-row'
+import { BuyNow } from '@/features/auction/components/buy-now'
 import { LiveStrip } from '@/features/auction/components/live-strip'
 import { usePlaceBid } from '@/features/auction/hooks/use-place-bid'
 import type { AuctionView, BidHistory } from '@/features/auction/types/auction'
@@ -132,6 +133,7 @@ export function BidPanel({ auction, history, clock, rates, loginHref }: BidPanel
           </Button>
         </form>
       )}
+      <BuyNow auction={auction} clock={clock} rates={rates} loginHref={loginHref} />
       <p className="text-[13px] text-muted">{t('auction.antiSniping')}</p>
     </aside>
   )

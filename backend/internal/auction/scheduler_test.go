@@ -41,7 +41,7 @@ func (m *memLifecycle) add(t *testing.T, id string, startsIn, lasts time.Duratio
 	start := time.Now().Add(startsIn)
 	a, err := NewScheduled(Details{
 		ListingID: "listing-" + id, SellerID: seller, Currency: money.EUR, StartsAt: start, EndsAt: start.Add(lasts),
-		Reserve: eur(reserve),
+		Terms: termsOf(money.EUR, reserve, 0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestSchedulerAfterBuyNow(t *testing.T) {
 		lc := newMemLifecycle()
 		start := time.Now().Add(time.Minute)
 		a, err := NewScheduled(Details{ListingID: "l", SellerID: seller, Currency: money.EUR,
-			StartsAt: start, EndsAt: start.Add(24 * time.Hour), BuyNow: eur(2_000_000)})
+			StartsAt: start, EndsAt: start.Add(24 * time.Hour), Terms: termsOf(money.EUR, 0, 2_000_000)})
 		if err != nil {
 			t.Fatal(err)
 		}

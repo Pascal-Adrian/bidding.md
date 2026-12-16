@@ -669,6 +669,47 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429": { $ref: "#/components/responses/RateLimited" }
+  /auctions/{auctionID}/buy-now:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    post:
+      summary: Buy at the buy-now price (BuyNow command); publishes AuctionEnded and AuctionWon
+      description: |
+        Ends the auction at once with the caller as the buyer, at the listing's buyNowPrice (there
+        is no request body). Only while the auction is open and no bid stands. Runs under the
+        auction's row lock with a bid's checks except the minimum: the caller verified email and
+        phone, isn't the seller, and the price is within the new-account limit. The purchase is
+        stored as the auction's last bid. Rate-limited to 5 per minute per user.
+      operationId: buyNow
+      tags: [bidding]
+      security:
+        - sessionCookie: []
+      responses:
+        "201":
+          description: Bought; the deal is at /auctions/{auctionID}/deal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacedBid"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: >
+            Not verified (code verification_required), the caller's own auction (own_auction) or above the
+            new-account limit (bid_limit)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+        "409":
+          description: >
+            The auction isn't open (code auction_not_open), has no buy-now price (no_buy_now), or
+            someone has bid (buy_now_closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
   /auctions/{auctionID}/bids/{bidID}:
     parameters:
       - $ref: "#/components/parameters/AuctionID"

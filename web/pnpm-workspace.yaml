@@ -1,3 +1,6 @@
 packages:
   - apps/*
   - packages/*
+permissions:
+  '@reduxjs/toolkit':
+    skills: false

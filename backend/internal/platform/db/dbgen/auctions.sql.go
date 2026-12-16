@@ -34,19 +34,15 @@ func (q *Queries) CreateAuction(ctx context.Context, arg CreateAuctionParams) (i
 }
 
 const getAuctionByID = `-- name: GetAuctionByID :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = $1
 `
 
 type GetAuctionByIDRow struct {
-	Auction      Auction
-	SellerID     pgtype.UUID
-	Currency     CurrencyCode
-	ReserveMinor pgtype.Int8
-	BuyNowMinor  pgtype.Int8
+	Auction Auction
+	Listing Listing
 }
 
 func (q *Queries) GetAuctionByID(ctx context.Context, id pgtype.UUID) (GetAuctionByIDRow, error) {
@@ -67,28 +63,40 @@ func (q *Queries) GetAuctionByID(ctx context.Context, id pgtype.UUID) (GetAuctio
 		&i.Auction.OfferMinor,
 		&i.Auction.OfferBy,
 		&i.Auction.DeadlineAt,
-		&i.SellerID,
-		&i.Currency,
-		&i.ReserveMinor,
-		&i.BuyNowMinor,
+		&i.Listing.ID,
+		&i.Listing.SellerID,
+		&i.Listing.CategoryID,
+		&i.Listing.Type,
+		&i.Listing.Title,
+		&i.Listing.Description,
+		&i.Listing.Currency,
+		&i.Listing.StartPriceMinor,
+		&i.Listing.ReserveMinor,
+		&i.Listing.BuyNowMinor,
+		&i.Listing.CreatedAt,
+		&i.Listing.Status,
+		&i.Listing.RejectionReason,
+		&i.Listing.SubmittedAt,
+		&i.Listing.ReviewedAt,
+		&i.Listing.ReviewedBy,
+		&i.Listing.UpdatedAt,
+		&i.Listing.PriceEurMinor,
+		&i.Listing.AuctionStartsAt,
+		&i.Listing.AuctionEndsAt,
 	)
 	return i, err
 }
 
 const getAuctionByListing = `-- name: GetAuctionByListing :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.listing_id = $1
 `
 
 type GetAuctionByListingRow struct {
-	Auction      Auction
-	SellerID     pgtype.UUID
-	Currency     CurrencyCode
-	ReserveMinor pgtype.Int8
-	BuyNowMinor  pgtype.Int8
+	Auction Auction
+	Listing Listing
 }
 
 func (q *Queries) GetAuctionByListing(ctx context.Context, listingID pgtype.UUID) (GetAuctionByListingRow, error) {
@@ -109,17 +117,32 @@ func (q *Queries) GetAuctionByListing(ctx context.Context, listingID pgtype.UUID
 		&i.Auction.OfferMinor,
 		&i.Auction.OfferBy,
 		&i.Auction.DeadlineAt,
-		&i.SellerID,
-		&i.Currency,
-		&i.ReserveMinor,
-		&i.BuyNowMinor,
+		&i.Listing.ID,
+		&i.Listing.SellerID,
+		&i.Listing.CategoryID,
+		&i.Listing.Type,
+		&i.Listing.Title,
+		&i.Listing.Description,
+		&i.Listing.Currency,
+		&i.Listing.StartPriceMinor,
+		&i.Listing.ReserveMinor,
+		&i.Listing.BuyNowMinor,
+		&i.Listing.CreatedAt,
+		&i.Listing.Status,
+		&i.Listing.RejectionReason,
+		&i.Listing.SubmittedAt,
+		&i.Listing.ReviewedAt,
+		&i.Listing.ReviewedBy,
+		&i.Listing.UpdatedAt,
+		&i.Listing.PriceEurMinor,
+		&i.Listing.AuctionStartsAt,
+		&i.Listing.AuctionEndsAt,
 	)
 	return i, err
 }
 
 const getAuctionForUpdate = `-- name: GetAuctionForUpdate :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = $1
@@ -127,16 +150,13 @@ FOR UPDATE OF auctions
 `
 
 type GetAuctionForUpdateRow struct {
-	Auction      Auction
-	SellerID     pgtype.UUID
-	Currency     CurrencyCode
-	ReserveMinor pgtype.Int8
-	BuyNowMinor  pgtype.Int8
+	Auction Auction
+	Listing Listing
 }
 
 // Locks the auction row until the transaction ends. Every change of an auction (start, end,
 // a bid and its anti-sniping extension) takes this lock first, so they run one after another.
-// Seller, currency, the hidden reserve and the buy-now price are the listing's.
+// Seller, currency and sale terms (type, reserve, buy-now price) are the listing's.
 func (q *Queries) GetAuctionForUpdate(ctx context.Context, id pgtype.UUID) (GetAuctionForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getAuctionForUpdate, id)
 	var i GetAuctionForUpdateRow
@@ -155,10 +175,26 @@ func (q *Queries) GetAuctionForUpdate(ctx context.Context, id pgtype.UUID) (GetA
 		&i.Auction.OfferMinor,
 		&i.Auction.OfferBy,
 		&i.Auction.DeadlineAt,
-		&i.SellerID,
-		&i.Currency,
-		&i.ReserveMinor,
-		&i.BuyNowMinor,
+		&i.Listing.ID,
+		&i.Listing.SellerID,
+		&i.Listing.CategoryID,
+		&i.Listing.Type,
+		&i.Listing.Title,
+		&i.Listing.Description,
+		&i.Listing.Currency,
+		&i.Listing.StartPriceMinor,
+		&i.Listing.ReserveMinor,
+		&i.Listing.BuyNowMinor,
+		&i.Listing.CreatedAt,
+		&i.Listing.Status,
+		&i.Listing.RejectionReason,
+		&i.Listing.SubmittedAt,
+		&i.Listing.ReviewedAt,
+		&i.Listing.ReviewedBy,
+		&i.Listing.UpdatedAt,
+		&i.Listing.PriceEurMinor,
+		&i.Listing.AuctionStartsAt,
+		&i.Listing.AuctionEndsAt,
 	)
 	return i, err
 }

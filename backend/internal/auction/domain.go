@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
@@ -58,6 +59,8 @@ var (
 	ErrInvalid = errors.New("auction: invalid")
 	// ErrBuyNowClosed: the buy-now price is gone because the auction has a bid.
 	ErrBuyNowClosed = errors.New("auction: buy-now is no longer available")
+	// ErrNoBuyNow: the listing's type has no buy-now price.
+	ErrNoBuyNow = errors.New("auction: no buy-now price")
 	// ErrNotFound: no auction with that ID.
 	ErrNotFound = errors.New("auction: not found")
 	// ErrNotParty: the user isn't the seller or the buyer this deal operation is for.
@@ -78,11 +81,10 @@ type Details struct {
 	Currency  money.Currency
 	StartsAt  time.Time
 	EndsAt    time.Time // moves later with each extension
-	// Reserve is the listing's hidden reserve; zero Amount = no reserve. It never leaves this
-	// module: events and buyers only learn ReserveMet.
-	Reserve money.Money
-	// BuyNow is the listing's buy-now price; zero Amount = none. Never together with a reserve.
-	BuyNow money.Money
+	// Terms are the listing's own rules (catalog's Factory Method product): whether a high bid
+	// meets the reserve, and the buy-now price. The reserve amount itself stays hidden in there:
+	// events and buyers only learn ReserveMet.
+	Terms catalog.SaleTerms
 	// HasBids is set by the first accepted bid; from then on the buy-now price is gone.
 	HasBids bool
 
@@ -103,7 +105,8 @@ type Details struct {
 // as the bidder's: its price (the next bidder's bid) is below the hidden reserve. A seller
 // who set no reserve, or whose reserve the bid meets, is bound to sell.
 func (d Details) SellerMustAccept() bool {
-	return d.Reserve.Amount > 0 && d.Price.Amount < d.Reserve.Amount
+	met, err := d.Terms.ReserveMet(d.Price)
+	return err == nil && !met // err: another currency, which checkAmount already refused
 }
 
 // Outcome is what bidding reports when an auction ends. The auction module doesn't read bids
@@ -125,20 +128,13 @@ type Auction struct {
 }
 
 // NewScheduled returns an auction for an approved listing, in the Scheduled state. d gives the
-// listing, seller, currency, window and the optional Reserve or BuyNow price (a zero Money
-// means none; its currency is set to d.Currency). Nothing can have happened yet, so the
-// outcome fields (BuyerID, Price, ReserveMet, HasBids) must be empty.
+// listing, seller, currency, window and the listing's Terms. Nothing can have happened yet, so
+// the outcome fields (BuyerID, Price, ReserveMet, HasBids) must be empty.
 func NewScheduled(d Details) (*Auction, error) {
 	if d.BuyerID != "" || d.Price != (money.Money{}) || d.ReserveMet || d.HasBids {
 		return nil, fmt.Errorf("%w: a new auction has no outcome", ErrInvalid)
 	}
 	d.StartsAt, d.EndsAt = d.StartsAt.UTC(), d.EndsAt.UTC()
-	if d.Reserve.Amount == 0 {
-		d.Reserve = money.Money{Currency: d.Currency}
-	}
-	if d.BuyNow.Amount == 0 {
-		d.BuyNow = money.Money{Currency: d.Currency}
-	}
 	if err := checkDetails(d); err != nil {
 		return nil, err
 	}
@@ -170,13 +166,12 @@ func checkDetails(d Details) error {
 		return fmt.Errorf("%w: currency %q", ErrInvalid, d.Currency)
 	case d.StartsAt.IsZero() || !d.EndsAt.After(d.StartsAt):
 		return fmt.Errorf("%w: the end must be after the start", ErrInvalid)
-	case d.Reserve.Amount < 0 || d.Reserve.Currency != d.Currency:
-		return fmt.Errorf("%w: reserve %s", ErrInvalid, d.Reserve)
-	case d.BuyNow.Amount < 0 || d.BuyNow.Currency != d.Currency:
-		return fmt.Errorf("%w: buy-now price %s", ErrInvalid, d.BuyNow)
-	case d.Reserve.Amount > 0 && d.BuyNow.Amount > 0:
-		// A public buy-now price would cap the hidden reserve (catalog refuses it too).
-		return fmt.Errorf("%w: a reserve or a buy-now price, not both", ErrInvalid)
+	case d.Terms == nil:
+		return fmt.Errorf("%w: the listing's sale terms are required", ErrInvalid)
+	}
+	// The prices were checked by the listing's factory; only the currency can still disagree.
+	if _, err := d.Terms.ReserveMet(money.Money{Currency: d.Currency}); err != nil {
+		return fmt.Errorf("%w: sale terms: %w", ErrInvalid, err)
 	}
 	return nil
 }

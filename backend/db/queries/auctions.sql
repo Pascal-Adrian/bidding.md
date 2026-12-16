@@ -8,24 +8,21 @@ ON CONFLICT (listing_id) DO NOTHING;
 -- name: GetAuctionForUpdate :one
 -- Locks the auction row until the transaction ends. Every change of an auction (start, end,
 -- a bid and its anti-sniping extension) takes this lock first, so they run one after another.
--- Seller, currency, the hidden reserve and the buy-now price are the listing's.
-SELECT sqlc.embed(auctions), listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+-- Seller, currency and sale terms (type, reserve, buy-now price) are the listing's.
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = @id
 FOR UPDATE OF auctions;
 
 -- name: GetAuctionByID :one
-SELECT sqlc.embed(auctions), listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = @id;
 
 -- name: GetAuctionByListing :one
-SELECT sqlc.embed(auctions), listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.listing_id = @listing_id;

@@ -90,7 +90,7 @@ func (s *Store) save(ctx context.Context, q dbgen.DBTX, rec Record) error {
 	queries := dbgen.New(q)
 	var amount pgtype.Int8
 	switch rec.Kind {
-	case KindPlaceBid:
+	case KindPlaceBid, KindBuyNow:
 		amount = pgtype.Int8{Int64: rec.Amount.Amount, Valid: true}
 		err = queries.InsertBid(ctx, dbgen.InsertBidParams{ID: bidID, AuctionID: auctionID,
 			BidderID: issuedBy, AmountMinor: rec.Amount.Amount, PlacedAt: at})

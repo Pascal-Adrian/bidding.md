@@ -125,7 +125,7 @@ func newServices(db auction.DB, bus eventbus.Publisher) (*Service, *auction.Serv
 	store := NewStore(db)
 	auctions := auction.NewService(auction.NewPostgresRepository(db), store, bus, discardLogger())
 	chain := DefaultChain(DefaultIncrementSchedule(), money.PlaceholderRates())
-	return NewService(auctions, store, chain, DefaultIncrementSchedule(), bus, discardLogger()), auctions, store
+	return NewService(auctions, store, chain, BuyNowChain(money.PlaceholderRates()), DefaultIncrementSchedule(), bus, discardLogger()), auctions, store
 }
 
 // TestExecuteLogsAndReplays drives the invoker against Postgres: bids and a retraction are
@@ -265,7 +265,7 @@ func TestConcurrentBidsAreSerialized(t *testing.T) {
 	defer unblock() // on a failed check too, so the held connection goes back to the pool
 	chain := Chain(&BidderVerified{}, &NotSeller{}, &AuctionOpen{},
 		&MinimumIncrement{Increments: DefaultIncrementSchedule()}, g)
-	svc := NewService(auctions, store, chain, DefaultIncrementSchedule(), &recordingBus{}, discardLogger())
+	svc := NewService(auctions, store, chain, BuyNowChain(money.PlaceholderRates()), DefaultIncrementSchedule(), &recordingBus{}, discardLogger())
 	place := func(bidder string, done chan<- error) {
 		_, err := svc.Execute(ctx, PlaceBid{r.auctionID, verified(bidder), eur(5_000_00)})
 		done <- err

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
@@ -94,7 +95,7 @@ func (r *PostgresRepository) ByListing(ctx context.Context, listingID string) (*
 	if err != nil {
 		return nil, fmt.Errorf("auction: by listing: %w", err)
 	}
-	return toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor)
+	return toAuction(row.Auction, row.Listing)
 }
 
 func (r *PostgresRepository) ByID(ctx context.Context, id string) (*Auction, error) {
@@ -109,7 +110,7 @@ func (r *PostgresRepository) ByID(ctx context.Context, id string) (*Auction, err
 	if err != nil {
 		return nil, fmt.Errorf("auction: by id: %w", err)
 	}
-	return toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor)
+	return toAuction(row.Auction, row.Listing)
 }
 
 func (r *PostgresRepository) RecordBackOut(ctx context.Context, q dbgen.DBTX, auctionID, buyerID string, byModerator bool, at time.Time) error {
@@ -162,7 +163,7 @@ func (r *PostgresRepository) Change(ctx context.Context, id string, change Chang
 		if err != nil {
 			return fmt.Errorf("auction: lock: %w", err)
 		}
-		if a, err = toAuction(row.Auction, row.SellerID, row.Currency, row.ReserveMinor, row.BuyNowMinor); err != nil {
+		if a, err = toAuction(row.Auction, row.Listing); err != nil {
 			return err
 		}
 		before := a.details // an early bid changes HasBids without an event
@@ -239,18 +240,24 @@ func biddingOver(s StateName) bool {
 	return true
 }
 
-// toAuction rebuilds a stored auction (Restore) from its row and the listing's columns.
-func toAuction(row dbgen.Auction, sellerID pgtype.UUID, cur dbgen.CurrencyCode, reserve, buyNow pgtype.Int8) (*Auction, error) {
-	c := money.Currency(cur)
+// toAuction rebuilds a stored auction (Restore) from its row and its listing's. The listing goes
+// through catalog's factory for its type, so the auction gets that type's own sale rules.
+func toAuction(row dbgen.Auction, l dbgen.Listing) (*Auction, error) {
+	c := money.Currency(l.Currency)
+	terms, err := catalog.NewListing(catalog.ListingType(l.Type),
+		catalog.Core{SellerID: l.SellerID.String(), CategoryID: l.CategoryID, Title: l.Title},
+		catalog.Prices{Currency: c, Start: l.StartPriceMinor.Int64, Reserve: l.ReserveMinor.Int64, BuyNow: l.BuyNowMinor.Int64}) // 0 when NULL
+	if err != nil {
+		return nil, fmt.Errorf("auction: stored listing %s is invalid: %w", l.ID.String(), err)
+	}
 	d := Details{
 		ID:         row.ID.String(),
 		ListingID:  row.ListingID.String(),
-		SellerID:   sellerID.String(),
+		SellerID:   l.SellerID.String(),
 		Currency:   c,
 		StartsAt:   row.StartsAt.Time.UTC(),
 		EndsAt:     row.EndsAt.Time.UTC(),
-		Reserve:    money.Money{Amount: reserve.Int64, Currency: c}, // 0 when NULL: no reserve
-		BuyNow:     money.Money{Amount: buyNow.Int64, Currency: c},  // 0 when NULL: no buy-now price
+		Terms:      terms,
 		HasBids:    row.HasBids,
 		BuyerID:    row.BuyerID.String(), // "" when NULL
 		ReserveMet: row.ReserveMet.Bool,

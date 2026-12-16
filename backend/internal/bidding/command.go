@@ -17,7 +17,7 @@ import (
 //
 //   - Command: the Command interface. Execute checks the command against the locked auction,
 //     applies it to the bid book and returns what it did as a Record.
-//   - ConcreteCommands: PlaceBid, RetractBid.
+//   - ConcreteCommands: PlaceBid, RetractBid, BuyNow.
 //   - Receiver: Book, the bids of one auction (loaded and saved by the store).
 //   - Invoker: Service.Execute. It takes the auction's row lock, runs the command, saves the
 //     bids and the command log in the same transaction, and publishes the event after commit.
@@ -83,6 +83,7 @@ type Kind string
 const (
 	KindPlaceBid   Kind = "place_bid"
 	KindRetractBid Kind = "retract_bid"
+	KindBuyNow     Kind = "buy_now"
 )
 
 // Record is an executed command as it is logged in bid_commands: what was done, by whom, to
@@ -93,7 +94,7 @@ type Record struct {
 	AuctionID string
 	IssuedBy  string
 	BidID     string
-	Amount    money.Money // place_bid only
+	Amount    money.Money // place_bid and buy_now only
 	At        time.Time
 }
 
@@ -101,7 +102,7 @@ type Record struct {
 // checks pass, and Replay calls it for every logged command.
 func (r Record) apply(b *Book) error {
 	switch r.Kind {
-	case KindPlaceBid:
+	case KindPlaceBid, KindBuyNow: // a purchase is the auction's last bid, at the buy-now price
 		if slices.ContainsFunc(b.Bids, func(bid Bid) bool { return bid.ID == r.BidID }) {
 			return fmt.Errorf("bidding: replay: bid %s placed twice", r.BidID)
 		}
@@ -125,10 +126,11 @@ func (r Record) apply(b *Book) error {
 type Command interface {
 	AuctionID() string
 	// Execute checks the command against the locked auction (ex) and applies it to ex.book.
-	// It returns the Record to log and the event to publish after the commit.
+	// It returns the Record to log and the event to publish after the commit (nil: none).
 	Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error)
 	// lock picks the auction operation the command runs under: a placed bid takes the
-	// anti-sniping rule (AcceptBid), a retraction may reopen buy-now (AcceptRetraction).
+	// anti-sniping rule (AcceptBid), a retraction may reopen buy-now (AcceptRetraction), a
+	// purchase ends the auction (BuyNow).
 	lock(a Auctions) lockFunc
 }
 
@@ -141,10 +143,33 @@ type Execution struct {
 	CategoryPath []string
 	Book         *Book
 	Chain        BidHandler // the bid validation chain (PlaceBid)
+	BuyNowChain  BidHandler // the purchase validation chain (BuyNow)
 	// CheckBidder read-locks the bidder's account in the bid's transaction and tells whether it
 	// still exists (not deleted at the same moment), so a deleted account can't lead an auction.
 	// A deleted bidder is refused like an unverified one. Nil in tests that keep everything in memory.
 	CheckBidder func(ctx context.Context, bidderID string) (bool, error)
+}
+
+// validate sends bidder's attempt at amount through chain.
+func (ex *Execution) validate(ctx context.Context, chain BidHandler, bidder Bidder, amount money.Money) error {
+	if ex.CheckBidder != nil {
+		ok, err := ex.CheckBidder(ctx, bidder.ID)
+		if err != nil {
+			return err
+		}
+		bidder.Verified = bidder.Verified && ok
+	}
+	high, hasBids := ex.Book.High()
+	return chain.Handle(ctx, BidAttempt{
+		Bidder: bidder,
+		Auction: AuctionSnapshot{
+			ID: ex.Auction.ID, SellerID: ex.Auction.SellerID, State: ex.Auction.State,
+			EndsAt: ex.Auction.EndsAt, Currency: ex.Auction.Currency, StartPrice: ex.StartPrice,
+			HighBid: high.Amount, HasBids: hasBids, CategoryPath: ex.CategoryPath,
+		},
+		Amount: amount,
+		At:     ex.Auction.At,
+	})
 }
 
 // PlaceBid places Amount on the auction for Bidder. It must pass the validation chain.
@@ -159,25 +184,7 @@ func (c PlaceBid) lock(a Auctions) lockFunc { return a.AcceptBid }
 
 func (c PlaceBid) Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error) {
 	previous, hadBids := ex.Book.High()
-	bidder := c.Bidder
-	if ex.CheckBidder != nil {
-		ok, err := ex.CheckBidder(ctx, bidder.ID)
-		if err != nil {
-			return Record{}, nil, err
-		}
-		bidder.Verified = bidder.Verified && ok
-	}
-	attempt := BidAttempt{
-		Bidder: bidder,
-		Auction: AuctionSnapshot{
-			ID: ex.Auction.ID, SellerID: ex.Auction.SellerID, State: ex.Auction.State,
-			EndsAt: ex.Auction.EndsAt, Currency: ex.Auction.Currency, StartPrice: ex.StartPrice,
-			HighBid: previous.Amount, HasBids: hadBids, CategoryPath: ex.CategoryPath,
-		},
-		Amount: c.Amount,
-		At:     ex.Auction.At,
-	}
-	if err := ex.Chain.Handle(ctx, attempt); err != nil {
+	if err := ex.validate(ctx, ex.Chain, c.Bidder, c.Amount); err != nil {
 		return Record{}, nil, err
 	}
 	// The auction's stored ID, not c.Auction as the client typed it (e.g. in upper case), so
@@ -236,4 +243,38 @@ func (c RetractBid) Execute(_ context.Context, ex *Execution) (Record, eventbus.
 		e.HighBidderID, e.HighBid = high.BidderID, high.Amount
 	}
 	return rec, e, nil
+}
+
+// BuyNow buys the car at its listing's buy-now price, which ends the auction at once. Buyer must
+// pass the purchase chain. Whether buy-now is still available (no bid yet) is the auction
+// State's decision: auction.Service.BuyNow makes it in the same transaction, after Execute.
+type BuyNow struct {
+	Auction string
+	Buyer   Bidder
+}
+
+func (c BuyNow) AuctionID() string { return c.Auction }
+
+func (c BuyNow) lock(a Auctions) lockFunc {
+	return func(ctx context.Context, auctionID string, record auction.PlaceFunc) (auction.Details, error) {
+		return a.BuyNow(ctx, auctionID, c.Buyer.ID, record)
+	}
+}
+
+// Execute returns no event: the auction publishes the sale (AuctionEnded with BoughtNow, then
+// AuctionWon).
+func (c BuyNow) Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error) {
+	price, ok := ex.Auction.Terms.BuyNowPrice()
+	if !ok {
+		return Record{}, nil, auction.ErrNoBuyNow
+	}
+	if err := ex.validate(ctx, ex.BuyNowChain, c.Buyer, price); err != nil {
+		return Record{}, nil, err
+	}
+	rec := Record{Kind: KindBuyNow, AuctionID: ex.Auction.ID, IssuedBy: c.Buyer.ID,
+		BidID: uuid.NewV7().String(), Amount: price, At: ex.Auction.At}
+	if err := rec.apply(ex.Book); err != nil {
+		return Record{}, nil, err
+	}
+	return rec, nil, nil
 }

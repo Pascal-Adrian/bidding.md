@@ -68,6 +68,7 @@ type BidCommandKind string
 const (
 	BidCommandKindPlaceBid   BidCommandKind = "place_bid"
 	BidCommandKindRetractBid BidCommandKind = "retract_bid"
+	BidCommandKindBuyNow     BidCommandKind = "buy_now"
 )
 
 func (e *BidCommandKind) Scan(src interface{}) error {

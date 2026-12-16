@@ -44,7 +44,7 @@ package bidding {
     -passOn(ctx, b) error
   }
   class "AuctionOpen, BidderVerified,\nNotSeller, MinimumIncrement,\nBidLimit" as Handlers
-  class "Chain(handlers...), DefaultChain(increments, rates)" as ChainFuncs <<func>>
+  class "Chain(handlers...), DefaultChain(increments, rates),\nBuyNowChain(rates)" as ChainFuncs <<func>>
   class BidAttempt {
     +Bidder Bidder
     +Auction AuctionSnapshot
@@ -78,12 +78,16 @@ package bidding {
   class RetractBid {
     +Auction, BidderID, BidID string
   }
+  class BuyNow {
+    +Auction string
+    +Buyer Bidder
+  }
   class Execution {
     +Auction auction.Locked
     +StartPrice money.Money
     +CategoryPath []string
     +Book *Book
-    +Chain BidHandler
+    +Chain, BuyNowChain BidHandler
     +CheckBidder func(ctx, bidderID string) (bool, error)
   }
   class Book {
@@ -109,7 +113,7 @@ package bidding {
   class Service {
     -auctions Auctions
     -store *Store
-    -chain BidHandler
+    -chain, buyNowChain BidHandler
     -increments *IncrementSchedule
     -bus eventbus.Publisher
     -logger *slog.Logger
@@ -132,12 +136,14 @@ package bidding {
     -logger *slog.Logger
     +PlaceBid(w, r)
     +RetractBid(w, r)
+    +BuyNow(w, r)
     +History(w, r)
     -writeError(w, r, err)
   }
   interface Auctions <<interface>> {
     +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
     +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
+    +BuyNow(ctx, id, buyerID, record auction.PlaceFunc) (auction.Details, error)
   }
   class Store {
     -db dbgen.DBTX
@@ -187,6 +193,7 @@ Handlers ..> IncrementSchedule : MinimumIncrement
 
 PlaceBid ..|> Command
 RetractBid ..|> Command
+BuyNow ..|> Command
 Command ..> Execution
 Command ..> Record : returns
 Execution --> Book
@@ -200,6 +207,7 @@ Handler --> Service
 Handler --> Purchases : implemented by\ncheckout.CheckoutFacade
 Handler ..> PlaceBid : creates
 Handler ..> RetractBid : creates
+Handler ..> BuyNow : creates
 Service --> Auctions
 Service --> Store
 Store ..> Record

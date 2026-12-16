@@ -122,10 +122,12 @@ package catalog {
     +Type() ListingType
     +Core() Core
     +Prices() Prices
-    +BuyNowPrice() (money.Money, bool)
-    +ReserveMet(highBid money.Money) (bool, error)
     +Clone() Listing
     -setCore(c Core)
+  }
+  interface SaleTerms <<interface>> {
+    +BuyNowPrice() (money.Money, bool)
+    +ReserveMet(highBid money.Money) (bool, error)
   }
   class "CloneForRelist" as CloneForRelist <<func>> {
     CloneForRelist(l Listing) Listing
@@ -152,6 +154,16 @@ package catalog {
   class PostgresRepository {
     -q *dbgen.Queries
     -rates money.Rates
+  }
+  class RatesJob {
+    -provider money.RateProvider
+    -snapshot *money.SnapshotRates
+    -prices EURPrices
+    +Run(ctx)
+    +Refresh(ctx) error
+  }
+  interface EURPrices <<interface>> {
+    +RefreshEURPrices(ctx, rates money.Rates) (int64, error)
   }
   class "ListPrice" as ListPrice <<func>> {
     ListPrice(l Listing) money.Money
@@ -198,6 +210,11 @@ Core *-- Schedule
 PostgresRepository --> Rates : price_eur_minor
 PostgresRepository ..> ListPrice
 FixedRates ..|> Rates
+SnapshotRates ..|> Rates
+RatesJob --> SnapshotRates : sets
+RatesJob --> EURPrices
+PostgresRepository ..|> EURPrices
+Listing *-- SaleTerms : embeds
 baseCard ..|> ListingCard
 Featured ..|> ListingCard
 Highlighted ..|> ListingCard
@@ -250,6 +267,9 @@ package money {
     +ToEUR(ctx, m Money) (Money, error)
   }
   class FixedRates <<map[Currency]Rate>>
+  class SnapshotRates {
+    +Set(r ExchangeRates)
+  }
   class Money {
     +Amount int64
     +Currency Currency

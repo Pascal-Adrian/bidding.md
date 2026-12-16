@@ -53,12 +53,13 @@ class BidAttempt <<Request>> {
   +At time.Time
 }
 
-class "Chain / DefaultChain" as Builder <<func>> {
+class "Chain / DefaultChain / BuyNowChain" as Builder <<func>> {
   +Chain(handlers ...BidHandler) BidHandler
   +DefaultChain(increments, rates) BidHandler
+  +BuyNowChain(rates) BidHandler
 }
 
-class "PlaceBid.Execute (Command)" as Client <<Client>>
+class "PlaceBid.Execute, BuyNow.Execute (Commands)" as Client <<Client>>
 
 interface IncrementStrategy <<interface>> <<Strategy>>
 
@@ -83,6 +84,10 @@ MI ..> IncrementStrategy : MinimumBid
 Builder ..> BidHandler : links in order,\nreturns the first
 Client --> BidHandler : Handle(ctx, attempt)
 BidHandler ..> BidAttempt
+note bottom of Builder
+  BuyNowChain: the same handlers
+  without MinimumIncrement
+end note
 note bottom of BidAttempt
   read under the auction's row lock;
   passed by value: no handler can change

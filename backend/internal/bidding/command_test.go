@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
@@ -54,6 +55,7 @@ func execution(bids ...Bid) *Execution {
 		CategoryPath: []string{"vehicles", "cars", "sedan"},
 		Book:         &Book{AuctionID: "auction", Currency: money.EUR, Bids: slices.Clone(bids)},
 		Chain:        DefaultChain(DefaultIncrementSchedule(), money.PlaceholderRates()),
+		BuyNowChain:  BuyNowChain(money.PlaceholderRates()),
 	}
 }
 
@@ -229,6 +231,58 @@ func TestReplayRejectsABrokenLog(t *testing.T) {
 			}
 			if err == nil {
 				t.Error("replay accepted a broken log")
+			}
+		})
+	}
+}
+
+// TestBuyNow: the command takes the price from the listing's terms, runs the purchase chain (no
+// minimum increment) and records the purchase as a bid. A refused purchase changes nothing.
+func TestBuyNow(t *testing.T) {
+	listing := func(typ catalog.ListingType, buyNow int64) catalog.Listing {
+		l, err := catalog.NewListing(typ, catalog.Core{SellerID: "seller", CategoryID: 1, Title: "Car"},
+			catalog.Prices{Start: 5_000_00, BuyNow: buyNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	buyItNow := listing(catalog.TypeBuyItNow, 9_000_00)
+	newcomer := Bidder{ID: "ana", Verified: true}
+	tests := []struct {
+		name    string
+		terms   catalog.SaleTerms
+		buyer   Bidder
+		state   auction.StateName
+		wantErr error
+	}{
+		{"at the listing's price", buyItNow, newcomer, auction.StateActive, nil},
+		{"no buy-now price", listing(catalog.TypeEnglishAuction, 0), newcomer, auction.StateActive, auction.ErrNoBuyNow},
+		{"not verified", buyItNow, Bidder{ID: "ana"}, auction.StateActive, ErrNotVerified},
+		{"the seller", buyItNow, verified("seller"), auction.StateActive, ErrOwnAuction},
+		{"not started", buyItNow, newcomer, auction.StateScheduled, ErrAuctionNotOpen},
+		{"new account over the limit", listing(catalog.TypeBuyItNow, 120_000_00), newcomer, auction.StateActive, ErrOverLimit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ex := execution()
+			ex.Auction.Terms, ex.Auction.State = tt.terms, tt.state
+			rec, e, err := BuyNow{Auction: "auction", Buyer: tt.buyer}.Execute(context.Background(), ex)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if e != nil {
+				t.Errorf("event = %v, want none (the auction publishes the sale)", e)
+			}
+			if tt.wantErr != nil {
+				if len(ex.Book.Bids) != 0 || rec != (Record{}) {
+					t.Errorf("refused purchase changed something: %+v, %+v", ex.Book.Bids, rec)
+				}
+				return
+			}
+			high, _ := ex.Book.High()
+			if rec.Kind != KindBuyNow || rec.Amount != eur(9_000_00) || high.ID != rec.BidID || high.BidderID != "ana" {
+				t.Errorf("record %+v, high bid %+v; want ana's purchase at the buy-now price", rec, high)
 			}
 		})
 	}

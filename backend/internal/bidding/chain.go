@@ -17,8 +17,9 @@ import (
 //   - ConcreteHandlers: AuctionOpen, BidderVerified, NotSeller, MinimumIncrement, BidLimit.
 //   - The link to the next handler lives in link, embedded in every handler; Chain wires
 //     handlers together in the order given.
-//   - Client: PlaceBid.Execute (command.go) calls Handle on the chain's first handler, inside
-//     the auction's locked transaction; main builds the chain once (DefaultChain).
+//   - Client: PlaceBid.Execute and BuyNow.Execute (command.go) call Handle on their chain's
+//     first handler, inside the auction's locked transaction; main builds both chains once
+//     (DefaultChain, BuyNowChain) from the same handler types.
 //
 // Each handler knows only its own rule and that there may be a next one, so rules can be
 // added, removed or reordered where the chain is built, without touching the others. The
@@ -104,9 +105,7 @@ func Chain(handlers ...BidHandler) BidHandler {
 }
 
 // DefaultNewAccountLimit is the highest bid, in EUR, of a bidder without a completed deal.
-// A placeholder until the business sets it. Completed deals aren't stored yet, so every bidder
-// counts as new for now: the limit is set high enough (€100,000) not to block bidding on the
-// cars actually listed. Lower it once deals are tracked.
+// A placeholder until the business sets it.
 var DefaultNewAccountLimit = money.Money{Amount: 100_000_00, Currency: money.EUR}
 
 // DefaultChain is the platform's bid validation, in order: the bidder is verified and isn't
@@ -118,6 +117,17 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 		&NotSeller{},
 		&AuctionOpen{},
 		&MinimumIncrement{Increments: increments},
+		&BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
+	)
+}
+
+// BuyNowChain validates a purchase at the buy-now price: the same handlers as a bid, without
+// the minimum (the price is the seller's, not the buyer's).
+func BuyNowChain(rates money.Rates) BidHandler {
+	return Chain(
+		&BidderVerified{},
+		&NotSeller{},
+		&AuctionOpen{},
 		&BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
 	)
 }

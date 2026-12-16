@@ -181,6 +181,7 @@ func TestRoutes(t *testing.T) {
 		{name: "GET bids is public", method: http.MethodGet, path: "/api/auctions/abc/bids", wantStatus: http.StatusNotFound}, // reaches the handler: no such auction
 		{name: "GET /api/auctions/{id} is public", method: http.MethodGet, path: "/api/auctions/abc", wantStatus: http.StatusNotFound},
 		{name: "POST bid without session", method: http.MethodPost, path: "/api/auctions/abc/bids", wantStatus: http.StatusUnauthorized},
+		{name: "POST buy-now without session", method: http.MethodPost, path: "/api/auctions/abc/buy-now", wantStatus: http.StatusUnauthorized},
 		{name: "DELETE bid without session", method: http.MethodDelete, path: "/api/auctions/abc/bids/def", wantStatus: http.StatusUnauthorized},
 		{name: "GET notifications without session", method: http.MethodGet, path: "/api/notifications", wantStatus: http.StatusUnauthorized},
 		{name: "POST read-all without session", method: http.MethodPost, path: "/api/notifications/read-all", wantStatus: http.StatusUnauthorized},

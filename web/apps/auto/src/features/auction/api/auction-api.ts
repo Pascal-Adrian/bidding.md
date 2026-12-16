@@ -53,7 +53,17 @@ const auctionApi = baseApi.injectEndpoints({
         { type: 'Auction', id: auctionId },
       ],
     }),
+
+    // BuyNow: ends the auction at the listing's buy-now price, with the caller as the buyer.
+    // Refetches after a refusal too: it usually means someone bid in the meantime.
+    buyNow: build.mutation<PlacedBid, string>({
+      query: (auctionId) => ({ url: `/auctions/${auctionId}/buy-now`, method: 'POST' }),
+      invalidatesTags: (_result, _error, auctionId) => [
+        { type: 'Bids', id: auctionId },
+        { type: 'Auction', id: auctionId },
+      ],
+    }),
   }),
 })
 
-export const { useGetAuctionQuery, useGetBidHistoryQuery, usePlaceBidMutation } = auctionApi
+export const { useGetAuctionQuery, useGetBidHistoryQuery, usePlaceBidMutation, useBuyNowMutation } = auctionApi

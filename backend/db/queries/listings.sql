@@ -69,3 +69,17 @@ SELECT (u.deleted_at IS NULL)::boolean AS seller_active
 FROM users u
 WHERE u.id = @id
 FOR SHARE;
+
+-- name: ListForeignPrices :many
+-- Every listing not priced in EUR, with its stored EUR price (RatesJob converts them again).
+SELECT id, currency, start_price_minor, price_eur_minor FROM listings
+WHERE currency <> 'EUR' AND start_price_minor IS NOT NULL;
+
+-- name: UpdateEURPrices :execrows
+-- Stores new EUR prices in one statement: element i of each array is one listing. A listing
+-- whose price was edited since it was read is left alone: the edit converted it already.
+UPDATE listings l
+SET price_eur_minor = u.eur
+FROM (SELECT unnest(@ids::uuid[]) AS id, unnest(@currencies::text[]) AS currency,
+             unnest(@starts::bigint[]) AS start, unnest(@eurs::bigint[]) AS eur) u
+WHERE l.id = u.id AND l.currency::text = u.currency AND l.start_price_minor = u.start;
