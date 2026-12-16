@@ -13,8 +13,10 @@ Online auction platform for the Moldovan market, cars first (`auto.bidding.md`),
 marketplace later (`bidding.md`).
 
 - **Style:** event-driven modular monolith. One Go backend; modules never import each other's
-  internals and talk through an in-process event bus (`internal/platform/eventbus`) behind an
-  interface, so it can later be replaced by NATS.
+  internals. They react to each other through an in-process event bus
+  (`internal/platform/eventbus`, behind an interface, so it can later be replaced by NATS) and call
+  each other directly only through exported APIs and small interfaces (ports). They share one
+  database, and a few transactions: each table is written only by its owner ([ADR 0017](adr/0017-shared-database-and-transactions.md)).
 - **Frontend:** one React 19 SPA (`web/apps/auto`) in a pnpm workspace, served by the Go backend,
   which injects SEO meta tags for listing URLs (**planned**).
 - **API contract:** `api/openapi.yaml` documents the HTTP API; no code generation on either side.
@@ -235,7 +237,12 @@ _Stub._
 _Stub._ PostgreSQL 16; schema changes are goose migrations in `backend/db/migrations/`
 (`00001_init.sql` is an empty baseline), queries are SQL files in `backend/db/queries/`
 compiled by sqlc into `internal/platform/db/dbgen`. Each module wraps the generated code in its
-own `repository.go`, so domain types never depend on sqlc/pgx types.
+own `repository.go`, so domain types never depend on sqlc/pgx types. The exceptions are the ports
+that pass an open transaction between `auction` and `bidding` (`dbgen.DBTX`).
+
+Only the owner in the table below writes a table. Other modules may read it, foreign keys cross
+modules, and three kinds of transactions do too. [ADR 0017](adr/0017-shared-database-and-transactions.md) lists them, with the reasons
+and the costs.
 
 | Table | Owner | Notes |
 |---|---|---|
@@ -591,8 +598,9 @@ order they would be needed:
 3. **NATS instead of the in-process bus:** `eventbus.Bus` is an interface; a NATS implementation
    lets every instance receive every event (WebSocket pushes, notifications) and makes events
    durable (JetStream) instead of lost on a crash.
-4. **Splitting modules into services:** modules already talk only through events and small
-   interfaces, so a busy one (bidding + auction, or notification) can become its own service
-   with its own tables, subscribed to NATS, without changing the others' code.
+4. **Splitting modules into services:** events and small interfaces already separate the modules'
+   code, but not their data. A module that moves out (`notification` is the easiest; `auction` and
+   `bidding` only together) loses its foreign keys, and its reads of other modules' tables become
+   API calls or copies kept up to date by events ([ADR 0017](adr/0017-shared-database-and-transactions.md)).
 5. **The market app:** `web/apps/market` (ADR 0011) is built like `apps/auto` and served for
    `bidding.md` by the same Caddy (one site block per domain), against the same API.
