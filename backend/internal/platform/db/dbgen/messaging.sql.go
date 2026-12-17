@@ -355,6 +355,40 @@ func (q *Queries) ListThreadsForUser(ctx context.Context, userID pgtype.UUID) ([
 	return items, nil
 }
 
+const listThreadsOfAuctions = `-- name: ListThreadsOfAuctions :many
+SELECT id, auction_id, listing_id, seller_id, buyer_id, opened_at, closed_at, overdue_at FROM deal_threads WHERE auction_id = ANY($1::uuid[])
+`
+
+// Every thread of these auctions, closed ones included (RecoveryJob).
+func (q *Queries) ListThreadsOfAuctions(ctx context.Context, auctionIds []pgtype.UUID) ([]DealThread, error) {
+	rows, err := q.db.Query(ctx, listThreadsOfAuctions, auctionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DealThread
+	for rows.Next() {
+		var i DealThread
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuctionID,
+			&i.ListingID,
+			&i.SellerID,
+			&i.BuyerID,
+			&i.OpenedAt,
+			&i.ClosedAt,
+			&i.OverdueAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const openThread = `-- name: OpenThread :one
 INSERT INTO deal_threads (auction_id, listing_id, seller_id, buyer_id, opened_at)
 VALUES ($1, $2, $3, $4, $5)

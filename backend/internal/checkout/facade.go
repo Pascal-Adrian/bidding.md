@@ -274,8 +274,8 @@ func (f *CheckoutFacade) SetStep(ctx context.Context, orderID, userID string, n 
 
 // Confirm records the caller's confirmation of the handover (checklist step 5, after steps
 // 1–4). When both parties have confirmed, the facade closes the auction (Sales.Sell → Sold,
-// AuctionSold) and completes the order. Confirming again is harmless, and retries the closing
-// if it failed the first time.
+// AuctionSold) and completes the order. If that fails, RecoveryJob finishes it: the
+// confirmations are stored already. Confirming again is harmless and retries it too.
 func (f *CheckoutFacade) Confirm(ctx context.Context, orderID, userID string) (View, error) {
 	d, role, err := f.load(ctx, orderID, userID)
 	if err != nil {
@@ -304,7 +304,7 @@ func (f *CheckoutFacade) Confirm(ctx context.Context, orderID, userID string) (V
 }
 
 // complete closes the auction, then the order. Sell is idempotent on an auction sold to this
-// order's buyer, so after a failure in between the next Confirm finishes the job. It refuses an
+// order's buyer, so after a failure in between RecoveryJob (or the next Confirm) finishes the job. It refuses an
 // order that isn't the auction's current deal (a stale order of a buyer who backed out).
 func (f *CheckoutFacade) complete(ctx context.Context, o Order) (Order, error) {
 	if err := f.sales.Sell(ctx, o.AuctionID, o.BuyerID, o.Price); err != nil {

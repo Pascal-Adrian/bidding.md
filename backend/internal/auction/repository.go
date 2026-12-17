@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
 // Due is an auction with a deadline: the start of a scheduled one, the end of a running one.
@@ -20,9 +22,9 @@ type Due struct {
 	At        time.Time
 }
 
-// ChangeFunc changes an auction while its row is locked. q runs queries in the same
-// transaction, for a caller that writes its own rows with the change (bidding stores the bid).
-type ChangeFunc func(ctx context.Context, q dbgen.DBTX, a *Auction) error
+// ChangeFunc changes an auction while its row is locked. tx is that transaction,
+// for a caller that writes its own rows with the change (bidding stores the bid).
+type ChangeFunc func(ctx context.Context, tx uow.Tx, a *Auction) error
 
 // Repository is the storage the auction service needs. PostgresRepository implements it.
 type Repository interface {
@@ -33,8 +35,12 @@ type Repository interface {
 	// that has none, and returns those listings' IDs. A window that should have started
 	// already starts at now instead and keeps its length.
 	CreateMissing(ctx context.Context, approvedBefore, now time.Time) ([]string, error)
-	// AwaitingCompletion returns the auctions in that state since before or earlier.
-	AwaitingCompletion(ctx context.Context, before time.Time) ([]*Auction, error)
+	// OpenDeals returns the auctions in Negotiation or AwaitingCompletion, last changed at
+	// before or earlier.
+	OpenDeals(ctx context.Context, before time.Time) ([]*Auction, error)
+	// EndedDeals returns those of auctionIDs that have no deal to complete any more, last
+	// changed at before or earlier.
+	EndedDeals(ctx context.Context, auctionIDs []string, before time.Time) ([]EndedDeal, error)
 	// ByListing returns the listing's auction, or ErrNotFound.
 	ByListing(ctx context.Context, listingID string) (*Auction, error)
 	// ByID returns the auction, or ErrNotFound. Not locked: for reading only.
@@ -46,11 +52,11 @@ type Repository interface {
 	Change(ctx context.Context, id string, change ChangeFunc) (*Auction, error)
 	// Due returns the auctions whose next deadline is at or before before, in any order.
 	Due(ctx context.Context, before time.Time) ([]Due, error)
-	// RecordBackOut stores that buyerID backed out of the auction, in the transaction q of the
+	// RecordBackOut stores that buyerID backed out of the auction, in the transaction tx of the
 	// change that moved it to BuyerBackedOut.
-	RecordBackOut(ctx context.Context, q dbgen.DBTX, auctionID, buyerID string, byModerator bool, at time.Time) error
-	// BackedOut returns the buyers who backed out of the auction, read in transaction q.
-	BackedOut(ctx context.Context, q dbgen.DBTX, auctionID string) ([]string, error)
+	RecordBackOut(ctx context.Context, tx uow.Tx, auctionID, buyerID string, byModerator bool, at time.Time) error
+	// BackedOut returns the buyers who backed out of the auction, read in transaction tx.
+	BackedOut(ctx context.Context, tx uow.Tx, auctionID string) ([]string, error)
 }
 
 // DB is what the repository needs from Postgres: queries and transactions. *pgxpool.Pool,
@@ -67,8 +73,8 @@ type PostgresRepository struct {
 }
 
 // NewPostgresRepository works on a pool, a single connection or a transaction.
-func NewPostgresRepository(db DB) *PostgresRepository {
-	return &PostgresRepository{db: db, q: dbgen.New(db)}
+func NewPostgresRepository(conn DB) *PostgresRepository {
+	return &PostgresRepository{db: conn, q: dbgen.New(conn)}
 }
 
 var _ Repository = (*PostgresRepository)(nil)
@@ -104,10 +110,10 @@ func (r *PostgresRepository) CreateMissing(ctx context.Context, approvedBefore, 
 	return ids, nil
 }
 
-func (r *PostgresRepository) AwaitingCompletion(ctx context.Context, before time.Time) ([]*Auction, error) {
-	rows, err := r.q.ListAwaitingCompletion(ctx, pgtype.Timestamptz{Time: before, Valid: true})
+func (r *PostgresRepository) OpenDeals(ctx context.Context, before time.Time) ([]*Auction, error) {
+	rows, err := r.q.ListOpenDeals(ctx, pgtype.Timestamptz{Time: before, Valid: true})
 	if err != nil {
-		return nil, fmt.Errorf("auction: awaiting completion: %w", err)
+		return nil, fmt.Errorf("auction: open deals: %w", err)
 	}
 	auctions := make([]*Auction, len(rows))
 	for i, row := range rows {
@@ -116,6 +122,29 @@ func (r *PostgresRepository) AwaitingCompletion(ctx context.Context, before time
 		}
 	}
 	return auctions, nil
+}
+
+func (r *PostgresRepository) EndedDeals(ctx context.Context, auctionIDs []string, before time.Time) ([]EndedDeal, error) {
+	ids := make([]pgtype.UUID, len(auctionIDs))
+	for i, id := range auctionIDs {
+		var err error
+		if ids[i], err = parseUUID(id); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := r.q.ListEndedDeals(ctx, dbgen.ListEndedDealsParams{AuctionIds: ids,
+		Before: pgtype.Timestamptz{Time: before, Valid: true}})
+	if err != nil {
+		return nil, fmt.Errorf("auction: ended deals: %w", err)
+	}
+	ended := make([]EndedDeal, len(rows))
+	for i, row := range rows {
+		ended[i] = EndedDeal{AuctionID: row.ID.String()}
+		for _, buyer := range row.BackedOut {
+			ended[i].BackedOut = append(ended[i].BackedOut, buyer.String())
+		}
+	}
+	return ended, nil
 }
 
 func (r *PostgresRepository) ByListing(ctx context.Context, listingID string) (*Auction, error) {
@@ -148,7 +177,7 @@ func (r *PostgresRepository) ByID(ctx context.Context, id string) (*Auction, err
 	return toAuction(row.Auction, row.Listing)
 }
 
-func (r *PostgresRepository) RecordBackOut(ctx context.Context, q dbgen.DBTX, auctionID, buyerID string, byModerator bool, at time.Time) error {
+func (r *PostgresRepository) RecordBackOut(ctx context.Context, tx uow.Tx, auctionID, buyerID string, byModerator bool, at time.Time) error {
 	aid, err := parseUUID(auctionID)
 	if err != nil {
 		return err
@@ -157,7 +186,7 @@ func (r *PostgresRepository) RecordBackOut(ctx context.Context, q dbgen.DBTX, au
 	if err != nil {
 		return err
 	}
-	err = dbgen.New(q).InsertAuctionBackout(ctx, dbgen.InsertAuctionBackoutParams{
+	err = db.Queries(tx).InsertAuctionBackout(ctx, dbgen.InsertAuctionBackoutParams{
 		AuctionID: aid, BuyerID: bid, ByModerator: byModerator,
 		BackedOutAt: pgtype.Timestamptz{Time: at, Valid: true},
 	})
@@ -167,12 +196,12 @@ func (r *PostgresRepository) RecordBackOut(ctx context.Context, q dbgen.DBTX, au
 	return nil
 }
 
-func (r *PostgresRepository) BackedOut(ctx context.Context, q dbgen.DBTX, auctionID string) ([]string, error) {
+func (r *PostgresRepository) BackedOut(ctx context.Context, tx uow.Tx, auctionID string) ([]string, error) {
 	aid, err := parseUUID(auctionID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbgen.New(q).ListAuctionBackouts(ctx, aid)
+	rows, err := db.Queries(tx).ListAuctionBackouts(ctx, aid)
 	if err != nil {
 		return nil, fmt.Errorf("auction: backed out: %w", err)
 	}
@@ -202,7 +231,7 @@ func (r *PostgresRepository) Change(ctx context.Context, id string, change Chang
 			return err
 		}
 		before := a.details // an early bid changes HasBids without an event
-		if err := change(ctx, tx, a); err != nil {
+		if err := change(ctx, db.Tx(tx), a); err != nil {
 			return err
 		}
 		if len(a.events) == 0 && a.details == before { // nothing happened (e.g. a timer that fired too early)

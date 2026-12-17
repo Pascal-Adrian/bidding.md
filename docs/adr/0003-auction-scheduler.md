@@ -60,7 +60,7 @@ leaves the module; events carry only `ReserveMet`.
 ## Consequences
 
 - Bidding imports `auction` to call `AcceptBid`, a direct call from one module to another
-  instead of an event. It goes through one exported method and `dbgen.DBTX`, no internals. The
+  instead of an event. It goes through one exported method and an opaque transaction (`uow.Tx`), no internals. The
   dependency points one way only (auction knows nothing about bidding; `Outcomes` is its port).
 - A start less than one sweep away when the auction is created (an admin setting a start a few
   seconds ahead) can begin up to 30 s late. Real starts are hours ahead, so this is accepted.

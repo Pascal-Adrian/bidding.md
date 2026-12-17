@@ -38,14 +38,21 @@ func (r *relistRepo) CreateCarListing(_ context.Context, cl CarListing) (CarList
 type relistCatalog struct {
 	Catalog
 	copied, deleted []string
+	onCopy          func() // runs during CopyPhotos (nil: nothing)
 }
 
-func (c *relistCatalog) CopyPhotos(_ context.Context, from, to, _ string) error {
+func (c *relistCatalog) CopyPhotos(ctx context.Context, from, to, _ string) error {
 	c.copied = append(c.copied, from+"→"+to)
-	return nil
+	if c.onCopy != nil {
+		c.onCopy()
+	}
+	return ctx.Err()
 }
 
-func (c *relistCatalog) DeleteListing(_ context.Context, id, _ string) error {
+func (c *relistCatalog) DeleteListing(ctx context.Context, id, _ string) error {
+	if err := ctx.Err(); err != nil { // like a query on a cancelled context
+		return err
+	}
 	c.deleted = append(c.deleted, id)
 	return nil
 }
@@ -112,5 +119,23 @@ func TestRelist(t *testing.T) {
 				t.Errorf("photos copied %v, want once", cat.copied)
 			}
 		})
+	}
+}
+
+// TestRelistInterrupted: the seller closes the tab while the photos are copied, so the request's
+// context is cancelled. The half-copied draft must still be deleted.
+func TestRelistInterrupted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	repo := &relistRepo{stored: soldOutListing(t, catalog.StatusApproved)}
+	cat := &relistCatalog{onCopy: cancel}
+	svc := NewService(nil, repo, cat).WithAuctions(relistAuctions{})
+
+	_, err := svc.Relist(ctx, repo.stored.Listing.Core().ID, relistSeller)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Relist error = %v, want context.Canceled", err)
+	}
+	if len(cat.deleted) != 1 {
+		t.Errorf("deleted drafts = %v, want the half-copied one", cat.deleted)
 	}
 }

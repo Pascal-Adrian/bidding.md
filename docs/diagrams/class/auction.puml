@@ -98,12 +98,12 @@ package auction {
     +Deal / Offer / Accept / Decline
   }
   interface Outcomes <<interface>> {
-    +HighBid(ctx, q dbgen.DBTX, auctionID) (Outcome, error)
-    +NextBid(ctx, q dbgen.DBTX, auctionID, exclude) (Outcome, error)
+    +HighBid(ctx, tx uow.Tx, auctionID) (Outcome, error)
+    +NextBid(ctx, tx uow.Tx, auctionID, exclude) (Outcome, error)
   }
   class NoBids
   class PlaceFunc <<func>> {
-    +(ctx, q dbgen.DBTX, l Locked) error
+    +(ctx, tx uow.Tx, l Locked) error
   }
   class Locked {
     +Details
@@ -113,13 +113,14 @@ package auction {
   interface Repository <<interface>> {
     +Create(ctx, listingID, startsAt, endsAt) (bool, error)
     +CreateMissing(ctx, approvedBefore, now) ([]string, error)
-    +AwaitingCompletion(ctx, before) ([]*Auction, error)
+    +OpenDeals(ctx, before) ([]*Auction, error)
+    +EndedDeals(ctx, auctionIDs, before) ([]EndedDeal, error)
     +ByListing(ctx, listingID) (*Auction, error)
     +Change(ctx, id, change ChangeFunc) (*Auction, error)
     +Due(ctx, before) ([]Due, error)
     +ByID(ctx, id) (*Auction, error)
-    +RecordBackOut(ctx, q, auctionID, buyerID, byModerator, at) error
-    +BackedOut(ctx, q, auctionID) ([]string, error)
+    +RecordBackOut(ctx, tx, auctionID, buyerID, byModerator, at) error
+    +BackedOut(ctx, tx, auctionID) ([]string, error)
   }
   class PostgresRepository {
     -db DB
@@ -170,8 +171,8 @@ PlaceFunc ..> Locked
 Service ..> Auction : changes under the row lock
 Service ..> ListingApproved : subscribes
 NoBids ..|> Outcomes
-class "bidding.Store" as BidStore
-BidStore ..|> Outcomes : production
+class "bidding.PostgresRepository" as BidRepo
+BidRepo ..|> Outcomes : production
 PostgresRepository ..|> Repository
 Repository ..> Due
 Service ..|> Lifecycle

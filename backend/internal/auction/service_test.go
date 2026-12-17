@@ -20,6 +20,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
 // These tests need Postgres (DATABASE_URL) and are skipped without it.
@@ -51,8 +52,8 @@ type fixedBid struct {
 	exclude *[]string
 }
 
-func (f fixedBid) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return f.o, nil }
-func (f fixedBid) NextBid(_ context.Context, _ dbgen.DBTX, _ string, exclude []string) (Outcome, error) {
+func (f fixedBid) HighBid(context.Context, uow.Tx, string) (Outcome, error) { return f.o, nil }
+func (f fixedBid) NextBid(_ context.Context, _ uow.Tx, _ string, exclude []string) (Outcome, error) {
 	if f.exclude != nil {
 		*f.exclude = exclude
 	}
@@ -577,7 +578,7 @@ func bidFn(svc *Service, id string) func() (time.Time, error) {
 	}
 }
 
-func nopPlace(context.Context, dbgen.DBTX, Locked) error { return nil }
+func nopPlace(context.Context, uow.Tx, Locked) error { return nil }
 
 // TestBidAndEndAreSerialized is the anti-sniping race: a bid 1 s before the end holds the
 // auction's row lock while the end timer fires. The end must wait for the bid and then see the
@@ -623,7 +624,7 @@ func TestBidAndEndAreSerialized(t *testing.T) {
 	defer unblock() // on a failed check too, so the bid's connection goes back to the pool
 	bidDone := make(chan error, 1)
 	go func() {
-		_, err := bidder.AcceptBid(ctx, id, func(context.Context, dbgen.DBTX, Locked) error {
+		_, err := bidder.AcceptBid(ctx, id, func(context.Context, uow.Tx, Locked) error {
 			close(locked) // the row is locked and the extension recorded
 			<-release
 			return nil

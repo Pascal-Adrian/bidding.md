@@ -2,35 +2,46 @@ package checkout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 )
 
-// DefaultRecoveryInterval is how often RecoveryJob compares won auctions with orders.
+// DefaultRecoveryInterval is how often RecoveryJob compares the auctions with the orders.
 const DefaultRecoveryInterval = time.Minute
 
-// WonAuctions is what RecoveryJob needs from the auction module; *auction.Service implements it.
-type WonAuctions interface {
+// DealAuctions is what RecoveryJob needs from the auction module; *auction.Service implements it.
+type DealAuctions interface {
 	// Won returns the auctions waiting for their sale to be completed, without the newest ones,
 	// whose AuctionWon may still be on its way.
 	Won(ctx context.Context) ([]auction.AuctionWon, error)
 	// AnnounceWon publishes AuctionWon again; false if buyerID's deal is over.
 	AnnounceWon(ctx context.Context, auctionID, buyerID string) (bool, error)
+	// EndedDeals returns those of auctionIDs whose deal ended without a sale, without the newest
+	// ones, whose event may still be on its way.
+	EndedDeals(ctx context.Context, auctionIDs []string) ([]auction.EndedDeal, error)
 }
 
-// RecoveryJob opens the order of a won auction whose AuctionWon was lost (the bus delivers at
-// most once, ADR 0016). Without it the buyer could never pay the fee or see the seller's
-// contact.
+// RecoveryJob repairs the orders that a lost event or an interrupted step left behind (the bus
+// delivers at most once, ADR 0016):
+//
+//   - a won auction without an order gets one (AuctionWon was lost); without it the buyer could
+//     never pay the fee or see the seller's contact;
+//   - an open order on a deal that ended is cancelled, and its fee refunded unless the buyer
+//     backed out (AuctionUnsold or BuyerBackedOut was lost);
+//   - an open order that both parties confirmed is completed (closing the sale failed after the
+//     second confirmation).
 type RecoveryJob struct {
 	facade   *CheckoutFacade
-	auctions WonAuctions
+	auctions DealAuctions
 	interval time.Duration
 }
 
-func NewRecoveryJob(facade *CheckoutFacade, auctions WonAuctions, interval time.Duration) *RecoveryJob {
+func NewRecoveryJob(facade *CheckoutFacade, auctions DealAuctions, interval time.Duration) *RecoveryJob {
 	return &RecoveryJob{facade: facade, auctions: auctions, interval: interval}
 }
 
@@ -50,9 +61,59 @@ func (j *RecoveryJob) Run(ctx context.Context) {
 	}
 }
 
-// Sweep recovers every won auction without an order for its buyer. One that fails is logged and
-// tried again by the next sweep; the others go on.
+// Sweep does all the repairs once. An order that fails is logged and tried again by the next
+// sweep; the others go on, and one kind of repair failing doesn't stop the other.
 func (j *RecoveryJob) Sweep(ctx context.Context) error {
+	return errors.Join(j.sweepOpenOrders(ctx), j.sweepWon(ctx))
+}
+
+// sweepOpenOrders cancels the open orders whose deal ended and completes the confirmed ones.
+func (j *RecoveryJob) sweepOpenOrders(ctx context.Context) error {
+	open, err := j.facade.orders.OpenOrders(ctx)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	ids := make([]string, len(open))
+	for i, o := range open {
+		ids[i] = o.AuctionID
+	}
+	deals, err := j.auctions.EndedDeals(ctx, ids)
+	if err != nil {
+		return err
+	}
+	ended := make(map[string]auction.EndedDeal, len(deals))
+	for _, d := range deals {
+		ended[d.AuctionID] = d
+	}
+	refund := false
+	for _, o := range open {
+		log := j.facade.logger.With("auction", o.AuctionID, "order", o.ID)
+		d, over := ended[o.AuctionID]
+		switch {
+		case over && slices.Contains(d.BackedOut, o.BuyerID): // the fee is kept (ADR 0018)
+			err = j.facade.cancel(ctx, o.AuctionID, o.BuyerID)
+		case over:
+			err = j.facade.orders.CancelOpen(ctx, o.AuctionID, j.facade.now().UTC())
+			refund = true
+		case o.bothConfirmed():
+			_, err = j.facade.complete(ctx, o)
+		default:
+			continue // a deal in progress
+		}
+		if err != nil {
+			log.ErrorContext(ctx, "checkout: recovering an open order", "err", err)
+			continue
+		}
+		log.WarnContext(ctx, "checkout: recovered an open order", "dealEnded", over)
+	}
+	if refund {
+		return j.facade.RefundDue(ctx)
+	}
+	return nil
+}
+
+// sweepWon opens the order of every won auction that has none for its buyer.
+func (j *RecoveryJob) sweepWon(ctx context.Context) error {
 	won, err := j.auctions.Won(ctx)
 	if err != nil || len(won) == 0 {
 		return err

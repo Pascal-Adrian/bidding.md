@@ -34,6 +34,15 @@ Look for those traces regularly and do the missing work. Events stay the normal,
   the deal thread and notification tells both parties. It publishes under the auction's row lock
   and only if the deal is still open, so a moderator closing it at that moment is always
   announced after it.
+- **Orders that should have moved on** (amended 2026-12-16): the same `checkout.RecoveryJob` looks at
+  every open order. If the auction's deal has ended (`auction.Service.EndedDeals`: a lost
+  `AuctionUnsold` or `BuyerBackedOut`), the order is cancelled, and the fee is refunded unless the
+  buyer backed out (ADR 0018). If both parties confirmed but closing the sale failed afterwards, it
+  is closed now.
+- **Missing deal threads** (amended 2026-12-16): `messaging.RecoveryJob` (every minute) compares the
+  open deals (`auction.Service.OpenDeals`: negotiations and won auctions) with its own threads, and
+  checkout's overdue orders (`CheckoutFacade.OverdueDeals`) with the threads' flags. Each subscriber has
+  its own queue, so checkout having its order says nothing about messaging having its thread.
 - Work counts as lost only after `RecoveryGrace` (2 minutes), so a sweep doesn't race an event that
   is on its way. A race would do no harm: both inserts have `ON CONFLICT DO NOTHING`.
 
@@ -52,8 +61,9 @@ Each recovery is logged as a warning, since it means that an event was lost.
 
 - At-most-once delivery no longer loses a sale. Subscribers of these two events must stay idempotent.
 - If only the order was lost, both parties get the "won" notification twice. Accepted.
-- **Not recovered:** every other event. In particular a lost `ReserveNotMet` leaves a negotiation
-  without its message thread, and a lost `AuctionUnsold` leaves an order open on a closed deal
-  (the sale itself is still refused, because `auction.Service.Sell` checks the auction's state).
+- **Not recovered:** every other event. A notification or live update can be lost. If messaging alone
+  loses `BuyerBackedOut` or `AuctionUnsold`, that deal's thread stays writable.
+- There are now sweeps in three modules. One more critical event would be the moment to build the
+  outbox instead.
 - Several backend instances would sweep in parallel. The orders and auctions stay correct (unique
   indexes), but a win could be announced twice.

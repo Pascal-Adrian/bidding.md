@@ -35,7 +35,7 @@ the standard library's `uuid` package (Go 1.27), so the log names the bid before
 ## Consequences
 
 - Queries stay simple (`GetHighBid`, `ListAuctionBids`), and the auction module reads the high
-  bid through `auction.Outcomes`, implemented by `bidding.Store`.
+  bid through `auction.Outcomes`, implemented by `bidding.PostgresRepository`.
 - A new kind of bid change is a new command and a new `Record.apply` case: the invoker, the
   lock and the log don't change.
 - `bids` could be rebuilt from `bid_commands` if it were ever damaged; no tool for that exists

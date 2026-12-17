@@ -515,6 +515,58 @@ func (q *Queries) GetOrderDetailsByAuction(ctx context.Context, arg GetOrderDeta
 	return i, err
 }
 
+const listOpenOrders = `-- name: ListOpenOrders :many
+SELECT id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at FROM orders WHERE status IN ('awaiting_fee', 'in_progress') ORDER BY created_at, id
+`
+
+// Every order still being completed, oldest first (RecoveryJob).
+func (q *Queries) ListOpenOrders(ctx context.Context) ([]Order, error) {
+	rows, err := q.db.Query(ctx, listOpenOrders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Order
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuctionID,
+			&i.ListingID,
+			&i.BuyerID,
+			&i.SellerID,
+			&i.PriceMinor,
+			&i.Currency,
+			&i.Status,
+			&i.FeeStatus,
+			&i.FeeMinor,
+			&i.FeeCurrency,
+			&i.FeeProvider,
+			&i.FeeRef,
+			&i.FeeRedirectUrl,
+			&i.FeeChargedAt,
+			&i.FeePaidAt,
+			&i.BuyerSteps,
+			&i.SellerSteps,
+			&i.BuyerConfirmedAt,
+			&i.SellerConfirmedAt,
+			&i.DeadlineAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+			&i.CancelledAt,
+			&i.OverdueAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOrderBuyers = `-- name: ListOrderBuyers :many
 SELECT auction_id, buyer_id FROM orders
 WHERE auction_id = ANY($1::uuid[]) AND status <> 'cancelled'

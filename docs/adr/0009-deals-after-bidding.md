@@ -41,7 +41,7 @@ The forces are:
     from their order (`POST /api/orders/{id}/back-out`).
   - It is recorded in `auction_backouts` in the same transaction.
   - `BuyerBackedOut` makes checkout cancel the order: contacts hidden again, fee kept.
-  - Banning the buyer is a planned user-module subscriber.
+  - The buyer is banned from bidding ([ADR 0019](0019-buyers-who-back-out-are-banned-from-bidding.md), added later).
 - **Second-chance offer:**
   - A moderator sends it.
   - The auction picks the best standing bid from a bidder who hasn't backed out of this
@@ -83,5 +83,4 @@ The forces are:
 - **Not yet:**
   - Notifying the other party of an offer (`NegotiationOfferMade`).
   - Notifying the parties of a lapse or decline (`AuctionUnsold` with its `Reason`).
-  - Banning a buyer who backed out.
   - Deal messaging between the parties.

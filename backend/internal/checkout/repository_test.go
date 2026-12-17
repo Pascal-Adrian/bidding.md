@@ -103,6 +103,22 @@ func TestPostgresRepository(t *testing.T) {
 		t.Errorf("OrderBuyers = %v, %v; want only %s", buyers, err, f.auctionID)
 	}
 
+	openIDs := func() []string {
+		t.Helper()
+		open, err := repo.OpenOrders(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(open))
+		for i, order := range open {
+			ids[i] = order.ID
+		}
+		return ids
+	}
+	if ids := openIDs(); !slices.Contains(ids, o.ID) {
+		t.Errorf("OpenOrders = %v, want the new order", ids)
+	}
+
 	d, err := repo.DetailsByAuction(ctx, f.auctionID, f.seller)
 	if err != nil || d.ID != o.ID || d.ListingTitle != "2018 Skoda Octavia" || d.CategoryID == 0 ||
 		d.Buyer.Email != f.buyerEmail || d.Buyer.Phone == "" || d.Seller.Phone != "" {
@@ -181,6 +197,9 @@ func TestPostgresRepository(t *testing.T) {
 	}
 	if o, err = repo.Complete(ctx, o.ID, paidAt); err != nil || o.Status != StatusCompleted || !o.CompletedAt.Equal(paidAt) {
 		t.Fatalf("Complete = %+v, %v", o, err)
+	}
+	if ids := openIDs(); slices.Contains(ids, o.ID) {
+		t.Errorf("OpenOrders = %v, still has the completed order", ids)
 	}
 	for _, tt := range []struct {
 		user string

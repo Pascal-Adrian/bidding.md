@@ -1,7 +1,7 @@
 @startuml builder
 ' Builder pattern in bidding.md: backend/internal/vehicle/builder.go.
 ' Roles: Builder/ConcreteBuilder = *CarListingBuilder, Product = CarListing,
-' Director = whoever drives the steps (sell-form service, VIN autofill, relisting; later).
+' Director = vehicle.Service (build, PrefillFromVIN) with CarListingRequest.apply.
 ' Build() also uses the catalog's Factory Method (NewListing) and Composite (Category).
 ' Go → UML: struct → class, interface → «interface», func field → operation.
 skinparam classAttributeIconSize 0
@@ -26,6 +26,7 @@ class "CarListingBuilder" as Builder <<ConcreteBuilder>> {
   +Color(c) / VIN(vin) / Steering(s)
   +Location(region, sector) / Highlights(h)
   +Description(d) *CarListingBuilder
+  +Prefill(decoded) []string
   +Build() (CarListing, error)
 }
 
@@ -45,10 +46,14 @@ class "Car" as Car {
   +Highlights string
 }
 
-class "Director" as Director <<Director>>
+class "vehicle.Service" as Director <<Director>> {
+  -build(ctx, sellerID, req CarListingRequest) (CarListing, error)
+  +PrefillFromVIN(ctx, b *CarListingBuilder, vin) ([]string, error)
+}
 note left of Director
-  planned: sell-form service,
-  VIN autofill, relisting
+  build: every field of the request, then Build()
+  PrefillFromVIN: only what the VIN decoder
+  knows, no Build() yet
 end note
 
 interface "catalog.Listing" as Listing <<interface>>

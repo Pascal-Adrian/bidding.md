@@ -250,6 +250,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		status, code, message = http.StatusConflict, "auction_not_open", "the auction is not taking bids"
 	case errors.Is(err, ErrNotVerified):
 		status, code = http.StatusForbidden, "verification_required"
+	case errors.Is(err, ErrBanned):
+		status, code = http.StatusForbidden, "bidding_banned"
 	case errors.Is(err, ErrOwnAuction):
 		status, code = http.StatusForbidden, "own_auction"
 	case errors.Is(err, ErrOverLimit):

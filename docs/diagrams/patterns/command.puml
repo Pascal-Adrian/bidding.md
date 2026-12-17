@@ -1,6 +1,6 @@
 @startuml command
 ' Command pattern — bid commands (backend/internal/bidding/command.go, service.go).
-' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, BuyNow, Receiver = Book (+ Store),
+' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, BuyNow, Receiver = Book,
 ' Invoker = Service.Execute, history = Record rows in bid_commands, replayed by Service.Replay.
 ' Go → UML: interface → «interface», struct → class, func field → operation.
 skinparam classAttributeIconSize 0
@@ -43,7 +43,7 @@ class BuyNow <<ConcreteCommand>> {
 
 class Service <<Invoker>> {
   -auctions Auctions
-  -store *Store
+  -repo Repository
   -chain, buyNowChain BidHandler
   -bus eventbus.Publisher
   --
@@ -55,17 +55,16 @@ note right of Service
   1. cmd.lock(auctions): SELECT … FOR UPDATE on the auction
   2. load the bid book in that transaction
   3. cmd.Execute(ex): checks, then Record.apply
-  4. store.save: bid change + bid_commands row
+  4. repo.Save: bid change + bid_commands row
   5. after commit: publish the event, if any
   A rejected command rolls back: nothing logged
 end note
 
 class Execution {
   +Auction auction.Locked
-  +StartPrice money.Money
-  +CategoryPath []string
-  +Book *Book
+  +Sheet (Book, StartPrice, CategoryPath)
   +Chain, BuyNowChain BidHandler
+  +Account func(ctx, bidderID) (Account, error)
 }
 
 class Book <<Receiver>> {
@@ -93,10 +92,12 @@ note bottom of Record
   from an empty book → equals the bids table
 end note
 
-class Store <<Receiver>> {
+interface Repository <<interface>> {
+  +LockedSheet(ctx, tx uow.Tx, auctionID) (Sheet, error)
+  +LockBidder(ctx, tx uow.Tx, bidderID) (Account, error)
+  +Save(ctx, tx uow.Tx, rec Record) error
+  +Sheet(ctx, auctionID) (Sheet, error)
   +Records(ctx, auctionID) ([]Record, error)
-  +Book(ctx, auctionID) (*Book, error)
-  +HighBid(ctx, q, auctionID) (auction.Outcome, error)
 }
 
 interface Auctions <<interface>> {
@@ -116,10 +117,10 @@ Client ..> BuyNow : creates
 Client --> Service : Execute(cmd)
 Service --> Command : runs
 Service --> Auctions : lock
-Service --> Store : save / load
+Service --> Repository : save / load
 Command ..> Execution
 Execution --> Book
 Command ..> Record : returns
 Record ..> Book : apply
-Store ..> Record : bid_commands
+Repository ..> Record : bid_commands
 @enduml

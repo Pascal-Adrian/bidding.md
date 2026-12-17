@@ -28,7 +28,7 @@ One database and one schema, with these rules:
    | `search`, `admin` | most modules: they are read sides (ADR 0001, ADR 0014) |
    | `catalog` | `users`: whether the seller may submit a listing |
    | `auction` | `listings`: seller, currency, sale terms, approved listings without an auction (ADR 0016) |
-   | `bidding` | `auctions`, `listings`, `categories`: start price and increment rules; `users` |
+   | `bidding` | `auctions`, `listings`, `categories`: start price and increment rules; `users`; `auction_backouts`: who is banned (ADR 0019) |
    | `checkout` | `listings`, `users`: title, category, the parties' contacts |
    | `vehicle` | `listings`, `categories` |
    | `notification` | `listings`, `users` |
@@ -38,7 +38,7 @@ One database and one schema, with these rules:
    an order or a bid that points at nothing.
 4. **A transaction crosses modules only where two facts must never disagree.** There are three cases:
    - **A bid and its auction** (ADR 0005): `auction` locks the row and calls bidding's `PlaceFunc`
-     with the open transaction (`dbgen.DBTX`). In the other direction, `auction` reads the high
+     with the open transaction (an opaque `uow.Tx`, [ADR 0020](0020-services-pass-an-opaque-unit-of-work.md)). In the other direction, `auction` reads the high
      bid through its `Outcomes` port in the same transaction when the auction ends.
    - **A listing and its car:** `vehicle` creates and updates both rows in one transaction, through its
      `ListingStore` port, which `cmd/api` fills with catalog's repository.
@@ -63,9 +63,9 @@ One database and one schema, with these rules:
   name it, so it shows up at development time, not in production.
 - **The rules are a convention.** Go doesn't stop a module from calling another module's generated
   query. A change in `backend/db/queries/` has to be reviewed against rule 1.
-- **The ports pass a database transaction** (`dbgen.DBTX` in `PlaceFunc` and `Outcomes`), so
-  `auction` and `bidding` are tied to Postgres and to each other. They form one consistency
-  boundary and would be extracted together.
+- **The ports pass an open transaction** (`uow.Tx` in `PlaceFunc` and `Outcomes`), so `auction` and
+  `bidding` must use the same database. They form one consistency boundary and would be extracted
+  together.
 - **Moving a module to its own service is real work,** not only a change of event bus: its foreign
   keys go, and each read in the table above becomes an API call or a copy kept by events.
   `notification` would be the easiest to move (it reads two tables and no module depends on it),

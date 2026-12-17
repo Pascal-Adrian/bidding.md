@@ -117,3 +117,70 @@ func TestWonAndAnnounceWon(t *testing.T) {
 	bus.take()
 	announce(s.bidderID, false) // closed
 }
+
+// TestOpenAndEndedDeals: a negotiation and a sale to complete are open deals; after a back-out,
+// and once unsold, the deal has ended, with the buyer who backed out. Both only after the grace.
+func TestOpenAndEndedDeals(t *testing.T) {
+	changed := time.Date(2027, 1, 20, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		state               StateName
+		backedOut           bool
+		after               time.Duration
+		wantOpen, wantEnded bool
+	}{
+		{StateNegotiation, false, RecoveryGrace, true, false},
+		{StateAwaitingCompletion, false, RecoveryGrace, true, false},
+		{StateAwaitingCompletion, false, RecoveryGrace - time.Second, false, false},
+		{StateSold, false, RecoveryGrace, false, false},
+		{StateBuyerBackedOut, true, RecoveryGrace, false, true},
+		{StateUnsold, false, RecoveryGrace, false, true},
+		{StateUnsold, true, RecoveryGrace, false, true},
+		{StateUnsold, false, RecoveryGrace - time.Second, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.state), func(t *testing.T) {
+			tx := newTestTx(t)
+			ctx := context.Background()
+			s := seed(t, tx)
+			var deadline *time.Time
+			if tt.state == StateNegotiation {
+				d := changed.Add(NegotiationWindow)
+				deadline = &d
+			}
+			var id string
+			if err := tx.QueryRow(ctx, `INSERT INTO auctions (listing_id, state, starts_at, ends_at, buyer_id, price_minor,
+					reserve_met, has_bids, deadline_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, 900000, $6, true, $7, $4) RETURNING id::text`, s.listingID, string(tt.state),
+				changed.Add(-time.Hour), changed, s.bidderID, tt.state != StateNegotiation, deadline).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if tt.backedOut {
+				if _, err := tx.Exec(ctx, `INSERT INTO auction_backouts (auction_id, buyer_id, by_moderator, backed_out_at)
+					VALUES ($1, $2, true, $3)`, id, s.bidderID, changed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc := NewService(NewPostgresRepository(tx), NoBids{}, &recordingBus{}, discardLogger())
+			svc.now = func() time.Time { return changed.Add(tt.after) }
+
+			open, err := svc.OpenDeals(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := OpenDeal{Ref: Ref{AuctionID: id, ListingID: s.listingID, SellerID: s.sellerID}, BuyerID: s.bidderID}
+			if got := slices.Contains(open, want); got != tt.wantOpen {
+				t.Errorf("open = %t, want %t", got, tt.wantOpen)
+			}
+			ended, err := svc.EndedDeals(ctx, []string{id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(ended) == 1; got != tt.wantEnded {
+				t.Fatalf("ended = %+v, want ended: %t", ended, tt.wantEnded)
+			}
+			if tt.wantEnded && slices.Contains(ended[0].BackedOut, s.bidderID) != tt.backedOut {
+				t.Errorf("backed out = %v, want the buyer: %t", ended[0].BackedOut, tt.backedOut)
+			}
+		})
+	}
+}

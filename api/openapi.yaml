@@ -641,8 +641,8 @@ paths:
         "403":
           description: >
             Not allowed to bid: email or phone not verified (code verification_required), the
-            caller's own auction (code own_auction), or above the account's bid limit (code
-            bid_limit)
+            caller once backed out of an auction they won (code bidding_banned), the caller's own
+            auction (code own_auction), or above the account's bid limit (code bid_limit)
           content:
             application/json:
               schema:
@@ -678,7 +678,8 @@ paths:
         Ends the auction at once with the caller as the buyer, at the listing's buyNowPrice (there
         is no request body). Only while the auction is open and no bid stands. Runs under the
         auction's row lock with a bid's checks except the minimum: the caller verified email and
-        phone, isn't the seller, and the price is within the new-account limit. The purchase is
+        phone, never backed out of a won auction, isn't the seller, and the price is within the
+        new-account limit. The purchase is
         stored as the auction's last bid. Rate-limited to 5 per minute per user.
       operationId: buyNow
       tags: [bidding]
@@ -694,7 +695,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403":
           description: >
-            Not verified (code verification_required), the caller's own auction (own_auction) or above the
+            Not verified (code verification_required), backed out of an auction they won (bidding_banned),
+            the caller's own auction (own_auction) or above the
             new-account limit (bid_limit)
           content:
             application/json:

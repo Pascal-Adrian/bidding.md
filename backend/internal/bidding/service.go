@@ -7,9 +7,9 @@ import (
 	"log/slog"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
-	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
 // Auctions is what bidding needs from the auction module: its row lock, with the anti-sniping
@@ -24,7 +24,7 @@ type Auctions interface {
 // Service is the Invoker of the bid commands.
 type Service struct {
 	auctions    Auctions
-	store       *Store
+	repo        Repository
 	chain       BidHandler
 	buyNowChain BidHandler
 	increments  *IncrementSchedule
@@ -34,9 +34,9 @@ type Service struct {
 
 // NewService returns the bidding service. chain validates every bid (DefaultChain)
 // and buyNowChain every purchase (BuyNowChain); increments gives the minimum next bid in History (the same schedule as the chain's).
-func NewService(auctions Auctions, store *Store, chain, buyNowChain BidHandler, increments *IncrementSchedule,
+func NewService(auctions Auctions, repo Repository, chain, buyNowChain BidHandler, increments *IncrementSchedule,
 	bus eventbus.Publisher, logger *slog.Logger) *Service {
-	return &Service{auctions: auctions, store: store, chain: chain, buyNowChain: buyNowChain, increments: increments, bus: bus, logger: logger}
+	return &Service{auctions: auctions, repo: repo, chain: chain, buyNowChain: buyNowChain, increments: increments, bus: bus, logger: logger}
 }
 
 // Execute runs a command: with the auction row locked (SELECT … FOR UPDATE, through the
@@ -48,25 +48,19 @@ func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
 		rec   Record
 		event eventbus.Event
 	)
-	_, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
-		id, err := parseUUIDs(l.ID)
+	_, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, tx uow.Tx, l auction.Locked) error {
+		sheet, err := s.repo.LockedSheet(ctx, tx, l.ID)
 		if err != nil {
 			return err
 		}
-		c, err := s.store.context(ctx, q, id[0])
-		if err != nil {
-			return err
-		}
-		book, err := s.store.book(ctx, q, id[0], c.currency)
-		if err != nil {
-			return err
-		}
-		ex := &Execution{Auction: l, StartPrice: c.startPrice, CategoryPath: c.categoryPath, Book: book, Chain: s.chain, BuyNowChain: s.buyNowChain,
-			CheckBidder: func(ctx context.Context, bidderID string) (bool, error) { return s.store.lockBidder(ctx, q, bidderID) }}
+		ex := &Execution{Auction: l, Sheet: sheet, Chain: s.chain, BuyNowChain: s.buyNowChain,
+			Account: func(ctx context.Context, bidderID string) (Account, error) {
+				return s.repo.LockBidder(ctx, tx, bidderID)
+			}}
 		if rec, event, err = cmd.Execute(ctx, ex); err != nil {
 			return err
 		}
-		return s.store.save(ctx, q, rec)
+		return s.repo.Save(ctx, tx, rec)
 	})
 	if errors.Is(err, auction.ErrBiddingClosed) || errors.Is(err, auction.ErrInvalidTransition) {
 		// The auction's own check (Auction.OnBid) answered before the chain ran.
@@ -86,17 +80,17 @@ func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
 
 // Replay rebuilds an auction's bids from its command log alone: every logged command's
 // effect, in execution order, starting from an empty book. Its result must equal the stored
-// bids (Store.Book); the log is the history, the bids table a view of it.
+// bids (Repository.Sheet); the log is the history, the bids table a view of it.
 func (s *Service) Replay(ctx context.Context, auctionID string) (*Book, error) {
-	recs, err := s.store.Records(ctx, auctionID)
+	recs, err := s.repo.Records(ctx, auctionID)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := s.store.Book(ctx, auctionID)
+	stored, err := s.repo.Sheet(ctx, auctionID)
 	if err != nil {
 		return nil, err
 	}
-	book := &Book{AuctionID: stored.AuctionID, Currency: stored.Currency}
+	book := &Book{AuctionID: stored.Book.AuctionID, Currency: stored.Book.Currency}
 	for _, r := range recs {
 		if err := r.apply(book); err != nil {
 			return nil, fmt.Errorf("bidding: replay command %d: %w", r.Seq, err)
@@ -117,21 +111,13 @@ type History struct {
 // next bid (the same rule the validation chain applies). It reads without the auction's lock:
 // a bid placed a moment later only makes the answer a moment old.
 func (s *Service) History(ctx context.Context, auctionID string) (History, error) {
-	id, err := parseUUIDs(auctionID)
+	sheet, err := s.repo.Sheet(ctx, auctionID)
 	if err != nil {
 		return History{}, err
 	}
-	c, err := s.store.context(ctx, s.store.db, id[0])
-	if err != nil {
-		return History{}, err
-	}
-	book, err := s.store.book(ctx, s.store.db, id[0], c.currency)
-	if err != nil {
-		return History{}, err
-	}
-	h := History{Book: *book}
-	h.High, h.HasHigh = book.High()
-	h.MinimumBid, err = MinimumBid(s.increments.For(c.categoryPath), c.startPrice, h.High.Amount, h.HasHigh)
+	h := History{Book: *sheet.Book}
+	h.High, h.HasHigh = h.Book.High()
+	h.MinimumBid, err = MinimumBid(s.increments.For(sheet.CategoryPath), sheet.StartPrice, h.High.Amount, h.HasHigh)
 	if err != nil {
 		return History{}, fmt.Errorf("bidding: minimum bid: %w", err)
 	}

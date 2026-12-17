@@ -31,6 +31,10 @@ WHERE (NOT @overdue_only::boolean OR t.overdue_at IS NOT NULL)
 ORDER BY t.opened_at DESC, t.id DESC
 LIMIT 100;
 
+-- name: ListThreadsOfAuctions :many
+-- Every thread of these auctions, closed ones included (RecoveryJob).
+SELECT * FROM deal_threads WHERE auction_id = ANY(@auction_ids::uuid[]);
+
 -- name: CloseThreads :exec
 -- Makes the auction's open threads read-only: all of them, or only @buyer_id's.
 UPDATE deal_threads

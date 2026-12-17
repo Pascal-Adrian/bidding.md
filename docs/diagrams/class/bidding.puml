@@ -43,7 +43,7 @@ package bidding {
     -next BidHandler
     -passOn(ctx, b) error
   }
-  class "AuctionOpen, BidderVerified,\nNotSeller, MinimumIncrement,\nBidLimit" as Handlers
+  class "AuctionOpen, BidderVerified,\nNotBackedOut, NotSeller,\nMinimumIncrement, BidLimit" as Handlers
   class "Chain(handlers...), DefaultChain(increments, rates),\nBuyNowChain(rates)" as ChainFuncs <<func>>
   class BidAttempt {
     +Bidder Bidder
@@ -55,6 +55,7 @@ package bidding {
     +ID string
     +Verified bool
     +CompletedDeals int
+    +BackedOut bool
   }
   class AuctionSnapshot {
     +ID, SellerID string
@@ -84,11 +85,16 @@ package bidding {
   }
   class Execution {
     +Auction auction.Locked
+    +Chain, BuyNowChain BidHandler
+    +Account func(ctx, bidderID string) (Account, error)
+  }
+  class Sheet {
+    +Book *Book
     +StartPrice money.Money
     +CategoryPath []string
-    +Book *Book
-    +Chain, BuyNowChain BidHandler
-    +CheckBidder func(ctx, bidderID string) (bool, error)
+  }
+  class Account {
+    +Active, BackedOut bool
   }
   class Book {
     +AuctionID string
@@ -112,7 +118,7 @@ package bidding {
   }
   class Service {
     -auctions Auctions
-    -store *Store
+    -repo Repository
     -chain, buyNowChain BidHandler
     -increments *IncrementSchedule
     -bus eventbus.Publisher
@@ -145,11 +151,17 @@ package bidding {
     +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
     +BuyNow(ctx, id, buyerID, record auction.PlaceFunc) (auction.Details, error)
   }
-  class Store {
-    -db dbgen.DBTX
+  interface Repository <<interface>> {
+    +Sheet(ctx, auctionID) (Sheet, error)
+    +LockedSheet(ctx, tx uow.Tx, auctionID) (Sheet, error)
+    +LockBidder(ctx, tx uow.Tx, bidderID) (Account, error)
+    +Save(ctx, tx uow.Tx, rec Record) error
     +Records(ctx, auctionID) ([]Record, error)
-    +Book(ctx, auctionID) (*Book, error)
-    +HighBid(ctx, q, auctionID) (auction.Outcome, error)
+  }
+  class PostgresRepository {
+    -q *dbgen.Queries
+    +HighBid(ctx, tx uow.Tx, auctionID) (auction.Outcome, error)
+    +NextBid(ctx, tx uow.Tx, auctionID, exclude) (auction.Outcome, error)
   }
   class BidPlaced <<event>> {
     +AuctionID, ListingID, BidID, BidderID string
@@ -165,7 +177,7 @@ package bidding {
     +HighBid money.Money
   }
   class "ErrBidNotFound, ErrNotYourBid,\nErrAlreadyRetracted, ErrRetractClosed" as CommandErrors <<error>>
-  class "ErrAuctionNotOpen, ErrNotVerified,\nErrOwnAuction, ErrWrongCurrency,\nErrBelowMinimum, ErrOverLimit" as RejectErrors <<error>>
+  class "ErrAuctionNotOpen, ErrNotVerified,\nErrBanned, ErrOwnAuction, ErrWrongCurrency,\nErrBelowMinimum, ErrOverLimit" as RejectErrors <<error>>
 }
 
 class "money.Money" as Money {
@@ -196,7 +208,9 @@ RetractBid ..|> Command
 BuyNow ..|> Command
 Command ..> Execution
 Command ..> Record : returns
-Execution --> Book
+Execution *-- Sheet
+Sheet --> Book
+Execution ..> Account
 Execution --> BidHandler : Chain
 Book *-- Bid
 Record ..> Book : apply
@@ -209,8 +223,9 @@ Handler ..> PlaceBid : creates
 Handler ..> RetractBid : creates
 Handler ..> BuyNow : creates
 Service --> Auctions
-Service --> Store
-Store ..> Record
+Service --> Repository
+PostgresRepository ..|> Repository
+Repository ..> Record
 PlaceBid ..> BidPlaced : publishes
 RetractBid ..> BidRetracted : publishes
 RetractBid ..> CommandErrors
@@ -218,5 +233,5 @@ RetractBid ..> CommandErrors
 class "auction.Service" as AuctionService
 interface "auction.Outcomes" as Outcomes <<interface>>
 AuctionService ..|> Auctions
-Store ..|> Outcomes
+PostgresRepository ..|> Outcomes
 @enduml

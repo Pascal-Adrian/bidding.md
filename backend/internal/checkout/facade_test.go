@@ -129,6 +129,18 @@ func (r *fakeRepo) CompletedPurchases(_ context.Context, buyerID string) (int, e
 	return n, nil
 }
 
+func (r *fakeRepo) OpenOrders(context.Context) ([]Order, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var open []Order
+	for _, id := range r.seq {
+		if o := r.orders[id]; o.Status == StatusAwaitingFee || o.Status == StatusInProgress {
+			open = append(open, *o)
+		}
+	}
+	return open, nil
+}
+
 func (r *fakeRepo) OrderBuyers(_ context.Context, auctionIDs []string) (map[string]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

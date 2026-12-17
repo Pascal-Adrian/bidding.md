@@ -79,6 +79,22 @@ func (r *PostgresRepository) AllThreads(ctx context.Context, f AdminFilter) ([]T
 	return threads, nil
 }
 
+func (r *PostgresRepository) ThreadsOfAuctions(ctx context.Context, auctionIDs []string) ([]Thread, error) {
+	ids, err := parseUUIDs(auctionIDs...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListThreadsOfAuctions(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: threads of auctions: %w", err)
+	}
+	threads := make([]Thread, len(rows))
+	for i, row := range rows {
+		threads[i] = toThread(row, 0)
+	}
+	return threads, nil
+}
+
 func (r *PostgresRepository) CloseThreads(ctx context.Context, auctionID, buyerID string, now time.Time) error {
 	aid, err := parseUUID(auctionID)
 	if err != nil {

@@ -203,7 +203,7 @@ func TestBuyNowEndpoint(t *testing.T) {
 	if err != nil || deal.State != auction.StateAwaitingCompletion || deal.Price != eur(price) {
 		t.Errorf("deal = %s at %s, %v; want awaiting_completion at the buy-now price", deal.State, deal.Price, err)
 	}
-	stored, err := store.Book(ctx, r.auctionID)
+	stored, err := storedBook(ctx, store, r.auctionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestBuyNowEndpoint(t *testing.T) {
 	if status, code := buy(r.auctionID, r.bidders[1]); status != http.StatusConflict || code != "buy_now_closed" {
 		t.Errorf("after a bid: %d %s, want 409 buy_now_closed", status, code)
 	}
-	if book, err := store.Book(ctx, r.auctionID); err != nil || len(book.Bids) != 1 {
+	if book, err := storedBook(ctx, store, r.auctionID); err != nil || len(book.Bids) != 1 {
 		t.Errorf("bids after the refusal: %+v, %v; want only the first bid", book, err)
 	}
 

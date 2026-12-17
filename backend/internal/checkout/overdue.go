@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 )
 
@@ -41,9 +42,33 @@ func (j *OverdueJob) Run(ctx context.Context) {
 	}
 }
 
+// dealOverdue is the event for o, flagged at o.OverdueAt.
+func dealOverdue(o Order) DealOverdue {
+	return DealOverdue{OrderID: o.ID, AuctionID: o.AuctionID, ListingID: o.ListingID, BuyerID: o.BuyerID,
+		SellerID: o.SellerID, DeadlineAt: o.DeadlineAt, At: o.OverdueAt}
+}
+
+// OverdueDeals returns the DealOverdue of every open order flagged more than
+// auction.RecoveryGrace ago. Nothing is published: messaging compares them with its threads, for
+// a DealOverdue that was lost.
+func (f *CheckoutFacade) OverdueDeals(ctx context.Context) ([]DealOverdue, error) {
+	open, err := f.orders.OpenOrders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	before := f.now().Add(-auction.RecoveryGrace)
+	var deals []DealOverdue
+	for _, o := range open {
+		if !o.OverdueAt.IsZero() && !o.OverdueAt.After(before) {
+			deals = append(deals, dealOverdue(o))
+		}
+	}
+	return deals, nil
+}
+
 // Sweep flags the overdue orders and publishes DealOverdue for each. A failed publish is
-// logged and not retried (the order stays flagged): delivery is at most once, like every
-// event on the bus.
+// logged and not retried (the order stays flagged): messaging finds the order later
+// (OverdueDeals).
 func (j *OverdueJob) Sweep(ctx context.Context) {
 	now := j.now().UTC()
 	overdue, err := j.orders.MarkOverdue(ctx, now)
@@ -52,9 +77,7 @@ func (j *OverdueJob) Sweep(ctx context.Context) {
 		return
 	}
 	for _, o := range overdue {
-		e := DealOverdue{OrderID: o.ID, AuctionID: o.AuctionID, ListingID: o.ListingID, BuyerID: o.BuyerID,
-			SellerID: o.SellerID, DeadlineAt: o.DeadlineAt, At: now}
-		if err := j.bus.Publish(ctx, e); err != nil {
+		if err := j.bus.Publish(ctx, dealOverdue(o)); err != nil {
 			j.logger.ErrorContext(ctx, "checkout: publish DealOverdue", "order", o.ID, "err", err)
 		}
 	}

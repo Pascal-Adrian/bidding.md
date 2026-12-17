@@ -327,29 +327,70 @@ func (q *Queries) ListAuctionsDue(ctx context.Context, before pgtype.Timestamptz
 	return items, nil
 }
 
-const listAwaitingCompletion = `-- name: ListAwaitingCompletion :many
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
-FROM auctions
-JOIN listings ON listings.id = auctions.listing_id
-WHERE auctions.state = 'awaiting_completion' AND auctions.updated_at <= $1::timestamptz
+const listEndedDeals = `-- name: ListEndedDeals :many
+SELECT a.id,
+       ARRAY(SELECT b.buyer_id FROM auction_backouts b WHERE b.auction_id = a.id)::uuid[] AS backed_out
+FROM auctions a
+WHERE a.id = ANY($1::uuid[])
+  AND a.state IN ('buyer_backed_out', 'second_chance_offer', 'unsold', 'relisted')
+  AND a.updated_at <= $2::timestamptz
 `
 
-type ListAwaitingCompletionRow struct {
-	Auction Auction
-	Listing Listing
+type ListEndedDealsParams struct {
+	AuctionIds []pgtype.UUID
+	Before     pgtype.Timestamptz
 }
 
-// Won auctions whose sale isn't finished, in that state since @before or earlier (nothing else
-// updates the row in this state).
-func (q *Queries) ListAwaitingCompletion(ctx context.Context, before pgtype.Timestamptz) ([]ListAwaitingCompletionRow, error) {
-	rows, err := q.db.Query(ctx, listAwaitingCompletion, before)
+type ListEndedDealsRow struct {
+	ID        pgtype.UUID
+	BackedOut []pgtype.UUID
+}
+
+// Which of these auctions have no deal to complete any more (the buyer backed out, or the car
+// stayed unsold), last changed at or before @before, and who backed out of each.
+func (q *Queries) ListEndedDeals(ctx context.Context, arg ListEndedDealsParams) ([]ListEndedDealsRow, error) {
+	rows, err := q.db.Query(ctx, listEndedDeals, arg.AuctionIds, arg.Before)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListAwaitingCompletionRow
+	var items []ListEndedDealsRow
 	for rows.Next() {
-		var i ListAwaitingCompletionRow
+		var i ListEndedDealsRow
+		if err := rows.Scan(&i.ID, &i.BackedOut); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenDeals = `-- name: ListOpenDeals :many
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
+FROM auctions
+JOIN listings ON listings.id = auctions.listing_id
+WHERE auctions.state IN ('negotiation', 'awaiting_completion') AND auctions.updated_at <= $1::timestamptz
+`
+
+type ListOpenDealsRow struct {
+	Auction Auction
+	Listing Listing
+}
+
+// Auctions with a buyer whose deal is still open: a negotiation, or a sale to complete. Only
+// those last changed at or before @before.
+func (q *Queries) ListOpenDeals(ctx context.Context, before pgtype.Timestamptz) ([]ListOpenDealsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenDeals, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenDealsRow
+	for rows.Next() {
+		var i ListOpenDealsRow
 		if err := rows.Scan(
 			&i.Auction.ID,
 			&i.Auction.ListingID,

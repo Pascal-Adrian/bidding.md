@@ -39,6 +39,11 @@ partition "validation chain (Chain of Responsibility)" {
     :403 verification_required;
     stop
   endif
+  if (NotBackedOut: never backed out\nof a won auction?) then (no)
+    :ROLLBACK;
+    :403 bidding_banned;
+    stop
+  endif
   if (NotSeller?) then (no)
     :ROLLBACK;
     :403 own_auction;

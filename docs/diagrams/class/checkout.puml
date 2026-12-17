@@ -108,6 +108,7 @@ package checkout {
     +CompletedPurchases(ctx, buyerID) (int, error)
     +MarkOverdue(ctx, now) ([]Order, error)
     +OrderBuyers(ctx, auctionIDs) (map[string]string, error)
+    +OpenOrders(ctx) ([]Order, error)
   }
   class OverdueJob {
     -orders Repository
@@ -119,7 +120,7 @@ package checkout {
   }
   class RecoveryJob {
     -facade *CheckoutFacade
-    -auctions WonAuctions
+    -auctions DealAuctions
     -interval time.Duration
     +Run(ctx)
     +Sweep(ctx) error
@@ -129,9 +130,10 @@ package checkout {
     -interval time.Duration
     +Run(ctx)
   }
-  interface WonAuctions <<interface>> {
+  interface DealAuctions <<interface>> {
     +Won(ctx) ([]auction.AuctionWon, error)
     +AnnounceWon(ctx, auctionID, buyerID) (bool, error)
+    +EndedDeals(ctx, auctionIDs) ([]auction.EndedDeal, error)
   }
   class DealOverdue <<event>> {
     +OrderID, AuctionID, ListingID string
@@ -166,9 +168,9 @@ package payment {
 CheckoutFacade --> Repository
 OverdueJob --> Repository
 OverdueJob ..> DealOverdue : publishes
-RecoveryJob --> CheckoutFacade : Start
+RecoveryJob --> CheckoutFacade : Start, complete,\ncancel, RefundDue
 RefundJob --> CheckoutFacade : RefundDue
-RecoveryJob --> WonAuctions : implemented by\nauction.Service
+RecoveryJob --> DealAuctions : implemented by\nauction.Service
 CheckoutFacade --> FeeCalculator
 CheckoutFacade --> Converter
 CheckoutFacade --> Sales

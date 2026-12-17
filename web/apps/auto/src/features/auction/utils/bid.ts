@@ -26,6 +26,7 @@ export function parseBid(text: string): number | undefined {
 const bidErrors: Record<string, MessageKey> = {
   unauthenticated: 'bid.error.unauthenticated',
   verification_required: 'bid.error.verificationRequired',
+  bidding_banned: 'bid.error.banned',
   own_auction: 'bid.error.ownAuction',
   bid_limit: 'bid.error.bidLimit',
   below_minimum: 'bid.error.belowMinimum',

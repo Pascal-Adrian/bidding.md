@@ -71,10 +71,20 @@ WHERE l.status = 'approved' AND l.auction_starts_at IS NOT NULL
 ON CONFLICT (listing_id) DO NOTHING
 RETURNING listing_id;
 
--- name: ListAwaitingCompletion :many
--- Won auctions whose sale isn't finished, in that state since @before or earlier (nothing else
--- updates the row in this state).
+-- name: ListOpenDeals :many
+-- Auctions with a buyer whose deal is still open: a negotiation, or a sale to complete. Only
+-- those last changed at or before @before.
 SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
-WHERE auctions.state = 'awaiting_completion' AND auctions.updated_at <= @before::timestamptz;
+WHERE auctions.state IN ('negotiation', 'awaiting_completion') AND auctions.updated_at <= @before::timestamptz;
+
+-- name: ListEndedDeals :many
+-- Which of these auctions have no deal to complete any more (the buyer backed out, or the car
+-- stayed unsold), last changed at or before @before, and who backed out of each.
+SELECT a.id,
+       ARRAY(SELECT b.buyer_id FROM auction_backouts b WHERE b.auction_id = a.id)::uuid[] AS backed_out
+FROM auctions a
+WHERE a.id = ANY(@auction_ids::uuid[])
+  AND a.state IN ('buyer_backed_out', 'second_chance_offer', 'unsold', 'relisted')
+  AND a.updated_at <= @before::timestamptz;

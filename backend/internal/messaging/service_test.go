@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,18 @@ func (r *fakeRepo) AllThreads(_ context.Context, f AdminFilter) ([]Thread, error
 	var out []Thread
 	for _, x := range r.threads {
 		if (!f.OverdueOnly || !x.OverdueAt.IsZero()) && (!f.ReportedOnly || x.Reports > 0) {
+			out = append(out, *x)
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeRepo) ThreadsOfAuctions(_ context.Context, auctionIDs []string) ([]Thread, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Thread
+	for _, x := range r.threads {
+		if slices.Contains(auctionIDs, x.AuctionID) {
 			out = append(out, *x)
 		}
 	}

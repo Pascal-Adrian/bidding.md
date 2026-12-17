@@ -18,7 +18,7 @@ import (
 //   - Command: the Command interface. Execute checks the command against the locked auction,
 //     applies it to the bid book and returns what it did as a Record.
 //   - ConcreteCommands: PlaceBid, RetractBid, BuyNow.
-//   - Receiver: Book, the bids of one auction (loaded and saved by the store).
+//   - Receiver: Book, the bids of one auction (loaded and saved by the Repository).
 //   - Invoker: Service.Execute. It takes the auction's row lock, runs the command, saves the
 //     bids and the command log in the same transaction, and publishes the event after commit.
 //   - Client: Handler (handler.go) builds a command from each bid request.
@@ -125,7 +125,7 @@ func (r Record) apply(b *Book) error {
 // Command is a change to an auction's bids.
 type Command interface {
 	AuctionID() string
-	// Execute checks the command against the locked auction (ex) and applies it to ex.book.
+	// Execute checks the command against the locked auction (ex) and applies it to ex.Book.
 	// It returns the Record to log and the event to publish after the commit (nil: none).
 	Execute(ctx context.Context, ex *Execution) (Record, eventbus.Event, error)
 	// lock picks the auction operation the command runs under: a placed bid takes the
@@ -138,27 +138,23 @@ type lockFunc func(ctx context.Context, auctionID string, fn auction.PlaceFunc) 
 
 // Execution is what a command runs against, all read inside the auction's locked transaction.
 type Execution struct {
-	Auction      auction.Locked // its details and state, and the time taken after the lock
-	StartPrice   money.Money
-	CategoryPath []string
-	Book         *Book
-	Chain        BidHandler // the bid validation chain (PlaceBid)
-	BuyNowChain  BidHandler // the purchase validation chain (BuyNow)
-	// CheckBidder read-locks the bidder's account in the bid's transaction and tells whether it
-	// still exists (not deleted at the same moment), so a deleted account can't lead an auction.
-	// A deleted bidder is refused like an unverified one. Nil in tests that keep everything in memory.
-	CheckBidder func(ctx context.Context, bidderID string) (bool, error)
+	Auction     auction.Locked // its details and state, and the time taken after the lock
+	Sheet                      // the bids (the command's receiver), start price and category path
+	Chain       BidHandler     // the bid validation chain (PlaceBid)
+	BuyNowChain BidHandler     // the purchase validation chain (BuyNow)
+	// Account read-locks the bidder's account in the bid's transaction (Repository.LockBidder),
+	// so an account deleted at the same moment can't lead an auction.
+	Account func(ctx context.Context, bidderID string) (Account, error)
 }
 
 // validate sends bidder's attempt at amount through chain.
 func (ex *Execution) validate(ctx context.Context, chain BidHandler, bidder Bidder, amount money.Money) error {
-	if ex.CheckBidder != nil {
-		ok, err := ex.CheckBidder(ctx, bidder.ID)
-		if err != nil {
-			return err
-		}
-		bidder.Verified = bidder.Verified && ok
+	account, err := ex.Account(ctx, bidder.ID)
+	if err != nil {
+		return err
 	}
+	bidder.Verified = bidder.Verified && account.Active // a deleted account is refused like an unverified one
+	bidder.BackedOut = account.BackedOut
 	high, hasBids := ex.Book.High()
 	return chain.Handle(ctx, BidAttempt{
 		Bidder: bidder,

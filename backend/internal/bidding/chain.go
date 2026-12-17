@@ -14,7 +14,8 @@ import (
 //
 //   - Handler: BidHandler. Handle checks one rule and either rejects the bid (returns an
 //     error, the chain stops) or passes it to the next handler.
-//   - ConcreteHandlers: AuctionOpen, BidderVerified, NotSeller, MinimumIncrement, BidLimit.
+//   - ConcreteHandlers: AuctionOpen, BidderVerified, NotBackedOut, NotSeller, MinimumIncrement,
+//     BidLimit.
 //   - The link to the next handler lives in link, embedded in every handler; Chain wires
 //     handlers together in the order given.
 //   - Client: PlaceBid.Execute and BuyNow.Execute (command.go) call Handle on their chain's
@@ -23,7 +24,7 @@ import (
 //
 // Each handler knows only its own rule and that there may be a next one, so rules can be
 // added, removed or reordered where the chain is built, without touching the others. The
-// order (as in CLAUDE.md's pattern table): who is bidding (verified, not the seller), then the
+// order: who is bidding (verified, not banned for backing out, not the seller), then the
 // auction (open), then the amount (minimum, limit). When placing a bid, Auction.OnBid (the
 // anti-sniping rule in auction.Service.AcceptBid) runs before the chain, so on a scheduled or
 // ended auction that check answers first (auction_not_open), whoever is bidding; on a running
@@ -37,6 +38,9 @@ type Bidder struct {
 	// CompletedDeals counts sales the bidder completed as a buyer. The new-account bid limit
 	// applies until the first one. The handler reads it from checkout (Purchases).
 	CompletedDeals int
+	// BackedOut: they won an auction once and backed out. Read from the database while the
+	// auction is locked (Execution.Account), not set by the handler.
+	BackedOut bool
 }
 
 // AuctionSnapshot is the auction as the bid sees it, read while its row is locked
@@ -65,6 +69,7 @@ type BidAttempt struct {
 var (
 	ErrAuctionNotOpen = errors.New("bidding: the auction is not taking bids")
 	ErrNotVerified    = errors.New("bidding: verify your email and phone to bid")
+	ErrBanned         = errors.New("bidding: you backed out of an auction you won, so you can't bid any more")
 	ErrOwnAuction     = errors.New("bidding: you can't bid on your own auction")
 	ErrWrongCurrency  = errors.New("bidding: the bid must be in the auction's currency")
 	ErrBelowMinimum   = errors.New("bidding: the bid is below the minimum")
@@ -108,12 +113,13 @@ func Chain(handlers ...BidHandler) BidHandler {
 // A placeholder until the business sets it.
 var DefaultNewAccountLimit = money.Money{Amount: 100_000_00, Currency: money.EUR}
 
-// DefaultChain is the platform's bid validation, in order: the bidder is verified and isn't
-// the seller, the auction is open, the amount reaches the minimum, and it is within the
+// DefaultChain is the platform's bid validation, in order: the bidder is verified, never
+// backed out of a won auction and isn't the seller, the auction is open, the amount reaches the minimum, and it is within the
 // bidder's limit.
 func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 	return Chain(
 		&BidderVerified{},
+		&NotBackedOut{},
 		&NotSeller{},
 		&AuctionOpen{},
 		&MinimumIncrement{Increments: increments},
@@ -126,6 +132,7 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 func BuyNowChain(rates money.Rates) BidHandler {
 	return Chain(
 		&BidderVerified{},
+		&NotBackedOut{},
 		&NotSeller{},
 		&AuctionOpen{},
 		&BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
@@ -152,6 +159,17 @@ type BidderVerified struct{ link }
 func (h *BidderVerified) Handle(ctx context.Context, b BidAttempt) error {
 	if !b.Bidder.Verified {
 		return ErrNotVerified
+	}
+	return h.passOn(ctx, b)
+}
+
+// NotBackedOut: a buyer who backed out of an auction they had won is banned from bidding and
+// buying (ADR 0019).
+type NotBackedOut struct{ link }
+
+func (h *NotBackedOut) Handle(ctx context.Context, b BidAttempt) error {
+	if b.Bidder.BackedOut {
+		return ErrBanned
 	}
 	return h.passOn(ctx, b)
 }

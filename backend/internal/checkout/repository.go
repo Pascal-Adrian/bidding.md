@@ -112,6 +112,18 @@ func (r *PostgresRepository) OrderBuyers(ctx context.Context, auctionIDs []strin
 	return buyers, nil
 }
 
+func (r *PostgresRepository) OpenOrders(ctx context.Context) ([]Order, error) {
+	rows, err := r.q.ListOpenOrders(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("checkout: open orders: %w", err)
+	}
+	orders := make([]Order, len(rows))
+	for i, row := range rows {
+		orders[i] = toOrder(row)
+	}
+	return orders, nil
+}
+
 func (r *PostgresRepository) CompletedPurchases(ctx context.Context, buyerID string) (int, error) {
 	id, err := parseUUID(buyerID)
 	if err != nil {

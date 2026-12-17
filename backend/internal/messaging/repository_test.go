@@ -97,6 +97,9 @@ func TestPostgresRepository(t *testing.T) {
 	if got, err := repo.ThreadsFor(ctx, f.seller); err != nil || len(got) != 2 || got[0].ID != next.ID {
 		t.Errorf("seller's threads = %+v, %v; want both, newest first", got, err)
 	}
+	if got, err := repo.ThreadsOfAuctions(ctx, []string{f.auctionID}); err != nil || len(got) != 2 {
+		t.Errorf("auction's threads = %+v, %v; want both", got, err)
+	}
 	if got, err := repo.ThreadsFor(ctx, f.buyer); err != nil || len(got) != 1 {
 		t.Errorf("buyer's threads = %+v, %v", got, err)
 	}

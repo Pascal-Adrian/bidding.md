@@ -48,6 +48,6 @@ second (`payment.ErrRefundTooLarge`), and that answer counts as success. So tryi
 - A refund the provider can never make (an unknown charge) is logged as an error every 10 minutes
   until a person settles it. The mock providers cause this after a restart, because their ledger
   lives in memory.
-- If the `AuctionUnsold` event itself is lost, the order stays open and nothing is refunded. The
-  recovery job of ADR 0016 only covers won auctions.
+- If the `AuctionUnsold` event itself is lost, the recovery job of ADR 0016 finds the open order on
+  the ended deal, cancels it and starts the refund (amended 2026-12-16).
 - Fees of deals closed before this change stay `paid`.

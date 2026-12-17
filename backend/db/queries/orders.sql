@@ -16,6 +16,10 @@ SELECT * FROM orders WHERE auction_id = @auction_id AND status <> 'cancelled';
 SELECT auction_id, buyer_id FROM orders
 WHERE auction_id = ANY(@auction_ids::uuid[]) AND status <> 'cancelled';
 
+-- name: ListOpenOrders :many
+-- Every order still being completed, oldest first (RecoveryJob).
+SELECT * FROM orders WHERE status IN ('awaiting_fee', 'in_progress') ORDER BY created_at, id;
+
 -- name: CountCompletedPurchases :one
 -- How many sales the user completed as the buyer (bidding's new-account limit).
 SELECT count(*) FROM orders WHERE buyer_id = @buyer_id AND status = 'completed';

@@ -51,7 +51,7 @@ type AuctionEnded struct {
 func (AuctionEnded) EventName() string { return "auction.ended" }
 
 // AuctionWon: Ended → AwaitingCompletion (reserve met or no reserve). Subscribers:
-// notification (buyer and seller); planned: messaging (opens the deal thread).
+// notification (buyer and seller), checkout (creates the order), messaging (opens the deal thread).
 type AuctionWon struct {
 	Ref
 	BuyerID string
@@ -66,7 +66,7 @@ func (AuctionWon) EventName() string { return "auction.won" }
 // checkout then starts a new order.
 
 // ReserveNotMet: Ended → Negotiation, open until DeadlineAt. Subscribers: notification
-// (seller and high bidder); planned: messaging (opens the thread between them).
+// (seller and high bidder), messaging (opens the thread between them).
 type ReserveNotMet struct {
 	Ref
 	HighBidderID string
@@ -101,7 +101,9 @@ type NegotiationExtended struct {
 func (NegotiationExtended) EventName() string { return "auction.negotiation_extended" }
 
 // BuyerBackedOut: AwaitingCompletion → BuyerBackedOut, marked by a moderator or by the buyer
-// (ByModerator). Subscribers: checkout (cancels the order); planned: user (ban), notification.
+// (ByModerator). Subscribers: checkout (cancels the order), messaging (closes the thread);
+// planned: notification. The buyer's ban from bidding needs no subscriber: bidding reads
+// auction_backouts (ADR 0019).
 type BuyerBackedOut struct {
 	Ref
 	BuyerID     string

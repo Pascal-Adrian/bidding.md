@@ -51,11 +51,14 @@ func execution(bids ...Bid) *Execution {
 			State: auction.StateActive,
 			At:    testNow,
 		},
-		StartPrice:   eur(5_000_00),
-		CategoryPath: []string{"vehicles", "cars", "sedan"},
-		Book:         &Book{AuctionID: "auction", Currency: money.EUR, Bids: slices.Clone(bids)},
-		Chain:        DefaultChain(DefaultIncrementSchedule(), money.PlaceholderRates()),
-		BuyNowChain:  BuyNowChain(money.PlaceholderRates()),
+		Sheet: Sheet{
+			StartPrice:   eur(5_000_00),
+			CategoryPath: []string{"vehicles", "cars", "sedan"},
+			Book:         &Book{AuctionID: "auction", Currency: money.EUR, Bids: slices.Clone(bids)},
+		},
+		Account:     func(context.Context, string) (Account, error) { return Account{Active: true}, nil },
+		Chain:       DefaultChain(DefaultIncrementSchedule(), money.PlaceholderRates()),
+		BuyNowChain: BuyNowChain(money.PlaceholderRates()),
 	}
 }
 

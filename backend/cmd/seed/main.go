@@ -111,13 +111,13 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			return catalog.NewPostgresRepository(q, money.PlaceholderRates())
 		}),
 		s.catalog)
-	bidStore := bidding.NewStore(pool)
-	s.auctions = auction.NewService(auction.NewPostgresRepository(pool), bidStore, s.events, logger)
+	bidRepo := bidding.NewPostgresRepository(pool)
+	s.auctions = auction.NewService(auction.NewPostgresRepository(pool), bidRepo, s.events, logger)
 	if err := s.auctions.SubscribeListingApproved(s.approvals); err != nil {
 		return err
 	}
 	increments := bidding.DefaultIncrementSchedule()
-	s.bids = bidding.NewService(s.auctions, bidStore, bidding.DefaultChain(increments, money.PlaceholderRates()),
+	s.bids = bidding.NewService(s.auctions, bidRepo, bidding.DefaultChain(increments, money.PlaceholderRates()),
 		bidding.BuyNowChain(money.PlaceholderRates()),
 		increments, s.events, logger)
 
