@@ -37,7 +37,8 @@ metodă, fiecare creator concret este o structură fără câmpuri, care impleme
     ConcreteProduct & \texttt{EnglishAuction}, \texttt{ReserveAuction}, \texttt{BuyItNow} \\ \hline
     Creator & Interfața \texttt{ListingFactory}, cu metoda fabrică \texttt{New} \\ \hline
     ConcreteCreator & \texttt{EnglishAuctionFactory}, \texttt{ReserveAuctionFactory}, \texttt{BuyItNowFactory} \\ \hline
-    Client & Funcția \texttt{NewListing} și \texttt{PostgresRepository} \\ \hline
+    Client & Funcția \texttt{NewListing}, apelată de \texttt{vehicle} și de repository-urile din \texttt{catalog} și
+      \texttt{auction} \\ \hline
   \end{tabular}
 \end{table}
 
@@ -87,7 +88,9 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 
 Câmpurile produselor sunt neexportate, deci din afara pachetului un anunț valid poate fi obținut doar prin fabrică. Produsele
 diferă prin comportament, nu doar prin date: \texttt{ReserveMet} compară oferta cu rezerva doar la licitația cu rezervă, iar
-la celelalte este mereu adevărată.
+la celelalte este mereu adevărată. Modulul \texttt{auction} îi pune produsului această întrebare prin interfața mică
+\texttt{SaleTerms}, inclusă în \texttt{Listing}, deci nu repetă regula rezervei și nici pe cea a prețului de cumpărare
+imediată.
 
 \subsection{Diagrama de clase}
 Structura completă este redată în figura~\ref{fig:factory-method}.

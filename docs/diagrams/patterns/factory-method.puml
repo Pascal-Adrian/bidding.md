@@ -3,6 +3,7 @@
 ' Roles: Product = Listing, ConcreteProduct = EnglishAuction / ReserveAuction / BuyItNow,
 ' Creator = ListingFactory (factory method New), ConcreteCreator = one factory per type,
 ' Client = NewListing (picks the creator by ListingType) and PostgresRepository (rebuilds rows).
+' SaleTerms is the part of the product that the auction module uses (auction.Details.Terms).
 ' Go → UML: interface → «interface», struct → class, empty struct factory → class, package
 ' function → class with the stereotype «func». ReserveMet and Clone are on every product.
 skinparam classAttributeIconSize 0
@@ -51,9 +52,11 @@ interface "Listing" as Product <<interface, Product>> {
   +Type() ListingType
   +Core() Core
   +Prices() Prices
+  +Clone() Listing
+}
+interface "SaleTerms" as Terms <<interface>> {
   +BuyNowPrice() (money.Money, bool)
   +ReserveMet(highBid money.Money) (bool, error)
-  +Clone() Listing
 }
 
 Repo .right.> Client : rebuilds rows
@@ -67,4 +70,5 @@ BF ..> BIN : creates
 EA ..|> Product
 RA ..|> Product
 BIN ..|> Product
+Product *-right- Terms
 @enduml

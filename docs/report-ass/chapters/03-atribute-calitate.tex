@@ -98,7 +98,9 @@ trebuie să se încheie.
    eșuată este reluată la următoarea.}
   {\texttt{TestSchedulerCatchesUp}, \texttt{TestSchedulerRetriesAfterError}, ADR 0003.}
 
-Termenele nu sunt păstrate doar în memorie, deci o repornire nu le pierde. Soluția nu elimină însă
+Termenele nu sunt păstrate doar în memorie, deci o repornire nu le pierde. Nici evenimentele fără de care o
+vânzare nu poate continua nu rămân pierdute: verificări periodice găsesc în baza de date licitația, comanda sau
+conversația lipsă și o creează (ADR 0016). Soluția nu elimină însă
 întreruperea: sistemul rulează într-o singură instanță, iar pe durata repornirii nu se pot plasa oferte.
 Disponibilitatea este protejată și față de exterior: dacă Banca Națională nu răspunde, conversia
 folosește ultimul curs cunoscut, timp de cel mult 72 de ore (ADR 0007).

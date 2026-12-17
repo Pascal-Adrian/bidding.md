@@ -94,7 +94,7 @@
       \titlucol{Ce acceptăm}
       \begin{itemize}
         \item un singur punct de defectare
-        \item evenimente pierdute la o cădere
+        \item evenimente pierdute la o cădere; efectele celor critice sunt refăcute
         \item o a doua instanță cere modificări
         \item limite verificate prin revizuirea codului
       \end{itemize}
@@ -113,7 +113,7 @@
     \draw[eveniment] (b) -- (m); \draw[eveniment] (m) -- (s);
   \end{tikzpicture}
   \jos
-  \sursa{ADR 0016; în total, 16 decizii documentate.}
+  \sursa{ADR 0021; în total, 21 de decizii documentate.}
 \end{frame}
 
 % Source: architecture/c4-context.puml.
@@ -176,6 +176,7 @@
     \tikzset{p/.style={et,font=\ttfamily\scriptsize,fill=white}}
     \draw[apel] (vehicle) -- node[p,right=1pt,align=left] {Catalog,\\[-2pt]ListingStore} (catalog);
     \draw[apel] (checkout) -- node[p,right=1pt] {FeeCalculator} (catalog);
+    \draw[apel] (auction) -- node[p,above=1pt] {SaleTerms} (catalog);
     \draw[apel] (vehicle.south east) -- node[p] {Auctions} (auction.north west);
     \draw[apel] (checkout.north east) -- node[p] {Sales} (auction.south west);
     \draw[apel] (checkout) -- node[p] {Providers} (payment);
@@ -186,8 +187,8 @@
     \draw[apel] (admin) -- node[p,right=1pt] {Accounts} (user);
   \end{tikzpicture}
   \jos
-  \sursa{C4, nivelul 3, fragment. Modulele \texttt{search}, \texttt{notification} și \texttt{live} nu apelează alte module
-    de domeniu.}
+  \sursa{C4, nivelul 3, fragment. Nu sunt desenate \texttt{Purchases} (bidding → checkout) și \texttt{OverdueDeals}
+    (messaging → checkout).}
 \end{frame}
 
 \begin{frame}{Restul comunicării trece prin 26 de evenimente}
@@ -280,7 +281,7 @@
   \small
   \renewcommand{\arraystretch}{1.9}
   \begin{tabular}{@{}>{\color{accent}\bfseries}l>{\bfseries}p{2.8cm}L{8.2cm}l@{}}
-    S1 & Consistență & 50 de oferte simultane; fără blocare, testele eșuează & \plin~Îndeplinit \\ \arrayrulecolor{line}\hline
+    S1 & Consistență & 50 de oferte simultane; fără blocare, 29 din 30 de rulări eșuează & \plin~Îndeplinit \\ \arrayrulecolor{line}\hline
     S3 & Disponibilitate & Termenele depășite sunt tratate la prima verificare & \plin~Îndeplinit \\ \hline
     S4 & Securitate & Accesul străin este refuzat, la HTTP și WebSocket & \plin~Îndeplinit \\ \hline
     S2 & Latență & Mecanismul este testat, dar pragul nu a fost măsurat & \jumatate~Parțial \\ \hline
@@ -288,7 +289,7 @@
     S6 & Extensibilitate & Nucleul nu depinde de automobile, singura categorie & \jumatate~Parțial \\
   \end{tabular}
   \jos
-  \textbf{Riscuri principale:} lipsa copiilor de siguranță, pierderea evenimentelor la o cădere.
+  \textbf{Riscuri principale:} lipsa copiilor de siguranță, căderea procesului în ultimele minute ale unei licitații.
 \end{frame}
 
 \begin{frame}{Demonstrație: aceeași licitație pe trei ecrane}
@@ -320,7 +321,7 @@
     \begin{column}{0.41\textwidth}
       \titlucol{Pașii următori}
       \begin{enumerate}\setlength{\itemsep}{0.25cm}
-        \item \textbf{Înaintea lansării:} crearea sigură a licitației, test de încărcare, copii de siguranță
+        \item \textbf{Înaintea lansării:} recitirea licitației la reconectare, test de încărcare, copii de siguranță
         \item \textbf{După lansare:} interfața în română și rusă, notificări prin e-mail
         \item \textbf{La creștere:} mai multe instanțe, cu NATS în locul magistralei din memorie
       \end{enumerate}

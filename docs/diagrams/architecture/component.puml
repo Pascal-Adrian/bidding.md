@@ -1,7 +1,7 @@
 @startuml component
 ' C4 level 3 in UML component notation: the modules of the backend monolith and the
-' synchronous calls between them (docs/architecture.md §3, §8). Every arrow goes through a port
-' (interface) owned by the caller and wired in cmd/api. Events: component-events.puml.
+' synchronous calls between them (docs/architecture.md §3, §8). Arrows go through a port
+' (interface), usually owned by the caller, wired in cmd/api. Events: component-events.puml.
 ' Laid out to stay readable at A4 width.
 ' Not drawn: every module uses platform/httpx, platform/auth, platform/db and its own tables.
 skinparam componentStyle rectangle
@@ -45,11 +45,14 @@ vehicle --> catalog : Catalog,\nListingStore
 vehicle --> auction : Auctions
 bidding --> auction : Auctions
 auction --> bidding : Outcomes
-checkout --> auction : Sales
+auction --> catalog : SaleTerms
+bidding --> checkout : Purchases
+checkout --> auction : Sales,\nDealAuctions
 checkout --> catalog : FeeCalculator
 checkout --> payment : Providers
 checkout --> money : Converter
-messaging --> auction : Deals
+messaging --> auction : Deals,\nOpenDeals
+messaging --> checkout : OverdueDeals
 messaging --> user : Accounts
 admin --> user : Accounts
 catalog --> infra

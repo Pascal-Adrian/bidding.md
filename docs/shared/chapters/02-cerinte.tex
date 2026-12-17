@@ -65,8 +65,8 @@ fiecare cerință.
   CF12 & Licitația aprobată începe și se încheie automat, la orele stabilite.
     & \texttt{auction} \\ \hline
   CF13 & Cumpărătorul plasează o ofertă cel puțin egală cu prețul curent plus pasul minim, care
-    crește odată cu prețul. Vânzătorul nu poate licita pentru propria mașină, iar conturile noi au
-    o limită a ofertei. & \texttt{bidding} \\ \hline
+    crește odată cu prețul. Vânzătorul nu poate licita pentru propria mașină, conturile noi au o
+    limită a ofertei, iar cine a renunțat la o mașină câștigată nu mai poate licita. & \texttt{bidding} \\ \hline
   CF14 & O ofertă primită în ultimele 2 minute prelungește licitația cu 2 minute.
     & \texttt{auction} \\ \hline
   CF15 & Cumpărătorul își poate retrage oferta cu cel puțin o oră înainte de încheiere.
@@ -86,10 +86,10 @@ fiecare cerință.
     de ore să răspundă. & \texttt{auction}, \texttt{messaging} \\ \hline
   \multicolumn{3}{|l|}{\textbf{Notificări și administrare}} \\* \hline
   CF22 & Utilizatorul primește notificări în aplicație când oferta îi este depășită, la rezultatul
-    unei licitații și când primește a doua șansă. & \texttt{notification} \\ \hline
+    unei licitații și la pașii tranzacției: ofertă de negociere, a doua șansă, închidere. & \texttt{notification} \\ \hline
   CF23 & Moderatorul vede toate tranzacțiile, inclusiv cele întârziate sau raportate, scrie în firul
-    de mesaje, avertizează sau suspendă un utilizator și poate închide tranzacția.
-    & \texttt{messaging}, \texttt{admin} \\ \hline
+    de mesaje, avertizează sau suspendă un utilizator și poate închide tranzacția; comisionul plătit
+    este atunci returnat. & \texttt{messaging}, \texttt{admin}, \texttt{checkout} \\ \hline
   CF24 & Moderatorul consultă lista utilizatorilor și jurnalul evenimentelor din sistem.
     & \texttt{admin} \\ \hline
 \end{longtable}
@@ -155,9 +155,9 @@ Nu fac parte din MVP:
 \begin{itemize}
   \item plata mașinii prin platformă, care rămâne între cumpărător și vânzător;
   \item istoricul oficial al vehiculului și transportul acestuia;
-  \item cumpărarea imediată la preț fix, pregătită în server, dar neoferită în aplicație;
+  \item publicarea unui anunț cu preț de cumpărare imediată: serverul și pagina licitației o permit, dar formularul de
+    vânzare nu o oferă încă;
   \item notificările prin e-mail și cele trimise instantaneu prin WebSocket;
-  \item blocarea definitivă a cumpărătorilor care renunță; moderatorul îi poate suspenda;
   \item interfața în română și rusă;
   \item marketplace-ul general și aplicațiile mobile native.
 \end{itemize}

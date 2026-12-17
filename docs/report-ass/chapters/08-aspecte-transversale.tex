@@ -174,7 +174,8 @@ interne. Și erorile de tip \texttt{panic} sunt recuperate și înregistrate, as
 serverul.
 
 În afara cererilor HTTP, abonații care creează comenzi, conversații și notificări repetă operația eșuată de cel mult trei ori, cu
-pauze crescătoare, deoarece evenimentul nu este livrat a doua oară. În aplicația web, erorile de afișare sunt captate de
+pauze crescătoare, deoarece evenimentul nu este livrat a doua oară. Licitațiile, comenzile și conversațiile care lipsesc
+totuși sunt create ulterior prin verificări periodice (ADR 0016). În aplicația web, erorile de afișare sunt captate de
 o componentă dedicată, care arată un mesaj în locul unei pagini goale.
 
 \section{Testare}

@@ -25,6 +25,8 @@ class "CheckoutFacade" as F <<Facade>> {
   +SetStep(…)
   +Confirm(…)
   +BackOut(…)
+  +RefundDue(…)
+  +CompletedPurchases(…)
 }
 interface "Repository" as Repository <<interface>>
 interface "FeeCalculator" as FeeCalculator <<interface>> {

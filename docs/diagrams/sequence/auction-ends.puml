@@ -1,6 +1,6 @@
 @startuml auction-ends
 ' An auction ends: the scheduler's timer fires at EndsAt. Code: internal/auction/{scheduler,
-' service,repository,state}.go, internal/bidding/repository.go (Store.HighBid). ADR 0003, 0005.
+' service,repository,state}.go, internal/bidding/repository.go (PostgresRepository.HighBid). ADR 0003, 0005.
 ' Sized for an A4 page.
 skinparam shadowing false
 skinparam defaultFontSize 14
@@ -10,7 +10,7 @@ autonumber
 participant "Scheduler" as Sch
 participant "auction.Service" as Svc
 participant "Auction\n(State)" as A
-participant "bidding.Store\n(Outcomes)" as Store
+participant "bidding.Postgres-\nRepository\n(Outcomes)" as Repo
 database "Postgres" as DB
 participant "eventbus" as Bus
 
@@ -23,9 +23,9 @@ alt a late bid moved EndsAt
   Svc -> DB : COMMIT (nothing changed)
   Svc --> Sch : new EndsAt: arm again
 else the end has come
-  Svc -> Store : HighBid(tx, auctionID)
-  Store -> DB : highest standing bid
-  Store --> Svc : Outcome
+  Svc -> Repo : HighBid(tx, auctionID)
+  Repo -> DB : highest standing bid
+  Repo --> Svc : Outcome
   Svc -> A : End, then Settle
   A -> A : no bids → Unsold\nreserve met or none → AwaitingCompletion\nreserve not met → Negotiation
   Svc -> DB : UPDATE auctions; COMMIT

@@ -15,7 +15,7 @@ Principalele rezultate sunt:
   \item 26 de evenimente prin care modulele reacționează unele la altele fără a se cunoaște;
   \item o aplicație web proiectată întâi pentru telefon, cu prețul și timpul rămas actualizate în timp real;
   \item servicii externe izolate în spatele unor interfețe, deci ușor de înlocuit sau de simulat;
-  \item o construcție de producție verificată local și 16 decizii de arhitectură documentate.
+  \item o construcție de producție verificată local și 21 de decizii de arhitectură documentate.
 \end{itemize}
 
 Trei dintre cele șase scenarii sunt îndeplinite și demonstrate prin teste: consistența, recuperarea după repornire și
@@ -29,7 +29,8 @@ complicat.
 
 Evenimentele s-au dovedit utile pentru reacții: jurnalul de administrare a fost adăugat fără modificarea modulelor care
 publică. Ele nu sunt însă potrivite pentru decizii. Validarea unei oferte a necesitat un apel direct, iar crearea
-licitației pe baza unui eveniment a introdus riscul ca acesta să se piardă. Alegerea între apel și eveniment trebuie deci
+licitației pe baza unui eveniment a introdus riscul ca acesta să se piardă, acoperit ulterior prin verificări periodice ale
+bazei de date. Alegerea între apel și eveniment trebuie deci
 făcută după consecința unui mesaj pierdut, nu după dorința de decuplare.
 
 Înregistrarea deciziilor păstrează și alternativele respinse, cu motivele lor, astfel încât o alegere poate fi reevaluată
@@ -43,9 +44,10 @@ singură instanță, fără copii de siguranță automate.
 \section*{Direcții viitoare}
 Dezvoltarea poate continua în trei etape:
 \begin{enumerate}
-  \item \textbf{înaintea lansării}: crearea sigură a licitației la aprobare, recitirea licitației după reconectare, un test de
+  \item \textbf{înaintea lansării}: recitirea licitației după reconectare, un test de
     încărcare, metrici, copii de siguranță și furnizori reali;
-  \item \textbf{după lansare}: interfața în română și rusă, notificări prin e-mail, folosirea cursului oficial la filtrare;
+  \item \textbf{după lansare}: interfața în română și rusă, notificări prin e-mail, publicarea anunțurilor cu cumpărare
+    imediată;
   \item \textbf{la creșterea numărului de utilizatori}: mai multe instanțe, NATS în locul magistralei din memorie și
     marketplace-ul general, construit peste același nucleu.
 \end{enumerate}

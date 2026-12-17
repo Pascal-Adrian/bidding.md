@@ -60,7 +60,7 @@
       \sablon{Observer}{magistrala de evenimente}
       \sablon{\alert{State}}{etapele licitației}
       \sablon{Strategy}{comision, pas de licitare}
-      \sablon{Command}{plasarea, retragerea ofertei}
+      \sablon{Command}{oferte, retrageri, cumpărări}
       \sablon{\alert{Chain of Responsibility}}{validarea ofertei}
     \end{column}
   \end{columns}
@@ -124,26 +124,27 @@ func (scheduled) start(a *Auction, now time.Time) error {
 \end{frame}
 
 % Source: patterns/chain-of-responsibility.puml and the errors in bidding/chain.go.
-\begin{frame}{Chain of Responsibility: o ofertă, cinci verificări}
-  \vspace{0.35cm}
-  \begin{tikzpicture}[x=2.95cm]
-    \foreach \tip/\regula/\er [count=\i from 0] in {
-      BidderVerified/{e-mail și telefon verificate}/ErrNotVerified,
-      NotSeller/{nu este propria licitație}/ErrOwnAuction,
-      AuctionOpen/{licitația primește oferte}/ErrAuctionNotOpen,
-      MinimumIncrement/{suma atinge minimul}/ErrBelowMinimum,
-      BidLimit/{limita conturilor noi}/ErrOverLimit} {
-      \node[bloc,text width=2.4cm,minimum height=1.5cm,inner sep=2pt] (v\i) at (\i,0)
-        {{\fontsize{7.6}{10}\selectfont\bfseries\tip}\\[2pt]\footnotesize\regula};
-      \node[et,text width=2.6cm,font=\ttfamily\fontsize{7}{9}\selectfont] (e\i) at (\i,-1.6) {\er};
-      \draw[apel,draw=muted] (v\i) -- (e\i);}
-    \foreach \a/\b in {0/1,1/2,2/3,3/4} \draw[apel] (v\a) -- (v\b);
+\begin{frame}{Chain of Responsibility: o ofertă, șase verificări}
+  \vspace{0.15cm}
+  % The second row runs right to left, so that every arrow joins neighbours.
+  \begin{tikzpicture}[x=4.95cm,y=1.95cm]
+    \foreach \tip/\regula/\er/\x/\y [count=\i] in {
+      BidderVerified/{e-mail și telefon verificate}/ErrNotVerified/0/0,
+      NotBackedOut/{nu a renunțat la o mașină câștigată}/ErrBanned/1/0,
+      NotSeller/{nu este propria licitație}/ErrOwnAuction/2/0,
+      AuctionOpen/{licitația primește oferte}/ErrAuctionNotOpen/2/-1,
+      MinimumIncrement/{suma atinge minimul}/ErrBelowMinimum/1/-1,
+      BidLimit/{limita conturilor noi}/ErrOverLimit/0/-1} {
+      \node[bloc,text width=4cm,minimum height=1.4cm,inner sep=2pt] (v\i) at (\x,\y)
+        {{\footnotesize\bfseries\i.~\tip}\\[1pt]{\fontsize{7.6}{9.5}\selectfont\regula}\\[1pt]%
+         {\color{muted}\ttfamily\fontsize{7}{8.5}\selectfont\er}};}
+    \foreach \a/\b in {1/2,2/3,3/4,4/5,5/6} \draw[apel] (v\a) -- (v\b);
   \end{tikzpicture}
 
   \vspace{0.35cm}
   \small
   \begin{tabular}{@{}>{\color{muted}}l@{\hspace{0.5cm}}l@{}}
-    Client & \texttt{PlaceBid} trimite \texttt{BidAttempt} primului element din lanț \\
+    Client & \texttt{PlaceBid} trimite \texttt{BidAttempt} primului element; \texttt{BuyNow} folosește un lanț fără pasul 5 \\
     Handler & interfața \texttt{BidHandler}: \texttt{Handle} și \texttt{setNext} \\
     Succesor & \texttt{link}, inclus în fiecare verificare, păstrează elementul următor
   \end{tabular}
@@ -164,13 +165,13 @@ func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
 
 func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
     return Chain(
-        &BidderVerified{}, &NotSeller{}, &AuctionOpen{},
+        &BidderVerified{}, &NotBackedOut{}, &NotSeller{}, &AuctionOpen{},
         &MinimumIncrement{Increments: increments},   // uses a Strategy
         &BidLimit{Rates: rates, NewAccountMax: DefaultNewAccountLimit},
     )
 }
 \end{lstlisting}
-  O regulă nouă înseamnă un tip nou și o linie în lanț.
+  O regulă nouă înseamnă un tip nou și o linie în lanț: așa a fost adăugată \texttt{NotBackedOut}.
 \end{frame}
 
 % Source: patterns/abstract-factory.puml, with the Paynet family too.
@@ -265,9 +266,9 @@ func SecurityHeaders(
   \begin{columns}[T,onlytextwidth]
     \begin{column}{0.38\textwidth}
       \newcommand{\cifra}{\titlefont\fontsize{30}{32}\selectfont\color{accent}}
-      {\cifra 349\par}funcții de test pentru server
+      {\cifra 368\par}funcții de test pentru server
       \par\vspace{0.3cm}
-      {\cifra 255\par}de teste pentru interfață
+      {\cifra 270\par}de teste pentru interfață
       \par\vspace{0.35cm}
       Fluxul complet rulează în browser, pe telefon și pe calculator.
     \end{column}
@@ -277,7 +278,7 @@ func SecurityHeaders(
       \begin{tabular}{@{}p{2.7cm}p{2.3cm}p{2.3cm}@{}}
         & \color{muted}Cu blocare & \color{muted}Fără blocare \\ \arrayrulecolor{line}\hline
         Două identice & \plin~30 reușite & \gol~30 eșuate \\ \hline
-        Cincizeci & \plin~30 reușite & \gol~30 eșuate \\
+        Cincizeci & \plin~30 reușite & \gol~29 eșuate \\
       \end{tabular}
 
       \vspace{0.25cm}
@@ -286,7 +287,7 @@ func SecurityHeaders(
   \end{columns}
   \jos
   \idee{Fără blocarea rândului licitației testele eșuează, deci verifică mecanismul real.}
-  \sursa{Fiecare șablon are cel puțin un test propriu. Toate au trecut la 14 decembrie 2026.}
+  \sursa{Fiecare șablon are cel puțin un test propriu. Toate au trecut la 17 decembrie 2026.}
 \end{frame}
 
 \begin{frame}{Demonstrație: o ofertă în ultimele două minute}

@@ -1,10 +1,10 @@
-% Source of truth: docs/architecture.md §5 (integrations), §6 (tables); ADR 0007, 0008, 0015.
+% Source of truth: docs/architecture.md §5 (integrations), §6 (tables); ADR 0007, 0008, 0015, 0017, 0018.
 \chapter{DATE ȘI INTEGRĂRI}
 \label{ch:date}
 
 \section{Modelul de date}
 Toate datele se află într-o singură bază PostgreSQL, dar fiecare tabel aparține unui singur modul, care este
-singurul ce scrie în el. Figura~\ref{fig:model-date} arată tabelele grupate pe module, cu principalele chei
+singurul ce scrie în el (ADR 0017). Figura~\ref{fig:model-date} arată tabelele grupate pe module, cu principalele chei
 externe. Pentru claritate, sunt omise legăturile secundare către \texttt{users} și \texttt{listings}.
 
 Anunțul și licitația sunt separate: \texttt{listings} păstrează ce vinde utilizatorul și starea verificării, iar
@@ -62,7 +62,7 @@ Codul generat este folosit doar în repository-uri, deci tipurile domeniului nu 
 Alternativa, un ORM, ar fi ascuns interogările de blocare și de căutare, care trebuie controlate exact.
 
 \section{Migrări}
-Schema evoluează prin 25 de migrări goose numerotate, în \texttt{db/migrations}. Fiecare fișier conține
+Schema evoluează prin 31 de migrări goose numerotate, în \texttt{db/migrations}. Fiecare fișier conține
 pasul de aplicare și pe cel de revenire, iar o migrare deja publicată nu se modifică: o corecție înseamnă o
 migrare nouă.
 
@@ -102,9 +102,10 @@ numere întregi, rotunjește EUR la cent și MDL la 100 de lei. Browserul face a
 încât o ofertă primită în timp real nu necesită o cerere suplimentară (ADR 0007). Prețul acesta este orientativ;
 suma păstrată rămâne cea din valuta anunțului.
 
-Dacă Banca Națională nu răspunde, se folosește ultimul curs obținut, cel mult 72 de ore. O limitare
-actuală: filtrarea după preț și limita ofertelor pentru conturile noi folosesc încă un curs fix, aproximativ.
-Trecerea lor la cursul oficial cere recalcularea prețurilor deja salvate.
+Dacă Banca Națională nu răspunde, se folosește ultimul curs obținut, cel mult 72 de ore. Filtrarea după preț și limita
+ofertelor pentru conturile noi folosesc tot cursul oficial. Ele nu pot aștepta un serviciu extern, deci o sarcină periodică
+(\texttt{catalog.RatesJob}) preia cursul la fiecare 10 minute și recalculează prețurile în EUR deja salvate. Numai până la
+primul răspuns după pornire se folosește un curs fix, aproximativ.
 
 \section{Integrări externe}
 Fiecare serviciu extern se află în spatele unei interfețe, implementată de un adaptor. Tabelul~\ref{tbl:integrari}
@@ -139,7 +140,9 @@ convertește suma în MDL.
 
 Un webhook este acceptat doar dacă semnătura este validă, iar comanda și suma corespund. El poate fi primit de mai
 multe ori sau după ce cumpărătorul a început altă plată; de aceea, un apel repetat nu are efect, iar o plată în plus
-este returnată (ADR 0008). Plata mașinii nu trece prin platformă: ea are loc direct între părți.
+este returnată (ADR 0008). Dacă moderatorul închide tranzacția, comisionul plătit este returnat integral: datoria este
+salvată întâi în comandă, iar returnarea este reîncercată până reușește. Cumpărătorul care renunță nu îl primește înapoi
+(ADR 0018). Plata mașinii nu trece prin platformă: ea are loc direct între părți.
 
 \begin{figure}[H]
   \centering

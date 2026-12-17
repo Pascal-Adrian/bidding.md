@@ -10,7 +10,8 @@ title live — auction events pushed to browsers (GET /ws)
 
 package live {
   class "Subscribe(sub, b Broadcaster)" as Subscribe <<func>> {
-    BidPlaced, AuctionExtended, AuctionEnded
+    AuctionStarted, BidPlaced, BidRetracted,
+    AuctionExtended, AuctionEnded
     → Broadcast(AuctionTopic(id), message)
   }
   class "AllowTopic(ctx, topic) bool" as AllowTopic <<func>> {
@@ -23,6 +24,14 @@ package live {
     +Type, AuctionID, BidID, Currency string
     +Amount int64
     +PlacedAt, EndsAt time.Time
+  }
+  class AuctionStartedMessage {
+    +Type, AuctionID string
+    +EndsAt time.Time
+  }
+  class BidRetractedMessage {
+    +Type, AuctionID, BidID string
+    +RetractedAt time.Time
   }
   class AuctionExtendedMessage {
     +Type, AuctionID string
@@ -55,14 +64,20 @@ package ws {
 }
 
 class "bidding.BidPlaced" as BidPlaced <<event>>
+class "auction.AuctionStarted" as Started <<event>>
+class "bidding.BidRetracted" as Retracted <<event>>
 class "auction.AuctionExtended" as Extended <<event>>
 class "auction.AuctionEnded" as Ended <<event>>
 
 Subscribe ..> BidPlaced
+Subscribe ..> Started
+Subscribe ..> Retracted
 Subscribe ..> Extended
 Subscribe ..> Ended
 Subscribe ..> Broadcaster
 Subscribe ..> BidPlacedMessage : builds
+Subscribe ..> AuctionStartedMessage : builds
+Subscribe ..> BidRetractedMessage : builds
 Subscribe ..> AuctionExtendedMessage : builds
 Subscribe ..> AuctionEndedMessage : builds
 Hub ..|> Broadcaster

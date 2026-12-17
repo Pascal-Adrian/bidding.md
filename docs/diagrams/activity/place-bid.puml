@@ -37,6 +37,10 @@ partition "validation chain (Chain of Responsibility)" {
     :403
     verification_required;
     stop
+  elseif (backed out before?) then (yes)
+    :403
+    bidding_banned;
+    stop
   elseif (own auction?) then (yes)
     :403
     own_auction;

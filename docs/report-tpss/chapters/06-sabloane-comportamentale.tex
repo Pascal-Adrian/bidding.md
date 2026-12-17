@@ -63,9 +63,10 @@ eventbus.OnAny(sub, subscriberName, func(_ context.Context, e eventbus.Event) er
 	switch e := e.(type) {
 	case bidding.BidPlaced:
 		return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
-	// ... AuctionExtended, AuctionEnded
+	// ... AuctionStarted, BidRetracted, AuctionExtended, AuctionEnded
 	}
-}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+}, auction.AuctionStarted{}, bidding.BidPlaced{}, bidding.BidRetracted{},
+	auction.AuctionExtended{}, auction.AuctionEnded{})
 \end{lstlisting}
 
 Un abonat primește evenimentele în ordinea publicării, iar eroarea lui nu îi afectează pe ceilalți. La oprirea serverului,
@@ -336,8 +337,8 @@ Alternativele respinse au fost:
 
 \subsection{Problema}
 Ofertele au consecințe financiare, deci pot apărea dispute: cine a licitat, când și de ce a pierdut. Platforma trebuie să
-păstreze fiecare modificare, nu doar lista curentă de oferte. Plasarea și retragerea unei oferte au verificări diferite, dar
-sunt executate la fel: licitația este blocată, oferta este verificată, modificarea și jurnalul sunt salvate împreună, iar
+păstreze fiecare modificare, nu doar lista curentă de oferte. Plasarea unei oferte, retragerea ei și cumpărarea imediată au verificări diferite, dar
+sunt executate la fel: licitația este blocată, cererea este verificată, modificarea și jurnalul sunt salvate împreună, iar
 evenimentul este publicat după salvare.
 
 \subsection{Localizare}
@@ -353,9 +354,9 @@ Tabelul~\ref{tbl:command} prezintă rolurile. Fiecare comandă este un obiect ca
     \hline
     \textbf{Rol} & \textbf{Tip Go} \\ \hline
     Command & Interfața \texttt{Command} \\ \hline
-    ConcreteCommand & \texttt{PlaceBid}, \texttt{RetractBid} \\ \hline
-    Receiver & \texttt{Book}, ofertele unei licitații, și \texttt{Store}, care le salvează \\ \hline
-    Invoker & \texttt{Service.Execute} \\ \hline
+    ConcreteCommand & \texttt{PlaceBid}, \texttt{RetractBid}, \texttt{BuyNow} \\ \hline
+    Receiver & \texttt{Book}, ofertele unei licitații \\ \hline
+    Invoker & \texttt{Service.Execute}, care salvează prin interfața \texttt{Repository} \\ \hline
     Client & \texttt{bidding.Handler}, care creează comanda din cererea HTTP \\ \hline
     Istoric & \texttt{Record}, comanda executată, așa cum apare în jurnal \\ \hline
   \end{tabular}
@@ -378,12 +379,12 @@ func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
 		event eventbus.Event
 	)
 	_, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(),
-		func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
+		func(ctx context.Context, tx uow.Tx, l auction.Locked) error {
 			// ... ex: the locked auction and its bids, read in this transaction
 			if rec, event, err = cmd.Execute(ctx, ex); err != nil {
 				return err // rolled back: nothing saved, nothing logged
 			}
-			return s.store.save(ctx, q, rec) // the bid and its bid_commands row
+			return s.repo.Save(ctx, tx, rec) // the bid and its bid_commands row
 		})
 	// ...
 	if err := s.bus.Publish(ctx, event); err != nil {
@@ -403,13 +404,13 @@ Figura~\ref{fig:command} arată că serviciul cunoaște doar interfața \texttt{
 \begin{figure}[H]
   \centering
   \includegraphics[width=0.92\linewidth]{patterns/command}
-  \caption{Command: plasarea și retragerea ofertelor}\label{fig:command}
+  \caption{Command: comenzile asupra ofertelor}\label{fig:command}
 \end{figure}
 
 \subsection{Testare}
 Testele se află în \texttt{command\_test.go} și \texttt{service\_test.go}; ultimele două folosesc o bază de date PostgreSQL:
 \begin{itemize}
-  \item \texttt{TestPlaceBid} și \texttt{TestRetractBid}: efectul și refuzurile fiecărei comenzi;
+  \item \texttt{TestPlaceBid}, \texttt{TestRetractBid} și \texttt{TestBuyNow}: efectul și refuzurile fiecărei comenzi;
   \item \texttt{TestReplayRebuildsTheBook}: cinci comenzi reluate din jurnal dau aceleași oferte;
   \item \texttt{TestExecuteLogsAndReplays}: oferta, jurnalul și evenimentele, prin serviciu;
   \item \texttt{TestConcurrentBidsAreSerialized}: din două oferte identice simultane, una singură este acceptată.
@@ -435,7 +436,8 @@ verificarea trebuie să se oprească la prima greșeală, pentru ca utilizatorul
 singură funcție, ordinea ar fi ascunsă, iar fiecare regulă nouă ar modifica-o.
 
 \subsection{Localizare}
-Șablonul se află în \path{backend/internal/bidding/chain.go}. Lanțul este apelat de comanda \texttt{PlaceBid}.
+Șablonul se află în \path{backend/internal/bidding/chain.go}. Lanțul este apelat de comenzile \texttt{PlaceBid} și
+\texttt{BuyNow}.
 
 \subsection{Realizare}
 Rolurile sunt prezentate în tabelul~\ref{tbl:chain}. Legătura către următorul obiect este scrisă o singură dată, în
@@ -447,11 +449,11 @@ structura \texttt{link}, inclusă în fiecare verificare.
     \hline
     \textbf{Rol} & \textbf{Tip Go} \\ \hline
     Handler & Interfața \texttt{BidHandler} \\ \hline
-    ConcreteHandler & \texttt{BidderVerified}, \texttt{NotSeller}, \texttt{AuctionOpen}, \texttt{MinimumIncrement},
-      \texttt{BidLimit} \\ \hline
+    ConcreteHandler & \texttt{BidderVerified}, \texttt{NotBackedOut}, \texttt{NotSeller}, \texttt{AuctionOpen},
+      \texttt{MinimumIncrement}, \texttt{BidLimit} \\ \hline
     Successor & \texttt{link}, care păstrează următoarea verificare \\ \hline
     Cerere & \texttt{BidAttempt}: oferta, ofertantul și licitația \\ \hline
-    Client & \texttt{PlaceBid.Execute} \\ \hline
+    Client & \texttt{PlaceBid.Execute} și \texttt{BuyNow.Execute} \\ \hline
   \end{tabular}
 \end{table}
 
@@ -482,6 +484,7 @@ func (h *NotSeller) Handle(ctx context.Context, b BidAttempt) error {
 func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 	return Chain(
 		&BidderVerified{},
+		&NotBackedOut{},
 		&NotSeller{},
 		&AuctionOpen{},
 		&MinimumIncrement{Increments: increments},
@@ -491,8 +494,12 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 \end{lstlisting}
 
 Verificările privesc, în ordine, utilizatorul, licitația și suma. \texttt{MinimumIncrement} folosește strategia de supralicitare
-prezentată anterior. \texttt{BidLimit} limitează conturile noi la 100\,000 EUR până la prima cumpărare finalizată; deoarece
-numărul cumpărărilor nu este încă transmis modulului, limita se aplică în prezent tuturor.
+prezentată anterior. \texttt{BidLimit} limitează conturile noi la 100\,000 EUR până la prima cumpărare finalizată, al cărei
+număr este cerut modulului \texttt{checkout}.
+
+Lanțul a fost extins fără modificarea verificărilor existente. Regula că un cumpărător care a renunțat la o mașină câștigată
+nu mai poate licita a însemnat un tip nou, \texttt{NotBackedOut}, și o linie în construirea lanțului. Cumpărarea imediată
+folosește funcția \texttt{BuyNowChain}: aceleași verificări, fără \texttt{MinimumIncrement}, deoarece prețul este fix.
 
 \subsection{Diagrama de clase}
 În figura~\ref{fig:chain}, cifrele arată ordinea verificărilor.

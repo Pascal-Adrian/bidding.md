@@ -1107,7 +1107,7 @@ the checkout routes need a session, the webhook is public, and `TestDevPayments`
 ## Proxy — Structural
 **Problem:** every price on the site is converted with the official exchange rates (BNM, see
 the Adapter section). BNM sets them once a day, but a search page shows 24 cards, every visitor
-loads `GET /api/rates`, and later catalog and bidding will convert on every write. Asking BNM
+loads `GET /api/rates`, and `catalog.RatesJob` asks every 10 minutes. Asking BNM
 each time would make every page as slow as BNM and every BNM outage a site outage. Callers
 should not have to know any of this: they ask a `RateProvider` for the rates and get them.
 
@@ -1124,7 +1124,7 @@ at startup.
 | Subject | `money.RateProvider` interface | `Latest(ctx) (ExchangeRates, error)` |
 | RealSubject | `bnm.Adapter` | the slow, failure-prone HTTP call to BNM |
 | Proxy | `money.CachedRates` | implements `RateProvider` and holds the RealSubject behind the same interface |
-| Client | `money.Converter` (`ToEUR`, `Display`), `money.RatesHandler` (`GET /api/rates`) | given the proxy in `cmd/api`; they can't tell it from the adapter |
+| Client | `money.Converter` (`ToEUR`, `Display`), `money.RatesHandler` (`GET /api/rates`), `catalog.RatesJob` (refreshes the stored EUR prices) | given the proxy in `cmd/api`; they can't tell it from the adapter |
 
 It is a **caching proxy** (a kind of smart reference): it controls access to the real subject
 and adds behaviour around it without changing its interface:
@@ -1192,9 +1192,9 @@ against a fake BNM server).
   differs: a decorator adds responsibilities the caller asks for (promotions add badges and
   fees), while this proxy controls access to an expensive real subject (when to call it, what
   to answer when it fails). The caller sees the same rates either way.
-- *A background refresher that polls BNM on a timer*: also works, but calls BNM even when
-  nobody is visiting, and still needs the stale and back-off rules for failures. The lazy proxy
-  is simpler, and the startup warm-up covers the first visitor.
+- *Only a background refresher that polls BNM on a timer*: still needs the stale and back-off
+  rules for failures. `catalog.RatesJob` runs on a timer, but it asks through the proxy like any
+  other client, so those rules stay in one place.
 
 ## Behavioral
 

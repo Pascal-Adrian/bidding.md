@@ -69,12 +69,12 @@ singur sens, ceea ce permite adăugarea altor categorii.
   \texttt{catalog} & Anunțuri generice, categorii, fotografii, verificarea de către moderator, comisioane. \\ \hline
   \texttt{vehicle} & Atributele automobilului, construirea anunțului auto, completarea după VIN. \\ \hline
   \texttt{auction} & Ciclul de viață al licitației și planificatorul. \\ \hline
-  \texttt{bidding} & Plasarea și retragerea ofertelor, validarea, pasul minim, jurnalul comenzilor. \\ \hline
-  \texttt{checkout} & Finalizarea vânzării: comision, contacte, lista de pași, confirmări. \\ \hline
+  \texttt{bidding} & Plasarea și retragerea ofertelor, cumpărarea imediată, validarea, pasul minim, jurnalul comenzilor. \\ \hline
+  \texttt{checkout} & Finalizarea vânzării: comision și returnarea lui, contacte, lista de pași, confirmări. \\ \hline
   \texttt{payment} & Furnizorii de plăți MAIB, Paynet și MIA (simulați). \\ \hline
   \texttt{messaging} & Mesajele dintre părți, raportări, acțiunile moderatorului. \\ \hline
   \texttt{notification} & Notificările din aplicație. \\ \hline
-  \texttt{live} & Trimiterea ofertelor și a încheierii licitației către browser. \\ \hline
+  \texttt{live} & Trimiterea către browser a începerii, a ofertelor, a retragerilor, a prelungirii și a încheierii. \\ \hline
   \texttt{search} & Căutarea, pagina licitației, activitatea utilizatorului (numai citire). \\ \hline
   \texttt{admin} & Ecranele moderatorului și jurnalul evenimentelor. \\ \hline
   \texttt{platform} & Infrastructura comună: magistrala, baza de date, WebSocket, valute, fișiere, e-mail. \\ \hline
@@ -84,16 +84,17 @@ singur sens, ceea ce permite adăugarea altor categorii.
 Un modul nu folosește detaliile interne ale altuia. Comunicarea are trei forme permise:
 \begin{enumerate}
   \item \textbf{evenimentul}, când un modul doar anunță ce s-a întâmplat;
-  \item \textbf{apelul printr-o interfață}, când răspunsul este necesar imediat; interfața este definită de
+  \item \textbf{apelul printr-o interfață}, când răspunsul este necesar imediat; interfața este definită, de regulă, de
     modulul care apelează, iar \texttt{cmd/api} îi conectează implementarea;
   \item \textbf{citirea directă a tabelelor}, permisă pentru ecranele care combină date din mai multe module
     (\texttt{search}, \texttt{admin}) și pentru citiri punctuale, precum datele anunțului la blocarea
-    licitației; niciodată pentru scriere (ADR 0001, ADR 0014).
+    licitației; niciodată pentru scriere (ADR 0001, ADR 0014, ADR 0017).
 \end{enumerate}
 
 Plasarea ofertei este cazul cel mai strâns. Modulul \texttt{bidding} apelează \texttt{auction} prin interfața
 \texttt{Auctions} și lucrează în tranzacția acestuia, iar la încheierea licitației \texttt{auction} cere
-cea mai mare ofertă prin interfața \texttt{Outcomes} (ADR 0005).
+cea mai mare ofertă prin interfața \texttt{Outcomes} (ADR 0005). Serviciile transmit
+tranzacția ca valoare opacă, \texttt{uow.Tx}, folosită doar de repository-uri (ADR 0020).
 
 \section{Magistrala de evenimente}
 Magistrala se află în \texttt{internal/platform/eventbus}. Modulele nu depind de implementare, ci de două
@@ -119,7 +120,7 @@ comportamentul magistralei:
     de evenimente le primește pe același abonament;
   \item \textbf{izolare}: eroarea unui abonat este înregistrată și nu îi afectează pe ceilalți;
   \item \textbf{livrare cel mult o dată}: evenimentele din memorie se pierd la o cădere, de aceea starea este
-    scrisă în baza de date înainte de publicare;
+    scrisă în baza de date înainte de publicare, iar efectele celor critice sunt refăcute periodic (ADR 0016);
   \item \textbf{limitarea ritmului}: dacă o coadă este plină, publicarea așteaptă; excepție face jurnalul de
     administrare, care pierde evenimentul în loc să întârzie platforma.
 \end{itemize}
@@ -157,22 +158,23 @@ jurnalul de administrare, comun tuturor; o liniuță înseamnă că evenimentul 
   \texttt{ListingRejected} & Moderatorul a respins anunțul. & -- \\ \hline
   \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{bidding}} \\* \hline
   \texttt{BidPlaced} & O ofertă a fost acceptată. & \texttt{live}, \texttt{notification} \\ \hline
-  \texttt{BidRetracted} & O ofertă a fost retrasă. & -- \\ \hline
+  \texttt{BidRetracted} & O ofertă a fost retrasă. & \texttt{live} \\ \hline
   \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{auction}} \\* \hline
-  \texttt{AuctionStarted} & Licitația a început. & -- \\ \hline
+  \texttt{AuctionStarted} & Licitația a început. & \texttt{live} \\ \hline
   \texttt{AuctionExtended} & O ofertă din ultimele 2 minute a prelungit licitația. & \texttt{live} \\ \hline
   \texttt{AuctionEnded} & Licitația s-a încheiat. & \texttt{live} \\ \hline
   \texttt{AuctionWon} & Există un cumpărător: la încheiere sau după o înțelegere. &
     \texttt{checkout}, \texttt{messaging}, \texttt{notification} \\ \hline
   \texttt{ReserveNotMet} & Rezerva nu a fost atinsă și începe negocierea. &
     \texttt{messaging}, \texttt{notification} \\ \hline
-  \texttt{NegotiationOfferMade} & S-a făcut o ofertă sau o contraofertă. & -- \\ \hline
+  \texttt{NegotiationOfferMade} & S-a făcut o ofertă sau o contraofertă. & \texttt{notification} \\ \hline
   \texttt{NegotiationExtended} & Moderatorul a prelungit negocierea. & -- \\ \hline
   \texttt{BuyerBackedOut} & Cumpărătorul a renunțat. & \texttt{checkout}, \texttt{messaging} \\ \hline
   \texttt{SecondChanceOffered} & Mașina este oferită următorului ofertant. & \texttt{notification} \\ \hline
-  \texttt{SecondChanceAccepted} & Prima dintre cele două părți a acceptat o ofertă sub rezervă. & -- \\ \hline
+  \texttt{SecondChanceAccepted} & Prima dintre cele două părți a acceptat o ofertă sub rezervă. & \texttt{notification} \\ \hline
   \texttt{AuctionSold} & Ambele părți au confirmat vânzarea. & \texttt{notification} \\ \hline
-  \texttt{AuctionUnsold} & Licitația s-a închis fără vânzare. & \texttt{checkout}, \texttt{messaging} \\ \hline
+  \texttt{AuctionUnsold} & Licitația s-a închis fără vânzare. &
+    \texttt{checkout}, \texttt{messaging}, \texttt{notification} \\ \hline
   \texttt{AuctionRelisted} & Mașina nevândută a fost relistată. & -- \\ \hline
   \multicolumn{3}{|l|}{\textbf{Publicate de} \texttt{checkout}} \\* \hline
   \texttt{DealOverdue} & Termenul de 7 zile a fost depășit. & \texttt{messaging} \\ \hline

@@ -104,7 +104,8 @@ async onCacheEntryAdded(id, api) {
 \end{lstlisting}
 
 O filă a browserului folosește o singură conexiune, împărțită între licitație și mesajele tranzacției. Mesajele nu
-conțin identitatea ofertantului; numerele ofertanților și următoarea ofertă minimă sunt recitite prin API. Timpul
+conțin identitatea ofertantului; numerele ofertanților și următoarea ofertă minimă sunt recitite prin API. La fel se procedează la retragerea unei oferte, când
+prețul scade. Timpul
 rămas este calculat din ora de încheiere, deci o prelungire apare imediat. Notificările nu sunt încă trimise prin
 WebSocket: antetul verifică o dată pe minut dacă există unele necitite.
 

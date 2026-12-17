@@ -1,12 +1,13 @@
-% Source of truth: docs/architecture.md §2, docs/adr/. The results below were obtained on
-% 14.12.2026: go test -race ./... on a fresh database, make test-e2e-stack, and
-% docker-compose.prod.yml started from the image built on 11.12.2026.
+% Source of truth: docs/architecture.md §2, docs/adr/. Results: on 17.12.2026 go test
+% -race ./... on a fresh database, make test-e2e-stack, BenchmarkPlaceBid and the runs without
+% FOR UPDATE; on 14.12.2026 docker-compose.prod.yml, from the image built on 11.12.2026.
 \chapter{EVALUARE}
 \label{ch:evaluare}
 
 \section{Metoda}
 Evaluarea pornește de la scenariile din capitolul~\ref{ch:atribute} și compară măsura cerută cu dovada existentă. Au fost
-folosite trei surse, rulate la 14 decembrie 2026, pe o singură mașină:
+folosite trei surse, pe o singură mașină; testele au fost rulate la 17 decembrie 2026, iar construcția de producție la
+14 decembrie:
 \begin{itemize}
   \item testele serverului, cu detectorul de accesări concurente și o bază PostgreSQL nouă: toate au trecut;
   \item fluxul complet în browser, de la înregistrare la câștigarea licitației: a trecut pe telefon și pe calculator;
@@ -28,7 +29,8 @@ Tabelul~\ref{tbl:evaluare} rezumă rezultatul pentru fiecare scenariu.
       cu jurnalul și cu reluarea lui. & Îndeplinit \\ \hline
     S2. Latența ofertelor & Actualizarea ajunge la browser, iar un client lent este deconectat fără a-i întârzia pe
       ceilalți. Pragul de o secundă nu a fost măsurat. & Parțial \\ \hline
-    S3. Repornirea & Termenele depășite sunt tratate la prima verificare, iar o tranziție eșuată este reluată. & Îndeplinit \\ \hline
+    S3. Repornirea & Termenele depășite sunt tratate la prima verificare, iar o tranziție eșuată este reluată. Efectele
+      evenimentelor critice pierdute sunt refăcute. & Îndeplinit \\ \hline
     S4. Date private & Accesul străin este refuzat, dreptul retras produce efect, iar contactele apar după plata
       comisionului. & Îndeplinit \\ \hline
     S5. Ofertă de pe telefon & Fluxul complet funcționează pe ecranul de telefon. Ușurința de folosire nu a fost
@@ -41,18 +43,21 @@ Tabelul~\ref{tbl:evaluare} rezumă rezultatul pentru fiecare scenariu.
 \subsection{Consistența (S1)}
 Scenariul cu prioritatea cea mai mare este și cel mai bine acoperit. Testul lansează cele 50 de oferte din conexiuni
 diferite la o bază de date reală, iar un al doilea test verifică întâlnirea dintre ultima ofertă și încheierea licitației.
-Dacă blocarea rândului este eliminată din interogare, testele ofertelor concurente eșuează, deci ele verifică mecanismul,
-nu doar rezultatul obișnuit.
+Dacă blocarea rândului este eliminată din interogare, testul a două oferte identice eșuează de fiecare dată, iar cel cu
+50 de oferte în 29 din 30 de rulări. Testele verifică deci mecanismul, nu doar rezultatul obișnuit.
 
 \subsection{Latența (S2)}
-Mecanismul este verificat, dar cifra nu: lipsește o măsurătoare cu sute de privitori conectați, inclusiv prin rețele
+Salvarea unei oferte nu este partea lentă: în \texttt{BenchmarkPlaceBid}, cu o bază de date locală, durata mediană este de
+aproximativ 1 ms, iar percentila 95 este sub 3 ms. Drumul complet până la privitori nu a fost însă măsurat: lipsește o măsurătoare cu sute de privitori conectați, inclusiv prin rețele
 mobile. În plus, după o întrerupere a conexiunii, pagina nu recitește licitația, deci poate
 afișa temporar un preț vechi. Un test de încărcare și această recitire sunt primele îmbunătățiri necesare.
 
 \subsection{Disponibilitatea (S3)}
-Repornirea nu pierde termenele licitațiilor. Nu același lucru este valabil pentru evenimentele aflate în memorie la o
-cădere bruscă. Cazul cel mai grav apare la aprobarea unui anunț: dacă evenimentul se pierde, anunțul rămâne aprobat, dar
-fără licitație, iar sistemul nu corectează singur situația.
+Repornirea nu pierde termenele licitațiilor. Evenimentele aflate în memorie se pierd la o cădere bruscă, dar cele fără de
+care o vânzare s-ar bloca lasă o urmă în baza de date: un anunț aprobat fără licitație, o licitație câștigată fără comandă
+sau fără conversație. Verificări periodice, la 30 de secunde sau la un minut, găsesc aceste situații și refac ce lipsește
+(ADR 0016; \texttt{TestCreateMissing}, \texttt{TestRecoveryJob}). O notificare sau o actualizare în timp real pierdută nu este însă
+recuperată.
 
 \subsection{Securitatea (S4)}
 Pe lângă teste, construcția de producție a fost verificată direct. Din 12 autentificări consecutive, primele 10 au
@@ -75,7 +80,8 @@ efect asupra scenariilor.
     \textbf{Decizie} & \textbf{Câștig} & \textbf{Cost} \\ \hline
     Un singur proces & Tranzacții locale, operare simplă & Un singur punct de defectare \\ \hline
     Blocarea rândului licitației & Oferte corecte, ușor de demonstrat & Ofertele pentru aceeași mașină așteaptă pe rând \\ \hline
-    Magistrală în memorie & Fără infrastructură, latență mică & Evenimentele se pot pierde la o cădere \\ \hline
+    Magistrală în memorie & Fără infrastructură, latență mică & Evenimentele se pot pierde la o cădere; cele critice cer
+      verificări periodice \\ \hline
     Sesiuni în baza de date & Anulare imediată & O interogare la fiecare cerere autentificată \\ \hline
     Citirea tabelelor altor module & Ecrane rapide, fără date duplicate & Schema devine comună și îngreunează separarea \\ \hline
     Conversia valutei în browser & Ofertele live nu cer calcule pe server & Aceeași regulă, scrisă în Go și în TypeScript \\ \hline
@@ -95,15 +101,16 @@ autorului, pe scara ridicat (R), mediu (M), scăzut (S).
     \hline
     \textbf{Risc} & \textbf{Prob.} & \textbf{Impact} & \textbf{Măsură} \\ \hline
     Pierderea datelor, în lipsa copiilor de siguranță & M & R & Copii externe, obligatorii înaintea lansării. \\ \hline
-    Anunț aprobat fără licitație, după pierderea evenimentului & S & R & Crearea licitației în tranzacția aprobării sau o
-      verificare periodică. \\ \hline
     Căderea procesului în ultimele minute ale unei licitații & S & R & Termenele se recuperează, dar în acest timp nu se
       poate licita; prelungirea manuală ar fi utilă. \\ \hline
     Încărcare mai mare decât cea presupusă & M & M & Test de încărcare și metrici înaintea lansării. \\ \hline
     Diferențe între furnizorii reali și cei simulați & R & M & Adaptoare izolate și teste comune tuturor
       furnizorilor. \\ \hline
     Slăbirea limitelor dintre module & M & M & Revizuirea codului; o verificare automată a importurilor. \\ \hline
-    Curs valutar fix la filtrarea după preț & R & S & Trecerea la cursul oficial, cu recalcularea prețurilor. \\ \hline
+    Notificare pierdută la o cădere a procesului & S & S & Acceptat; evenimentele critice sunt refăcute. Un \textit{outbox}
+      tranzacțional, dacă numărul lor crește. \\ \hline
+    Cumpărător blocat din greșeală după o renunțare & S & M & Blocarea poate fi ridicată doar din baza de date; un ecran
+      pentru moderatori. \\ \hline
   \end{tabular}
 \end{table}
 
@@ -138,8 +145,14 @@ Tabelul~\ref{tbl:adr-sumar} le enumeră pe toate; toate sunt acceptate.
   0013 & Serverul Go livrează aplicația web și metadatele paginilor. & Vizibilitate în căutare, fără SSR \\ \hline
   0014 & Administrarea citește date și înregistrează evenimentele. & Trasabilitate \\ \hline
   0015 & Construcția de producție rulează local, fără instalare publică. & Cost redus, topologie verificabilă \\ \hline
-  0016 & Stilul general este monolitul modular orientat pe evenimente. & Cadrul tuturor celorlalte decizii \\ \hline
+  0016 & Efectele evenimentelor critice pierdute sunt găsite în baza de date și refăcute. & Disponibilitate (S3) \\ \hline
+  0017 & Modulele împart o bază de date; fiecare tabel are un singur modul care scrie. & Consistență (S1), cu o cuplare
+    asumată \\ \hline
+  0018 & Comisionul este returnat când moderatorul închide tranzacția. & Corectitudine față de cumpărător \\ \hline
+  0019 & Cumpărătorul care renunță nu mai poate licita. & Oferte serioase \\ \hline
+  0020 & Serviciile transmit tranzacția ca valoare opacă. & Reguli testabile fără bază de date \\ \hline
+  0021 & Stilul general este monolitul modular orientat pe evenimente. & Cadrul tuturor celorlalte decizii \\ \hline
 \end{longtable}
 
 Evaluarea arată că arhitectura asigură prioritatea principală, corectitudinea ofertelor. Limitele țin mai ales de operare:
-măsurători, copii de siguranță și recuperarea evenimentelor.
+măsurători, copii de siguranță și supraveghere.

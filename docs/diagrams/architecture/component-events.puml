@@ -43,8 +43,8 @@ p_admin ..> bus
 
 bus ..> s_user : UserRegistered, PasswordResetRequested
 bus ..> s_auction : ListingApproved
-bus ..> s_live : BidPlaced, AuctionExtended, AuctionEnded
-bus ..> s_notification : BidPlaced, AuctionWon, AuctionSold,\nReserveNotMet, SecondChanceOffered
+bus ..> s_live : AuctionStarted, BidPlaced, BidRetracted,\nAuctionExtended, AuctionEnded
+bus ..> s_notification : BidPlaced, AuctionWon, AuctionSold, AuctionUnsold,\nReserveNotMet, NegotiationOfferMade,\nSecondChanceOffered, SecondChanceAccepted
 bus ..> s_checkout : AuctionWon, BuyerBackedOut, AuctionUnsold
 bus ..> s_messaging : ReserveNotMet, AuctionWon, BuyerBackedOut,\nAuctionUnsold, DealOverdue, MessageSent
 bus ..> s_admin : *

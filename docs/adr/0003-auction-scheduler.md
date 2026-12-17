@@ -39,10 +39,10 @@ stores the bid in the same transaction (`PlaceFunc`). Advance takes the same loc
 and the end run one after the other: if the bid locks first, the end sees the moved `EndsAt`;
 if the end locks first, the bid finds the auction ended. `BidPlaced` stays an event for the ws
 hub and audit, not for anti-sniping. The high bid is read while the lock is held (`Outcomes`
-port, implemented by `bidding.Store`), so no bid can slip in between the read and
+port, implemented by `bidding.PostgresRepository`), so no bid can slip in between the read and
 the end.
 
-**Reserve**: `End` decides whether the reserve was met (`HighBid ≥ Details.Reserve`, met
+**Reserve**: `End` decides whether the reserve was met (it asks the listing's `Details.Terms`, met
 whenever there is no reserve), and `Settle` follows right after, in the same transaction. The
 reserve amount is read from `listings.reserve_minor` together with the locked row and never
 leaves the module; events carry only `ReserveMet`.

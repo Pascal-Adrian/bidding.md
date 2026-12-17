@@ -1,8 +1,9 @@
 @startuml checkout
 ' Completing a sale, as decisions. Code: internal/checkout/facade.go, handler.go (writeError).
 ' Sized for an A4 page. Left out: 403 not_buyer / 404 for a stranger, 409 for a cancelled order,
-' 422 for an unknown provider, 503 without exchange rates, and the refund of a charge paid
-' after the order was cancelled (refundCancelled).
+' 422 for an unknown provider, 503 without exchange rates, the refund of a charge paid
+' after the order was cancelled (refundCancelled), and the refund of the fee when a moderator closes
+' the deal (refund.go, ADR 0018).
 skinparam shadowing false
 skinparam defaultFontSize 13
 skinparam ConditionEndStyle hline

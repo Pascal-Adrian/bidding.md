@@ -3,7 +3,8 @@
 ' Proxy pattern in bidding.md: backend/internal/platform/money/cache.go (Proxy),
 ' money/exchange.go (Subject), money/bnm/adapter.go (RealSubject).
 ' Roles: Subject = money.RateProvider, RealSubject = bnm.Adapter, Proxy = money.CachedRates
-' (caching proxy), Clients = money.Converter and money.RatesHandler (GET /api/rates).
+' (caching proxy), Clients = money.Converter, money.RatesHandler (GET /api/rates) and
+' catalog.RatesJob (refreshes the stored EUR prices).
 ' Go → UML: interface → «interface», struct → class, func field → operation,
 ' field of another struct type → association.
 skinparam classAttributeIconSize 0
@@ -19,6 +20,7 @@ class "money.Converter" as Converter <<Client>> {
   +Convert(ctx, m Money, to Currency) (Money, error)
 }
 class "money.RatesHandler" as RatesHandler <<Client, func>>
+class "catalog.RatesJob" as RatesJob <<Client>>
 interface "money.RateProvider" as Subject <<interface, Subject>> {
   +Latest(ctx) (ExchangeRates, error)
 }
@@ -39,6 +41,7 @@ class "bnm.Adapter" as Real <<RealSubject>> {
 
 Converter --> Subject
 RatesHandler --> Subject
+RatesJob --> Subject
 Subject <|.. Proxy
 Subject <|.. Real
 Proxy --> Subject : upstream

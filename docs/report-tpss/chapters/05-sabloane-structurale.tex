@@ -266,7 +266,7 @@ Tabelul~\ref{tbl:facade} arată subsistemele pe care le coordonează.
     Subsistem & \texttt{checkout.PostgresRepository} & Comenzi, liste de pași, contacte \\ \hline
     Subsistem & \texttt{catalog.Service} & Comisionul, după categorie \\ \hline
     Subsistem & \texttt{money.Converter} & Conversia în EUR și în lei \\ \hline
-    Subsistem & \texttt{payment.Providers} & Încasarea și verificarea plății \\ \hline
+    Subsistem & \texttt{payment.Providers} & Încasarea, verificarea și returnarea plății \\ \hline
     Subsistem & \texttt{auction.Service} & Trecerea licitației în starea vândută \\ \hline
     Client & \texttt{checkout.Handler}, \texttt{Subscribe} & Apelează doar fațada \\ \hline
   \end{tabular}
@@ -446,7 +446,7 @@ Rolurile sunt prezentate în tabelul~\ref{tbl:proxy}.
     Subject & Interfața \texttt{money.RateProvider} \\ \hline
     RealSubject & \texttt{bnm.Adapter}: apelul lent, care poate eșua \\ \hline
     Proxy & \texttt{money.CachedRates} \\ \hline
-    Client & \texttt{money.Converter}, \texttt{money.RatesHandler} \\ \hline
+    Client & \texttt{money.Converter}, \texttt{money.RatesHandler}, \texttt{catalog.RatesJob} \\ \hline
   \end{tabular}
 \end{table}
 
@@ -516,6 +516,6 @@ Alternativele respinse au fost:
   \item \textbf{memoria cache în fiecare client}: ar repeta logica, iar clienții ar putea folosi cursuri diferite;
   \item \textbf{Decorator}: are aceeași structură, dar alt scop; aici nu se adaugă informații, ci se controlează accesul la un
     serviciu lent;
-  \item \textbf{actualizarea periodică în fundal}: ar apela BNM și când nu există vizitatori și ar avea nevoie de aceleași
-    reguli pentru erori.
+  \item \textbf{doar o actualizare periodică în fundal}: ar avea nevoie de aceleași reguli pentru erori. Sarcina
+    \texttt{RatesJob}, care reînnoiește prețurile salvate, există, dar cere cursul tot prin proxy.
 \end{itemize}

@@ -1,4 +1,4 @@
-% Decisions: docs/adr/ (the style itself: ADR 0016).
+% Decisions: docs/adr/ (the style itself: ADR 0021).
 \chapter{STILURI ARHITECTURALE ANALIZATE ȘI ALEGEREA}
 \label{ch:stiluri}
 
@@ -71,7 +71,7 @@ stratificat egalează varianta modulară la consistență și la cost, însă pi
 Utilizabilitatea nu diferențiază stilurile, fiindcă depinde de aplicația web.
 
 \section{Decizia}
-A fost ales \textbf{monolitul modular orientat pe evenimente} (ADR 0016), din patru motive:
+A fost ales \textbf{monolitul modular orientat pe evenimente} (ADR 0021), din patru motive:
 \begin{enumerate}
   \item \textbf{corectitudinea ofertelor este locală}: oferta, jurnalul și prelungirea licitației se scriu
     într-o singură tranzacție, protejată de blocarea unui rând, fără protocoale distribuite;
@@ -103,6 +103,10 @@ deciziile din tabelul~\ref{tbl:adr-stil}.
     ADR 0014 & Jurnalul de administrare primește toate evenimentele. & Un modul nou, adăugat fără
       modificarea celor care publică. \\ \hline
     ADR 0015 & Instalare în containere, pe o singură mașină. & Cost de operare redus. \\ \hline
+    ADR 0016 & Efectele evenimentelor pierdute sunt refăcute din baza de date. & Compensează livrarea cel mult o
+      dată. \\ \hline
+    ADR 0017 & Modulele împart o bază de date, dar fiecare tabel are un singur modul care scrie. & Permite tranzacția
+      comună a ofertei. \\ \hline
   \end{tabular}
 \end{table}
 
@@ -118,7 +122,7 @@ Alegerea are și costuri, asumate pentru MVP:
   \item o defecțiune a procesului oprește întreaga platformă, iar o repornire înseamnă o scurtă
     întrerupere;
   \item evenimentele aflate în memorie se pierd la o cădere, de aceea starea importantă este scrisă în baza de
-    date înainte de publicare;
+    date înainte de publicare, iar efectele evenimentelor critice sunt refăcute prin verificări periodice (ADR 0016);
   \item conexiunile WebSocket și limitele de frecvență sunt păstrate în memorie, deci o a doua instanță nu
     poate fi adăugată fără modificări;
   \item separarea modulelor este verificată prin revizuirea codului, nu impusă de rețea.

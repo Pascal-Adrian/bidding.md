@@ -102,7 +102,8 @@ folosi o replică (ADR 0001). Arhitectura nu se schimbă.
 Pentru mai multe instanțe, starea locală trebuie mutată în servicii comune: fotografiile într-un spațiu compatibil S3, prin
 aceeași interfață \texttt{Storage}, iar contoarele de frecvență într-un depozit partajat. Ofertele nu necesită modificări,
 deoarece corectitudinea lor depinde de blocarea rândului din baza de date, nu de memoria procesului. Și planificatorul
-poate rula în mai multe instanțe fără erori, dar ar repeta inutil aceleași verificări.
+poate rula în mai multe instanțe fără erori, dar ar repeta inutil aceleași verificări, iar un câștig al cărui eveniment s-a
+pierdut ar putea fi anunțat de două ori.
 
 \subsection{Pasul 3: NATS}
 Cu mai multe instanțe, o ofertă primită de una trebuie să ajungă la privitorii conectați la celelalte. Magistrala din

@@ -1,7 +1,7 @@
 @startuml command
 ' Sized for an A4 page; details are in docs/patterns.md.
 ' Command pattern — bid commands (backend/internal/bidding/command.go, service.go).
-' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, Receiver = Book (+ Store),
+' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, BuyNow, Receiver = Book,
 ' Invoker = Service.Execute, history = Record rows in bid_commands, replayed by Service.Replay.
 ' Go → UML: interface → «interface», struct → class, func field → operation.
 skinparam shadowing false
@@ -32,6 +32,10 @@ class "RetractBid" as R <<ConcreteCommand>> {
   +BidderID string
   +BidID string
 }
+class "BuyNow" as N <<ConcreteCommand>> {
+  +Auction string
+  +Buyer Bidder
+}
 class "Book" as B <<Receiver>> {
   +Bids []Bid
   +High() (Bid, bool)
@@ -44,17 +48,20 @@ class "Record" as Rec <<logged in bid_commands>> {
   +At time.Time
   -apply(b *Book) error
 }
-class "Store" as St <<Receiver>> {
+interface "Repository" as St <<interface>> {
+  +LockedSheet(ctx, tx, auctionID) (Sheet, error)
+  +Save(ctx, tx, rec Record) error
   +Records(ctx, auctionID) ([]Record, error)
-  +Book(ctx, auctionID) (*Book, error)
 }
 Client -right-> Svc
 Svc -right-> C : runs
 C <|.. P
 C <|.. R
+C <|.. N
 Svc --> St : saves
 P ..> Rec : returns
 R ..> Rec : returns
+N ..> Rec : returns
 Rec .right.> B : apply
 St .right.> Rec
 @enduml

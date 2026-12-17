@@ -1,5 +1,5 @@
-% Results obtained on 14.12.2026: go test -race ./... on a fresh database, pnpm run test,
-% make test-e2e, make test-e2e-stack. Screenshots: the Go server with the app built from this
+% Results obtained on 17.12.2026: go test -race ./... on a fresh database, pnpm run test,
+% make test-e2e-stack (make test-e2e: 14.12.2026). Screenshots (14.12.2026): the Go server with the app built from this
 % commit and the demo data of backend/cmd/seed, in a temporary database.
 \chapter{TESTARE ȘI DEMONSTRAȚIE}
 \label{ch:testare}
@@ -10,16 +10,16 @@ Capitolul arată cum sunt verificate șabloanele: întâi separat, apoi împreun
 final, aplicația este prezentată în funcțiune, pe telefon, tabletă și calculator.
 
 \section{Niveluri de testare}
-Testele sunt împărțite pe patru niveluri, prezentate în tabelul~\ref{tbl:niveluri-testare}. Rezultatele au fost obținute la
-14 decembrie 2026, pe o singură mașină; toate testele au trecut.
+Testele sunt împărțite pe patru niveluri, prezentate în tabelul~\ref{tbl:niveluri-testare}. Toate testele au trecut la
+17 decembrie 2026, pe o singură mașină; testul paginii principale a fost rulat ultima dată la 14 decembrie.
 
 \begin{table}[H]
   \caption{Nivelurile de testare}\label{tbl:niveluri-testare}
   \begin{tabular}{|>{\RaggedRight\arraybackslash}p{3.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.2cm+4.6cm}}|>{\RaggedRight\arraybackslash}p{4.6cm}|}
     \hline
     \textbf{Nivel} & \textbf{Ce verifică} & \textbf{Rezultat} \\ \hline
-    Server & Șabloanele, regulile de domeniu și accesul la o bază PostgreSQL reală & 349 de funcții de test \\ \hline
-    Interfață & Componentele și logica din browser, cu API simulat (Vitest) & 255 de teste, în 43 de fișiere \\ \hline
+    Server & Șabloanele, regulile de domeniu și accesul la o bază PostgreSQL reală & 368 de funcții de test \\ \hline
+    Interfață & Componentele și logica din browser, cu API simulat (Vitest) & 270 de teste, în 44 de fișiere \\ \hline
     Pagina principală & Încărcarea în browser, cu API simulat (Playwright) & Telefon și calculator \\ \hline
     Fluxul complet & Aplicația construită, serverul Go și baza de date (Playwright) & Telefon și calculator \\ \hline
   \end{tabular}
@@ -45,7 +45,7 @@ capitolele~\ref{ch:creationale}--\ref{ch:comportamentale}.
   \textbf{Șablon} & \textbf{Test} & \textbf{Ce demonstrează} \\ \hline
 \endhead
   Factory Method & \path{TestNewListingPicksTheFactory} & Tipul cerut decide obiectul concret. \\ \hline
-  Abstract Factory & \path{TestFamiliesDoNotMix} & Obiectele unor furnizori diferiți nu pot fi combinate. \\ \hline
+  Abstract Factory & \path{TestFamiliesDoNotMix} & Obiectele de la furnizori diferiți nu pot fi combinate. \\ \hline
   Builder & \path{TestBuildCollectsAllErrors} & Toate greșelile sunt raportate odată, la construire. \\ \hline
   Prototype & \path{TestCloneForRelist} & Modificarea clonei nu schimbă originalul. \\ \hline
   Adapter & \path{TestAdapterDecode} & Datele furnizorului sunt traduse în tipurile proiectului. \\ \hline
@@ -123,12 +123,13 @@ rândului, într-o copie a codului din care a fost eliminată doar clauza \textt
     \hline
     \textbf{Test} & \textbf{Cu blocare} & \textbf{Fără blocare} \\ \hline
     Două oferte identice & 30 reușite & 30 eșuate \\ \hline
-    Cincizeci de oferte & 30 reușite & 30 eșuate \\ \hline
+    Cincizeci de oferte & 30 reușite & 29 eșuate, una reușită \\ \hline
   \end{tabular}
 \end{table}
 
-Fără blocare, ambele oferte identice sunt acceptate. Testele depind deci de mecanismul pe care îl verifică. Cu
-blocare, numărul ofertelor acceptate din cele 50 a variat între 1 și 12, în funcție de ordinea sosirii, dar regulile au fost
+Fără blocare, ambele oferte identice sunt acceptate de fiecare dată. Testul cu 50 de oferte a trecut o singură dată, din
+întâmplare, ceea ce arată de ce este util și testul care forțează suprapunerea. Cu
+blocare, numărul ofertelor acceptate din cele 50 a variat între 1 și 16, în funcție de ordinea sosirii, dar regulile au fost
 respectate de fiecare dată. Testul verifică corectitudinea, nu viteza: nu a fost efectuat un test de încărcare.
 
 \section{Testul complet în browser}
