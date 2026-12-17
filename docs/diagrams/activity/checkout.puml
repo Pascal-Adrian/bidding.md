@@ -1,75 +1,52 @@
 @startuml checkout
-' Completing a sale, as decisions: each refusal and its HTTP answer.
-' Code: internal/checkout/facade.go, internal/checkout/handler.go (writeError).
+' Completing a sale, as decisions. Code: internal/checkout/facade.go, handler.go (writeError).
+' Sized for an A4 page. Left out: 403 not_buyer / 404 for a stranger, 409 for a cancelled order,
+' 422 for an unknown provider, 503 without exchange rates, the refund of a charge paid
+' after the order was cancelled (refundCancelled), and the refund of the fee when a moderator closes
+' the deal (refund.go, ADR 0018).
 skinparam shadowing false
-title Checkout — from AuctionWon to Sold
+skinparam defaultFontSize 13
+skinparam ConditionEndStyle hline
 
 start
-:AuctionWon;
-:create the order (one per auction)\nstatus awaiting_fee, fee unpaid;
-
-partition "Buyer fee (POST /orders/{id}/fee)" {
+:AuctionWon → create the order (awaiting_fee);
+partition "Buyer fee" {
   repeat
-    if (caller is the buyer?) then (no)
-      :403 not_buyer\n(404 for a stranger);
-      stop
-    endif
-    if (fee paid?) then (yes)
+    if (already paid?) then (yes)
       :409 fee_already_paid;
       stop
-    endif
-    if (charge pending and < 30 min old?) then (yes)
+    elseif (pending, under 30 min old?) then (yes)
       :return the same charge;
     else (no)
-      if (provider known?) then (no)
-        :422 validation_failed;
-        stop
-      endif
-      if (exchange rates available?) then (no)
-        :503 rates_unavailable;
-        stop
-      endif
-      :fee = category Strategy (price in EUR);
-      :Charge in EUR;
-      if (provider takes EUR?) then (no)
-        :convert the fee to MDL\nand charge again;
-      endif
+      :fee = category Strategy, in EUR;
+      :charge in EUR, or in MDL when
+      the provider takes only lei;
       :store the pending charge;
     endif
-    :buyer pays at the provider;
-    :webhook: verify signature;
-    if (valid?) then (no)
+    :the buyer pays at the provider;
+    :signed webhook;
+    if (bad signature?) then (yes)
       :400 invalid_webhook;
       stop
-    endif
-    if (known pending charge,\nsame order and amount?) then (no)
-      :204, ignored (logged);
+    elseif (an older, replaced charge?) then (yes)
+      :settle the fee with it,
+      or refund it if already paid;
+      stop
+    elseif (wrong order or amount?) then (yes)
+      :204, logged and ignored;
       stop
     endif
-  repeat while (paid?) is (no: fee failed)
-  ->yes;
-  :status in_progress\ncontacts shown to both;
+  repeat while (paid?) is (no) not (yes)
+  :in_progress: contacts shown to both;
 }
-
-partition "Each party (PUT steps, POST confirm)" {
-  repeat
-    :tick or clear step 1–4;
-  repeat while (all four done?) is (no)
-  ->yes;
-  :confirm (step 5);
+partition "Each party" {
+  :tick steps 1–4, then confirm;
 }
-
 if (both confirmed?) then (no)
   :wait for the other party;
-  note right: they see otherStepsDone\nand otherConfirmed
   stop
-else (yes)
-  :auction.Sell → Sold\n(AuctionSold);
-  if (sold?) then (no)
-    :error; confirmations kept,\nconfirming again retries;
-    stop
-  endif
-  :order completed;
 endif
+:auction.Sell → Sold, AuctionSold;
+:order completed;
 stop
 @enduml

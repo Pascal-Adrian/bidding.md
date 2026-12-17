@@ -1,0 +1,39 @@
+@startuml c4-container
+' C4 level 2 — containers of bidding.md (docs/architecture.md §1, §7, §9; ADR 0006, 0013, 0015).
+' The production build (docker-compose.prod.yml). In development Vite serves the SPA and
+' proxies /api, /ws and /media to the backend instead of Caddy.
+!include <C4/C4_Container>
+
+LAYOUT_TOP_DOWN()
+skinparam defaultFontName Helvetica
+
+title Containers — auto.bidding.md (production build)
+
+Person(user, "Visitor, buyer, seller, moderator", "Phone, tablet or desktop browser")
+
+System_Boundary(platform, "bidding.md") {
+  Container(spa, "Web app (apps/auto)", "React 19, RTK Query, Tailwind v4", "SPA running in the browser: search, live bidding, sell form, deals, moderation")
+  Container(caddy, "Reverse proxy", "Caddy 2", "The only published port; forwards every path, sets X-Forwarded-For; TLS once deployed")
+  Container(api, "Backend (cmd/api)", "Go modular monolith, chi", "REST API, WebSocket hub, in-process event bus, auction scheduler; serves the built SPA with meta tags per auction")
+  Container(migrate, "Migrations (cmd/migrate)", "Go, goose", "One-shot: applies the embedded migrations before the backend starts")
+  ContainerDb(db, "Database", "PostgreSQL 16", "Accounts, listings, auctions, bids and their command log, orders, deal threads, notifications, event log")
+  ContainerDb(media, "Photo storage", "Local disk volume", "Cleaned listing and profile photos, behind storage.Storage")
+}
+
+System_Ext(bnm, "BNM exchange rates", "XML")
+System_Ext(smtp, "SMTP relay", "Mailpit today")
+System_Ext(mocks, "Payment, SMS, VIN providers", "Mock clients inside the backend")
+
+Rel(user, spa, "Uses")
+Rel(user, caddy, "Loads the app", "HTTP(S)")
+Rel(spa, caddy, "/api: JSON, session cookie\n/ws: live bids, deal messages\n/media: photos", "HTTP(S), WebSocket")
+Rel(caddy, api, "Forwards every path", "HTTP :8080")
+Rel(api, db, "Reads and writes", "pgx, SQL (sqlc)")
+Rel(migrate, db, "Creates and changes tables", "SQL")
+Rel(api, media, "Stores and serves photos", "files")
+Rel(api, bnm, "Rates, cached 1 h", "HTTPS, XML")
+Rel(api, smtp, "Codes", "SMTP")
+Rel(api, mocks, "Through ports and adapters", "in process")
+
+SHOW_LEGEND()
+@enduml

@@ -5,7 +5,7 @@ skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
 
-title search — read side (GET /api/search, GET /api/auctions/{id})
+title search — read side (GET /api/search, /api/auctions/{id}, /api/me/bids, cars, watchlist)
 
 package search {
   enum Status <<string>> {
@@ -24,6 +24,7 @@ package search {
     mileage_asc
   }
   class Filters {
+    +Words []string
     +Make, Model, Sector string
     +YearMin, YearMax, MileageMax int
     +PriceMinEUR, PriceMaxEUR int64
@@ -32,6 +33,8 @@ package search {
     +Status Status
     +Sort Sort
     +Page, PageSize int
+    +ViewerID string
+    +WatchedOnly bool
   }
   class Card {
     +ID, AuctionID, Type, Title, Highlights string
@@ -42,7 +45,7 @@ package search {
     +Price int64
     +Currency string
     +PriceEUR int64
-    +PriceIsBid, NoReserve bool
+    +PriceIsBid, NoReserve, Watched bool
   }
   class Results {
     +Cards []Card
@@ -92,6 +95,23 @@ package search {
     +MyCars(ctx, sellerID string) ([]MyCar, error)
     +PublicAuctions(ctx, limit int) ([]PublicAuction, error)
   }
+  class MyBid {
+    +AuctionID, ListingID, Title, Highlights string
+    +PhotoKey, PhotoURL, State, Currency string
+    +Status BidStatus
+    +StartsAt, EndsAt, LastBidAt time.Time
+    +MyBid, HighBid, Price int64
+  }
+  class MyCar {
+    +ListingID, AuctionID, Title, Highlights string
+    +PhotoKey, PhotoURL, AuctionState, Currency string
+    +RejectionReason string
+    +Status CarStatus
+    +StartsAt, EndsAt *time.Time
+    +StartPrice, HighBid, Price int64
+    +BidCount int
+    +CreatedAt time.Time
+  }
   class PublicAuction {
     +ID string
     +UpdatedAt time.Time
@@ -113,6 +133,9 @@ package search {
     -logger *slog.Logger
     +Search(w, r)
     +Auction(w, r)
+    +Watchlist(w, r)
+    +MyBids(w, r)
+    +MyCars(w, r)
   }
 }
 
@@ -132,7 +155,7 @@ note bottom of PostgresRepository
   read-only queries (db/queries/search.sql) over
   catalog: listings, listing_photos
   vehicle: cars · auction: auctions
-  bidding: bids · user: users (verification)
+  bidding: bids · user: users, watchlist
 end note
 
 Filters --> Status
@@ -147,6 +170,9 @@ PostgresRepository ..> SearchListingsRow
 PostgresRepository ..> Card : builds
 PostgresRepository ..> GetAuctionViewRow
 PostgresRepository ..> AuctionView : builds
+PostgresRepository ..> MyBid : builds
+PostgresRepository ..> MyCar : builds
+PostgresRepository ..> PublicAuction : builds (sitemap.xml)
 AuctionView --> Phase
 AuctionView *-- CarSpecs
 AuctionView *-- Photo

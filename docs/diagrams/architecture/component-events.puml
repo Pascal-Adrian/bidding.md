@@ -1,0 +1,51 @@
+@startuml component-events
+' Who publishes and who subscribes on the event bus (docs/architecture.md §4). Only
+' subscriptions that exist in the code; the synchronous calls are in component.puml.
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam defaultFontSize 15
+skinparam nodesep 14
+skinparam ranksep 110
+left to right direction
+
+title Domain events between modules
+
+package "Publishers" {
+  [user] as p_user
+  [catalog] as p_catalog
+  [bidding] as p_bidding
+  [auction] as p_auction
+  [checkout] as p_checkout
+  [messaging] as p_messaging
+  [admin] as p_admin
+}
+
+component "platform/eventbus\none queue + one goroutine\nper subscription" as bus
+
+package "Subscribers" {
+  [user\nverification and reset codes] as s_user
+  [auction\ncreates the auction] as s_auction
+  [live\nprice and countdown → /ws] as s_live
+  [notification\nin-app notifications] as s_notification
+  [checkout\norders] as s_checkout
+  [messaging\ndeal threads] as s_messaging
+  [admin\nevent log (every event)] as s_admin
+}
+
+p_user ..> bus
+p_catalog ..> bus
+p_bidding ..> bus
+p_auction ..> bus
+p_checkout ..> bus
+p_messaging ..> bus
+p_admin ..> bus
+
+bus ..> s_user : UserRegistered, PasswordResetRequested
+bus ..> s_auction : ListingApproved
+bus ..> s_live : AuctionStarted, BidPlaced, BidRetracted,\nAuctionExtended, AuctionEnded
+bus ..> s_notification : BidPlaced, AuctionWon, AuctionSold, AuctionUnsold,\nReserveNotMet, NegotiationOfferMade,\nSecondChanceOffered, SecondChanceAccepted
+bus ..> s_checkout : AuctionWon, BuyerBackedOut, AuctionUnsold
+bus ..> s_messaging : ReserveNotMet, AuctionWon, BuyerBackedOut,\nAuctionUnsold, DealOverdue, MessageSent
+bus ..> s_admin : *
+@enduml

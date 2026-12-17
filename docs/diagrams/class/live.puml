@@ -1,0 +1,93 @@
+@startuml live
+' Class diagram of backend/internal/live and the WebSocket hub it feeds
+' (backend/internal/platform/ws). ADR 0006.
+' Go → UML: struct → class, interface → «interface», func field → operation, func → «func».
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+hide empty members
+
+title live — auction events pushed to browsers (GET /ws)
+
+package live {
+  class "Subscribe(sub, b Broadcaster)" as Subscribe <<func>> {
+    AuctionStarted, BidPlaced, BidRetracted,
+    AuctionExtended, AuctionEnded
+    → Broadcast(AuctionTopic(id), message)
+  }
+  class "AllowTopic(ctx, topic) bool" as AllowTopic <<func>> {
+    "auction:<uuid>", lower case; public
+  }
+  interface Broadcaster <<interface>> {
+    +Broadcast(topic string, msg any) error
+  }
+  class BidPlacedMessage {
+    +Type, AuctionID, BidID, Currency string
+    +Amount int64
+    +PlacedAt, EndsAt time.Time
+  }
+  class AuctionStartedMessage {
+    +Type, AuctionID string
+    +EndsAt time.Time
+  }
+  class BidRetractedMessage {
+    +Type, AuctionID, BidID string
+    +RetractedAt time.Time
+  }
+  class AuctionExtendedMessage {
+    +Type, AuctionID string
+    +EndsAt time.Time
+  }
+  class AuctionEndedMessage {
+    +Type, AuctionID, Currency string
+    +EndedAt time.Time
+    +HighBid *int64
+    +ReserveMet, BoughtNow bool
+  }
+}
+
+package ws {
+  class Hub {
+    -topics map[string]map[*client]struct{}
+    +ServeHTTP(w, r)
+    +Broadcast(topic string, msg any) error
+    +Shutdown(ctx) error
+  }
+  class Options {
+    +AllowTopic(ctx, topic string) bool
+    +KeepOpen(ctx) bool
+    +OriginPatterns []string
+  }
+  class client {
+    -send chan []byte
+    -topics map[string]struct{}
+  }
+}
+
+class "bidding.BidPlaced" as BidPlaced <<event>>
+class "auction.AuctionStarted" as Started <<event>>
+class "bidding.BidRetracted" as Retracted <<event>>
+class "auction.AuctionExtended" as Extended <<event>>
+class "auction.AuctionEnded" as Ended <<event>>
+
+Subscribe ..> BidPlaced
+Subscribe ..> Started
+Subscribe ..> Retracted
+Subscribe ..> Extended
+Subscribe ..> Ended
+Subscribe ..> Broadcaster
+Subscribe ..> BidPlacedMessage : builds
+Subscribe ..> AuctionStartedMessage : builds
+Subscribe ..> BidRetractedMessage : builds
+Subscribe ..> AuctionExtendedMessage : builds
+Subscribe ..> AuctionEndedMessage : builds
+Hub ..|> Broadcaster
+Hub --> Options
+Hub o-- "*" client
+Options ..> AllowTopic : cmd/api combines it with\nmessaging.Service.AllowTopic
+
+note bottom of Hub
+  every 30 s: ping, KeepOpen (is the session
+  still valid?) and AllowTopic for each topic;
+  a full send queue disconnects the client
+end note
+@enduml

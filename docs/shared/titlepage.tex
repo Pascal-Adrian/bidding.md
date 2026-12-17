@@ -1,38 +1,38 @@
-% Title page shared by both reports. Loaded by preamble.tex.
-% Usage: \paginatitlu{<course name>}{<report title>}
-%   \paginatitlu{Arhitectura sistemelor software}{Arhitectura platformei bidding.md}
-\newcommand{\universitate}{[Universitatea]}
-\newcommand{\facultate}{[Facultatea]}
-\newcommand{\departament}{[Departamentul]}
+% Title page shared by both reports. Loaded by preamble.tex. The UTM template leaves the
+% title page out of its sources, so this one only follows its fonts and margins.
+% Usage, after \utmfrontmatter: \paginatitlu{<course name>}{<report title>}
+% Fill in the values in [brackets].
+\newcommand{\universitate}{Universitatea Tehnică a Moldovei}
+\newcommand{\facultate}{Facultatea Calculatoare, Informatică și Microelectronică}
+\newcommand{\departament}{Departamentul Informatica și Ingineria Software}
 \newcommand{\autor}{Adrian Pascal}
-\newcommand{\grupa}{[Grupa]}
-\newcommand{\coordonator}{[Coordonator]}
+\newcommand{\grupa}{TI-261M}
+\newcommand{\coordonator}{asist. univ. Astafi Valentina}
 \newcommand{\orasan}{Chișinău, 2026}
 
+% Not the titlepage environment: it would restart the page count, and the title page
+% counts towards the total.
 \newcommand{\paginatitlu}[2]{%
-  % No hyperref anchor here: the title page restarts page numbering, so its
-  % anchor would clash with page 1 of the contents.
-  \hypersetup{pageanchor=false}%
-  \begin{titlepage}
+  \begingroup
     \centering
-    {\large\scshape \universitate\par}
-    {\scshape \facultate\par}
-    {\scshape \departament\par}
-    \vspace{0.25\textheight}
-    {\Large RAPORT\par}
+    {\bfseries\MakeUppercase{\universitate}\par}
+    {\bfseries\facultate\par}
+    {\bfseries\departament\par}
+    \vspace*{0.25\textheight}
+    {\fontsize{16pt}{20pt}\selectfont\bfseries RAPORT\par}
     \vspace{0.5em}
-    {\large la disciplina \enquote{#1}\par}
+    {la disciplina \enquote{#1}\par}
     \vspace{1.5em}
-    {\LARGE\bfseries #2\par}
+    {\fontsize{16pt}{22pt}\selectfont\bfseries #2\par}
     \vfill
-    \begin{flushright}
-      \begin{tabular}{@{}ll@{}}
-        A realizat: & \autor, gr. \grupa \\
-        A verificat: & \coordonator \\
-      \end{tabular}
-    \end{flushright}
-    \vspace{2em}
+    % 12pt like the text (the class sets tables in 11pt)
+    \hfill\begin{minipage}{8cm}
+      \raggedright\setlength{\parindent}{0pt}%
+      A realizat: \autor, gr. \grupa\par
+      A verificat: \coordonator
+    \end{minipage}\par
+    \vspace{3em}
     {\orasan\par}
-  \end{titlepage}
-  \hypersetup{pageanchor=true}%
+  \endgroup
+  \clearpage
 }

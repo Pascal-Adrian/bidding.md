@@ -12,25 +12,31 @@ Every new module, event or external integration updates this file in the same co
 Online auction platform for the Moldovan market, cars first (`auto.bidding.md`), a general
 marketplace later (`bidding.md`).
 
-- **Style:** event-driven modular monolith. One Go backend; modules never import each other's
+- **Style:** event-driven modular monolith ([ADR 0021](adr/0021-event-driven-modular-monolith.md)). One Go backend; modules never import each other's
   internals. They react to each other through an in-process event bus
   (`internal/platform/eventbus`, behind an interface, so it can later be replaced by NATS) and call
   each other directly only through exported APIs and small interfaces (ports). They share one
   database, and a few transactions: each table is written only by its owner ([ADR 0017](adr/0017-shared-database-and-transactions.md)).
 - **Frontend:** one React 19 SPA (`web/apps/auto`) in a pnpm workspace, served by the Go backend,
-  which injects SEO meta tags for listing URLs ([§7.6](#76-serving-routing-on-the-server-and-seo)).
+  which writes each auction's title, description and Open Graph tags into the page
+  ([§7.6](#76-serving-routing-on-the-server-and-seo), [ADR 0013](adr/0013-spa-served-by-go-with-meta.md)).
 - **API contract:** `api/openapi.yaml` documents the HTTP API; no code generation on either side.
 - **Real time:** live bids, countdowns and auction ends pushed over a WebSocket (`GET /ws`,
   [§4.1](#41-real-time-updates-websocket), [ADR 0006](adr/0006-websocket-for-live-updates.md));
-  deal messages use the same socket, notifications over it are **planned**.
+  deal messages use the same socket. Notifications are polled once a minute (pushing them is **planned**).
 
-Diagrams: `diagrams/architecture/deployment.puml` (§9), `frontend-architecture.puml` (§7); to
-be added: `c4-context.puml`, `c4-container.puml`, `component.puml`.
+Diagrams (`diagrams/architecture/`, rendered by `make diagrams` into `figures/architecture/`):
+[`c4-context.puml`](diagrams/architecture/c4-context.puml) (users and external systems),
+[`c4-container.puml`](diagrams/architecture/c4-container.puml) (what runs where),
+[`component.puml`](diagrams/architecture/component.puml) (backend modules and their calls, §3),
+[`component-events.puml`](diagrams/architecture/component-events.puml) (who publishes and who subscribes, §4),
+[`deployment.puml`](diagrams/architecture/deployment.puml) (§9) and
+[`frontend-architecture.puml`](diagrams/architecture/frontend-architecture.puml) (§7).
 
 ## 2. Quality attributes
 
-_Stub._ Prioritised attributes and their scenarios (source, stimulus, artifact, environment,
-response, measure). Candidates:
+Attributes in priority order, each with one scenario. "Evidence" names what shows it today; a
+measure without a test or a run behind it is a **target**.
 
 | Attribute | Why it matters here |
 |---|---|
@@ -38,17 +44,34 @@ response, measure). Candidates:
 | Performance / latency | Live bids and countdowns must feel instant |
 | Availability | Auctions end at fixed times; downtime near the end is costly |
 | Security | Accounts, sessions, contact details shared after a sale |
-| Modifiability | Market app, NATS, S3 and payments are planned later |
+| Modifiability | Market app, NATS, S3 and real payment providers are planned later |
 | Usability | Mobile first (390 px), tablet and desktop |
+
+| Attribute | Source · stimulus | Artifact · environment | Response | Measure | Evidence |
+|---|---|---|---|---|---|
+| Consistency | 50 bids at once on one auction | `bidding` + `auction`, normal operation | Bids run one after another under the auction's row lock; a stale one is refused | Every accepted bid beats the previous one by the increment; bids, command log and replay agree | `TestFiftyConcurrentBidsStayConsistent` ([ADR 0005](adr/0005-bid-concurrency-row-lock.md)) |
+| Consistency | A bid in the last second, while the end timer fires | `auction`, normal operation | Whichever takes the lock first decides; a bid that got in moves the end by 2 minutes | Never a valid bid lost or accepted after the end | `TestBidAndEndAreSerialized` ([ADR 0003](adr/0003-auction-scheduler.md)) |
+| Performance | A bid is placed while others watch the page | `live`, `ws.Hub` | The new price is pushed to every subscribed browser | Target: visible in under 1 s; a slow browser never delays the others | `TestHub_SlowClientIsKicked`; no load test yet ([ADR 0006](adr/0006-websocket-for-live-updates.md)) |
+| Availability | The process restarts while auctions are running | `auction.Scheduler` | Deadlines are read again from Postgres; overdue starts and ends run at the first sweep | A missed deadline is handled at startup, not lost | `scheduler_test.go` (catch-up after downtime) |
+| Availability | BNM doesn't answer | `money.CachedRates` | Prices keep their conversion from the last good rates | Up to 72 h; then 503 and the price without conversion | [ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md) |
+| Security | A stranger asks for a deal's thread or contacts | `messaging`, `checkout` | Refused; contacts appear only to the two parties, after the fee is paid | 403 for anyone else; an open socket loses the topic within one ping (30 s) | `TestAllowTopic`, [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md), [ADR 0010](adr/0010-deal-messaging.md) |
+| Modifiability | A new module must react to bids | `eventbus` | It subscribes to `BidPlaced`; the publisher doesn't change | No edit in `bidding` | the admin event log was added this way ([ADR 0014](adr/0014-admin-read-side-and-event-log.md)) |
+| Modifiability | A real payment provider replaces a mock | `payment` | A new client (or family package) behind the same interfaces | No edit in `checkout` | `family_test.go` runs one client against every family |
+| Modifiability | The general marketplace needs listings that aren't cars | `catalog`, `bidding`, `auction` | A new module adds the category's own fields, as `vehicle` does; a category without its own bid increment or fee uses the fallback | No edit in `auction` or `bidding`; `search` and the sell form do need their own version | `catalog` and `auction` don't import `vehicle`; design review only, no second category exists ([ADR 0011](adr/0011-market-app-postponed.md)) |
+| Usability | A buyer bids from a phone | `apps/auto` at 390 px | BidBar and BidSheet, touch targets of at least 44 px | The whole sell → bid → win flow works on a phone and a desktop | `make test-e2e-stack` (both viewports) |
 
 ## 3. Module map
 
-Backend: `backend/` (Go). A business module typically has `domain.go`, `service.go`,
-`handler.go`, `repository.go`, `events.go` and tests.
+Backend: `backend/` (Go). A business module has `domain.go`, `service.go`, `handler.go`,
+`repository.go`, `events.go` and tests, as far as it needs them (`live` and `payment` have no tables).
+Diagram of the modules and their calls:
+[`diagrams/architecture/component.puml`](diagrams/architecture/component.puml); one class diagram
+per module in `diagrams/class/`.
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `cmd/api` | Entry point and wiring; chi router with `GET /api/health`, `/api/auth/*`, `GET /api/categories`, `GET /api/rates`, deals (`/api/auctions/{id}/deal/…`), deal messaging (`/api/threads/…`, `/api/admin/threads/…`), checkout (`GET /api/auctions/{id}/order`, `/api/orders/{id}/…`, `POST /api/payments/{provider}/webhook`; outside production also `POST /api/dev/payments/{provider}/{ref}/complete`, `devpay.go`), `GET /ws` (live updates and deal messages, no timeout; `user.Handler.OptionalAuth` so private topics know the caller); runs the auction scheduler and checkout's overdue job | implemented |
+| `cmd/api` | Entry point and wiring; chi router with `GET /api/health`, `/api/auth/*`, `/api/me/*` (account, sessions, my bids and cars, watchlist), `GET /api/categories`, `GET /api/rates`, `GET /api/search`, `GET /api/auctions/{id}`, bids (`/api/auctions/{id}/bids`), listings (`/api/listings/…`), `/api/notifications/…`, moderation (`/api/admin/listings/…`, `review-queue`, `deals`, `users`, `events`), deals (`/api/auctions/{id}/deal/…`), deal messaging (`/api/threads/…`, `/api/admin/threads/…`), checkout (`GET /api/auctions/{id}/order`, `/api/orders/{id}/…`, `POST /api/payments/{provider}/webhook`; outside production also `POST /api/dev/payments/{provider}/{ref}/complete`, `devpay.go`, and the test hooks in `dev.go`), `GET /ws` (live updates and deal messages, no timeout; `user.Handler.OptionalAuth` so private topics know the caller), `/media/*`, and with `WEB_DIR` set the SPA, `/sitemap.xml` and `/robots.txt` (`seo.go`); runs the auction scheduler and checkout's overdue job | implemented |
+| `cmd/migrate`, `cmd/seed` | `migrate`: applies the embedded goose migrations and exits (the production stack's one-shot container, [ADR 0015](adr/0015-production-setup-run-locally.md)); `seed`: demo accounts, listings and auctions for development (`make seed`), refuses to run in production | implemented |
 | `internal/platform/config` | `Config` from environment variables (`Load`, `LoadFrom`, `Validate`) | implemented |
 | `internal/platform/db` | pgx connection pool (`NewPool`); goose migrations from Go (`Migrate`, used by tests); sqlc code in `db/dbgen`; `Tx` and `Queries`, which wrap an open transaction as a `uow.Tx` and unwrap it | implemented |
 | `internal/platform/uow` | `Tx`: an open transaction as services see it, opaque, passed from one module's repository to another's ([ADR 0020](adr/0020-services-pass-an-opaque-unit-of-work.md)) | implemented |
@@ -58,11 +81,12 @@ Backend: `backend/` (Go). A business module typically has `domain.go`, `service.
 | `internal/platform/sms` | Text messages: `Sender` interface; `LogSender` mock (logs the message instead of sending it) until a provider is chosen; `Outbox` (development only) wraps a `Sender` and keeps the last message per number for `GET /api/dev/sms/latest` | implemented (mock only) |
 | `internal/platform/spa` | Serves the built SPA from this binary (`WEB_DIR`): its files (hashed `/assets/*` cached for a year), 404 for a missing file, and `index.html` for every page URL with the page's `<title>`, description, canonical link and Open Graph tags written into `<head>` (`html/template` escaping) from a `MetaFunc`; `ErrNotFound` → 404 + `noindex`. `WriteSitemap` (`encoding/xml`). `cmd/api/seo.go` adapts the search read side to it (auction pages, `/sitemap.xml`, `/robots.txt`); [ADR 0013](adr/0013-spa-served-by-go-with-meta.md) | implemented |
 | `internal/platform/mail` | Plain-text email: `Sender` interface, `SMTPSender` (`net/smtp`, STARTTLS when offered, context deadline, header-injection guard) | implemented |
-| `internal/platform/money` | `Money` value type: `int64` minor units + `Currency` (`EUR` default, `USD`, `MDL`); `ParseCurrency`, `Cmp` (refuses mixed currencies), `String`. Shared by catalog, and later bidding and auction; `Rates` interface (`ToEUR`) with `FixedRates` / `PlaceholderRates` (1 USD = 0.92 EUR, 1 EUR = 19.50 MDL; seed, tests and the fallback of the snapshot) and `SnapshotRates` (`snapshot.go`: the last official rates, read from memory; used by catalog and bidding, set by `catalog.RatesJob`). Exchange rates (`exchange.go`, `cache.go`, `handler.go`): `RateProvider` port (`Latest` → `ExchangeRates`: BNM's date + lei per unit of EUR, USD, MDL as exact fractions); `ExchangeRates.Convert` (any currency to any, through MDL, `math/big`, half away from zero) and `Display` (EUR to the cent + lei rounded half up to 100 lei); `Converter` (the helper over a `RateProvider`, implements `Rates`; `Convert` used by checkout); `CachedRates`, the caching Proxy (TTL from `RATES_TTL`, one fetch for concurrent misses, `ErrRatesUnavailable` when nothing usable, stale rates up to 72 h while the provider fails, retry at most once a minute); `RatesHandler` serves `GET /api/rates` (public, decimal strings, `Cache-Control: public, max-age=300`, 503 `rates_unavailable` when nothing usable is cached). `money/bnm`: the BNM Adapter ([ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md)) | implemented |
+| `internal/platform/money` | `Money` value type: `int64` minor units + `Currency` (`EUR` default, `USD`, `MDL`); `ParseCurrency`, `Cmp` (refuses mixed currencies), `String`. Shared by catalog, bidding, auction, checkout, payment and notification; `Rates` interface (`ToEUR`) with `FixedRates` / `PlaceholderRates` (1 USD = 0.92 EUR, 1 EUR = 19.50 MDL; seed, tests and the fallback of the snapshot) and `SnapshotRates` (`snapshot.go`: the last official rates, read from memory; used by catalog and bidding, set by `catalog.RatesJob`). Exchange rates (`exchange.go`, `cache.go`, `handler.go`): `RateProvider` port (`Latest` → `ExchangeRates`: BNM's date + lei per unit of EUR, USD, MDL as exact fractions); `ExchangeRates.Convert` (any currency to any, through MDL, `math/big`, half away from zero) and `Display` (EUR to the cent + lei rounded half up to 100 lei); `Converter` (the helper over a `RateProvider`, implements `Rates`; `Convert` used by checkout); `CachedRates`, the caching Proxy (TTL from `RATES_TTL`, one fetch for concurrent misses, `ErrRatesUnavailable` when nothing usable, stale rates up to 72 h while the provider fails, retry at most once a minute); `RatesHandler` serves `GET /api/rates` (public, decimal strings, `Cache-Control: public, max-age=300`, 503 `rates_unavailable` when nothing usable is cached). `money/bnm`: the BNM Adapter ([ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md)) | implemented |
 | `internal/platform/storage` | Uploaded files behind the `Storage` interface (`Put`, `Delete`, `URL`); `LocalDisk` writes under `MEDIA_DIR` (temp file + rename, keys can't leave the root) and serves files at `/media/*` (no directory listings, cached for a year). S3 later, same interface | implemented |
+| `internal/platform/imageproc` | Cleans uploaded photos (listing and profile photos): checks format and size before decoding (`check.go`), then decodes, turns upright and re-encodes, so no EXIF/GPS survives (`clean.go`); `CleanLimited` runs at most `MaxConcurrent` (2) at once (`limit.go`). See "Photo privacy" in §8 | implemented |
 | `internal/platform/ws` | WebSocket hub (`coder/websocket`): `Hub` serves `GET /ws` (outside `/api` and its timeouts; same-origin, plus `CORS_ALLOWED_ORIGINS`), browsers subscribe to topics with JSON messages, `Broadcast(topic, msg)` fans out through one queue per connection (a full queue disconnects the slow browser), ping every 30 s, `Shutdown` closes every socket with "going away". Knows nothing about auctions: the topic rule comes from `Options.AllowTopic` ; `Options.AllowTopic(ctx, topic)` gets the upgrade request's values (the caller's `auth.Identity`) and runs outside the hub's lock, so a module can check private topics against the database; `Options.KeepOpen(ctx)` is asked at every ping and closes a connection it refuses (1008 "session ended"): `cmd/api` closes logged-in sockets whose session ended (logout, suspension, expiry) through `auth.Recheck`; at every ping the hub also asks `AllowTopic` again for each subscribed topic (in its own goroutine, one recheck per connection at a time) and drops the ones now refused, telling the browser (`unsubscribed`, "access revoked"): a moderator whose admin role is revoked stops getting other users' thread messages | implemented |
 | `live` | Live auction updates (Observer subscriber, `live.go`): on `AuctionStarted`, `BidPlaced`, `BidRetracted`, `AuctionExtended`, `AuctionEnded` broadcasts a JSON message to `auction:<id>` through the `Broadcaster` port (`*ws.Hub`); one subscription for the five (`eventbus.OnAny`), so a socket gets them in publish order (not always commit order: a last-second `bid_placed` can follow `auction_ended`, whose `highBid` already includes it, so the client treats `auction_ended` as final and ignores a later `bid_placed` or `auction_extended` for that auction); `AllowTopic` lets anyone watch any auction (canonical lower-case UUID only, the form broadcasts use); messages carry no bidder IDs and never the reserve. Imports the event types of `bidding` and `auction` only | implemented |
-| `user` | Accounts, roles (`user`, `admin`), sessions; email + phone verification later. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Password reset endpoints `/api/auth/password-reset/send` and `/api/auth/password-reset`, limited per IP and per email (`httpx.NewKeyLimiter`). Suspensions (migration 00019, `users.suspended_until`): `Service.Suspend` (called by messaging's moderator action and by admin) refuses admins (`ErrAdminAccount`) and deleted accounts, sets the end and deletes every session; `Login` answers `account_suspended` (403) after the password check, and `GetUserBySession` ignores a suspended user's sessions. `OptionalAuth` (for `GET /ws`) puts the identity in the context when there is a valid session, with an `auth.RecheckFunc` that checks the same session again later (`auth.Recheck`: messaging's `AllowTopic` on every subscribe, the hub's `KeepOpen` on every ping), and lets the request through anonymous otherwise. A suspension never shortens a longer one that is still running (`GREATEST` in `SuspendUser`). My account (migration 00024, `account.go`, `account_handler.go`, `account_repository.go`): `AccountService` + `AccountHandler` under `/api/me` (`RequireAuth`): profile (display name, city), profile photo (re-encoded without metadata by `platform/imageproc`, the same code as listing photos and sharing its process-wide limit of `imageproc.MaxConcurrent` (2) decodes at once; 5 MB, ≥ 200 px; 20 per hour), notification switches (`outbid`, `watched`, `results`, `news`; the notification module reads them), password change (signs out every other device; 5 per 15 min with deletion), signed-in devices (each session stores user agent, client IP and `last_seen_at`, updated at most every 5 min by `Authenticate`; names from `github.com/mileusna/useragent`), sign out one or all others, delete account (password; refused with 409 `account_has_obligations` while a listing, leading bid or deal is running, checked in the deletion's own transaction after locking the users row, which bids (`LockBidder`) and listing submits (`LockSeller`) read-lock, so neither can slip in; anonymizes the row, keeps finished listings, bids and deals; a deleted account is never found by email) and watchlist writes (`PUT`/`DELETE /api/me/watchlist/{listingID}`, approved listings only). Next: expired-session cleanup | in progress |
+| `user` | Accounts, roles (`user`, `admin`), sessions, email and phone verification, account settings. Done: `users`/`sessions` tables, `Repository` + `PostgresRepository`, `Service` (register, login, logout, authenticate), `Handler` (`/api/auth/register`, `login`, `logout`, `me`) and `RequireAuth`, `UserRegistered`; email verification (`verification_codes` table, `SubscribeVerification` emails a code on `UserRegistered`, `/api/auth/verify-email/send`, `/api/auth/verify-email`); phone verification (Moldovan mobile numbers normalized to E.164, `/api/auth/verify-phone/send`, `/api/auth/verify-phone`, one verified number per account). password reset service (`password_reset` code channel, `ResetPassword` deletes the code, sets the password and every session in one statement; the code is emailed by `SubscribePasswordReset` on `PasswordResetRequested`). Password reset endpoints `/api/auth/password-reset/send` and `/api/auth/password-reset`, limited per IP and per email (`httpx.NewKeyLimiter`). Suspensions (migration 00019, `users.suspended_until`): `Service.Suspend` (called by messaging's moderator action and by admin) refuses admins (`ErrAdminAccount`) and deleted accounts, sets the end and deletes every session; `Login` answers `account_suspended` (403) after the password check, and `GetUserBySession` ignores a suspended user's sessions. `OptionalAuth` (for `GET /ws`) puts the identity in the context when there is a valid session, with an `auth.RecheckFunc` that checks the same session again later (`auth.Recheck`: messaging's `AllowTopic` on every subscribe, the hub's `KeepOpen` on every ping), and lets the request through anonymous otherwise. A suspension never shortens a longer one that is still running (`GREATEST` in `SuspendUser`). My account (migration 00024, `account.go`, `account_handler.go`, `account_repository.go`): `AccountService` + `AccountHandler` under `/api/me` (`RequireAuth`): profile (display name, city), profile photo (re-encoded without metadata by `platform/imageproc`, the same code as listing photos and sharing its process-wide limit of `imageproc.MaxConcurrent` (2) decodes at once; 5 MB, ≥ 200 px; 20 per hour), notification switches (`outbid`, `watched`, `results`, `news`; the notification module reads them), password change (signs out every other device; 5 per 15 min with deletion), signed-in devices (each session stores user agent, client IP and `last_seen_at`, updated at most every 5 min by `Authenticate`; names from `github.com/mileusna/useragent`), sign out one or all others, delete account (password; refused with 409 `account_has_obligations` while a listing, leading bid or deal is running, checked in the deletion's own transaction after locking the users row, which bids (`LockBidder`) and listing submits (`LockSeller`) read-lock, so neither can slip in; anonymizes the row, keeps finished listings, bids and deals; a deleted account is never found by email) and watchlist writes (`PUT`/`DELETE /api/me/watchlist/{listingID}`, approved listings only). Next: expired-session cleanup | in progress |
 | `catalog` | **Generic core**, nothing car-specific: listings, categories, promotions, fees. Done: `categories` table seeded with Vehicles → Cars → body types, category tree (Composite: `Category`, `Leaf`, `Group`, `BuildTree`), `Repository` + `PostgresRepository`, `Service.Categories`, `Handler` (`GET /api/categories`, public). Listings, generic core: `listings` table, listing types (Factory Method: `Listing`, `ListingFactory`, `EnglishAuction`, `ReserveAuction`, `BuyItNow`, `NewListing`; all three are auctions with a start price: no reserve, a hidden reserve, or a public buy-now price available until the first bid, never both a reserve and a buy-now price, migration 00013), `CreateListing` / `ListingByID` (loaded rows are rebuilt through the factories). Review and photos: `listings.status` (draft → pending_review → approved / rejected; a plain column that stays in catalog, the auction lifecycle starts after approval: [ADR 0002](adr/0002-auction-starts-at-scheduled.md)), `listing_photos`; auction window (`schedule.go`, migration 00012): `Core.Schedule` (`StartsAt`, `EndsAt`), proposed by the seller (the factories check its shape: both or neither, 1–14 days; the builder checks the start is in the future, ≤ 30 days ahead), confirmed on approval (admin's window, else the seller's, else `DefaultSchedule`: 18:00 Chisinau time the next day, 7 days; `time/tzdata` embedded); `Service` (delete, submit: verified seller and ≥ 5 photos; photos: upload with image checks, delete, reorder; admin review queue, approve with the window, reject) publishing `ListingApproved` / `ListingRejected`; `Handler`: `DELETE /api/listings/{id}`, `POST …/submit`, `…/photos` (upload, delete, reorder), `/api/admin/listings` (queue, approve, reject). Promotions (Decorator, `promotion.go`): `ListingCard` wrapped by `Featured` / `Highlighted` / `Urgent`, each adding badges, ranking boost and its fee; buying and storing them comes with payments. Sale fee (Strategy, `fee.go`): `FeeSchedule` picks `PercentFee` (cars: 3 %, €50–€500) or `FlatFee` (fallback €25) by category, inherited down the tree; `Service.SaleFee`. Amounts are placeholders | in progress |
 | `vehicle` | What makes a listing a car, on top of catalog's generic core. Done: `Car` (make, model, year, mileage, fuel, gearbox, drivetrain, body, engine cc + hp, colour, VIN, steering, location = region + sector, highlights; **no customs field**), the enums, Moldova's regions and Chișinău's sectors (`regions.go`), `CarListingBuilder` (Builder: validation in `Build()`, title derived from the car, body → Cars category leaf, listing made by catalog's Factory Method). Storage: `cars` table, `Repository` + `PostgresRepository` (`CreateCarListing` writes the `listings` row through the `ListingStore` port and the `cars` row in one transaction; `CarListingByID`). VIN autofill: `VINDecoder` port (Adapter Target), `vinmock` adapter around a fake provider, `Service.PrefillFromVIN` → `CarListingBuilder.Prefill`. Seller endpoints: `Service` (create, update, get, list mine; owner or admin only) and `Handler` (`POST /api/listings`, `GET /api/listings/mine`, `GET`/`PUT /api/listings/{id}`, `POST /api/listings/vin`: the sell form's Autofill through `Service.DecodeVIN` → `PrefillFromVIN`, nothing stored, 30 lookups per hour per user), built with `CarListingBuilder`; photos come from catalog through the `vehicle.Catalog` interface (one query for all of a seller's listings, `PhotosByListings`); `CarListingRequest.Validate` runs the builder's checks without the category tree before the service. `vinmock` is wired in `cmd/api`. Relist (Prototype): `POST /api/listings/{id}/relist` clones an unsold car listing into a new draft (`CarListing.CloneForRelist` → `catalog.CloneForRelist`), copies its photos (catalog `CopyPhotos`, `Storage.Copy`) and moves the old auction Unsold → Relisted through the `vehicle.Auctions` port (`cmd/api/relist.go` adapts `auction.Service.Relist`); the draft is deleted again if the auction refuses | in progress |
 | `search` | **Read side** for browsing ([ADR 0001](adr/0001-search-read-side.md)): read-only sqlc queries over catalog's `listings` + `listing_photos`, vehicle's `cars`, auction's `auctions`, bidding's `bids` and user's `users` (verification only); writes nothing, imports no module. `ParseFilters` (query string → `Filters`, all problems at once), `Service.Search`: each card's tab from its auction (`upcoming` scheduled or not created yet · `live` · `ending_today` live and ending before midnight in Chișinău · `results` after the end; cancelled ones never listed), the card price is the standing high bid (scaled to EUR by the listing's stored rate) else the start price, `auctionId` for the link; `Service.Auction`: the public auction page (`AuctionView`: car, photos, seller verification, phase, times, high bid, bid/bidder counts, `reserveMet` without ever sending the reserve; VIN masked by `MaskVIN`). `Handler`: `GET /api/search` (public): the search box `q` (every word in make, model, title or VIN), filters make, model prefix, year, price in EUR, mileage, fuel, gearbox, drivetrain, region + sector, no reserve (English and buy-it-now), status tab; sorts ending soonest (default: running by end, then upcoming by start, then results), newest, price, year, mileage; page / pageSize, total. `GET /api/auctions/{auctionID}` (public; 404 `auction_not_found` for unknown or cancelled). `/api/search` runs behind `OptionalAuth`: a logged-in caller's cards carry `watched` (user's `watchlist` table). My activity (`activity_handler.go`, `RequireAuth`): `GET /api/me/bids` (auctions with the caller's standing bids: winning / outbid / won (only while the deal is open or sold; `buyer_id` stays set when a deal falls through) / lost), `GET /api/me/cars` (the caller's listings with a status from review + auction: draft, in review, needs changes, scheduled, live, deal, sold, unsold, relisted, cancelled), `GET /api/me/watchlist` (search cards filtered to the watchlist) | implemented |
@@ -115,8 +139,8 @@ Frontend: `web/` (pnpm workspaces).
 
 | Package | Responsibility | Status |
 |---|---|---|
-| `apps/auto` | Car auctions SPA (Vite + React Compiler, Bulletproof React structure) | implemented (auctions page: list tabs, ListingCard grid, URL filters; auth, legal pages) |
-| `packages/ui` | shadcn/ui primitives restyled with the design tokens (button, input, label, password-input, sheet, tabs, skeleton, switch, dialog, popover) | implemented |
+| `apps/auto` | Car auctions SPA (Vite + React Compiler, Bulletproof React structure) | implemented (auctions, auction page with live bidding, sell form, my activity, notifications, deals, account, auth, moderation, legal, how it works; pages in §7.8) |
+| `packages/ui` | shadcn/ui primitives restyled with the design tokens (button, dialog, input, label, native-select, password-input, popover, sheet, skeleton, switch, tabs, textarea) | implemented |
 | `packages/api` | RTK Query base API (`base-api.ts`) | implemented |
 
 ## 4. Event catalog
@@ -144,7 +168,7 @@ return quickly and do it in the background, so their queue doesn't fill.
 
 **Conventions.** An event is a Go struct declared in the publishing module's `events.go`, passed
 by value, with a value-receiver `EventName()` returning a constant `"<module>.<snake_case>"`
-(e.g. `"auction.bid_placed"`). Payloads carry IDs and the few values subscribers need, never
+(e.g. `"bidding.bid_placed"`). Payloads carry IDs and the few values subscribers need, never
 whole aggregates; money is minor units + currency code; times are UTC `time.Time`.
 Subscribers register at startup with `eventbus.On`. `admin` also receives **every** event through
 `SubscribeEvery` and stores its name and fields in `event_log` (except `messaging.message_sent`:
@@ -176,7 +200,7 @@ row's payload matches its struct.
 | `AuctionSold` (`auction.sold`) | `auction`, AwaitingCompletion → Sold (`Service.Sell`, called by `checkout` when both parties confirmed) | `notification` (`auction_sold` to the buyer and the seller); planned: messaging, user (bid limit), email | AuctionID, ListingID, SellerID, BuyerID, Amount, SoldAt | implemented |
 | `AuctionUnsold` (`auction.unsold`) | `auction`, Ended (no bids)/AwaitingCompletion (a moderator closed it)/Negotiation/BuyerBackedOut/SecondChanceOffer → Unsold | `checkout` (cancels an open order and refunds its paid fee), `messaging` (closes the auction's threads), `notification` (`auction_unsold`, `deal_declined`, `deal_expired` or `deal_closed` by reason, to the seller and the deal's other party, except who declined); planned: search | AuctionID, ListingID, SellerID, Reason (`no_bids`, `declined`, `expired`, `closed`), BuyerID (the deal's other party; empty without bids or after a back-out), ByID (who declined), Won (the buyer had won, so there is an order), At | implemented |
 | `AuctionRelisted` (`auction.relisted`) | `auction`, Unsold → Relisted (`Service.Relist`, from `POST /api/listings/{id}/relist`) | planned: search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
-| `AuctionCancelled` (`auction.cancelled`) | `auction`, Scheduled → Cancelled | planned: notification, search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
+| `AuctionCancelled` (`auction.cancelled`) | `auction`, Scheduled → Cancelled (domain only: no service method or endpoint cancels an auction yet, so it is never published) | planned: notification, search | AuctionID, ListingID, SellerID, At | implemented (recorded) |
 | `MessageSent` (`messaging.message_sent`) | `messaging` (`internal/messaging/events.go`), a party's or a moderator's post (`POST /api/threads/{id}/messages`, and the note of every moderator action) | `messaging.Push` (`message` to the WebSocket topic `thread:<id>`); planned: notification (email the other party) | MessageID, ThreadID, AuctionID, SellerID, BuyerID, AuthorID, AuthorRole, Body, At | implemented |
 | `MessageReported` (`messaging.message_reported`) | `messaging`, a party's first report of a message | admin (the deal shows as reported in `GET /api/admin/deals`, read from `message_reports`); planned: audit | MessageID, ThreadID, AuctionID, AuthorID, ReporterID, Reason, At | implemented |
 | `DealOverdue` (`checkout.deal_overdue`) | `checkout` (`OverdueJob`), an order still open at its deadline (7 days after the win), once per order | `messaging` (flags the thread; `GET /api/admin/threads?overdue=true`); planned: notification | OrderID, AuctionID, ListingID, BuyerID, SellerID, DeadlineAt, At | implemented |
@@ -208,7 +232,8 @@ messaging ─────────Publish──▶ eventbus ──▶ messagi
   `subscribe` / `unsubscribe` with a topic and gets `subscribed` / `unsubscribed` / `error`.
   Topics: `auction:<auctionID>` with the ID in lower case (`live.AllowTopic`, public) and
   `thread:<threadID>` (`messaging.Service.AllowTopic`: only the thread's buyer, seller and
-  moderators, checked against the database once at subscribe time, outside the hub's lock),
+  moderators, checked against the database when subscribing and again at every 30 s ping, outside
+  the hub's lock; a topic no longer allowed is dropped with `unsubscribed` / "access revoked"),
   at most 20 per socket, client messages ≤ 512 bytes. Pushed messages:
 
   | Message `type` | From event | Fields |
@@ -227,7 +252,8 @@ messaging ─────────Publish──▶ eventbus ──▶ messagi
   ping every 30 s closes sockets whose browser is gone. Neither the bus nor other watchers
   are held up.
 - **Delivery:** at most once, like the bus. A client that reconnects (network drop, kick,
-  deploy) refetches the auction and its bids, then subscribes again. Postgres is the source of
+  deploy) subscribes again, but doesn't refetch the auction: a bid missed while offline shows with
+  the next message or page load (refetching on reconnect is **planned**). Postgres is the source of
   truth; messages are hints carrying the new values. Messages for one auction arrive in the
   order their events were published (one bus subscription in `live`, one queue per socket).
   Publish order isn't commit order across publishers: the bid request publishes `BidPlaced`
@@ -241,32 +267,35 @@ messaging ─────────Publish──▶ eventbus ──▶ messagi
   get a 5 s grace of their own (`drainGrace`) so the bus still drains.
 - **Scaling limit:** the hub lives in one process. With several instances, each would need
   every event, which is what the planned NATS bus gives. Planned next on the same socket:
-  `user:<id>` notifications. A subscription to a
-  thread is checked once: a user suspended later keeps receiving that thread's messages until
-  the socket closes (their sessions are deleted, so the next connection is anonymous).
+  `user:<id>` notifications. A user
+  suspended or logged out elsewhere keeps their socket until the next ping (at most 30 s), which
+  closes it (1008 "session ended", `Options.KeepOpen`).
 
 ## 5. Integrations
 
-_Stub._
+Every external system is reached through an interface the module owns (a port) and an adapter,
+so a mock and a real provider are interchangeable. Overview:
+[`diagrams/architecture/c4-context.puml`](diagrams/architecture/c4-context.puml).
 
 | Integration | Purpose | Status |
 |---|---|---|
 | PostgreSQL 16 | Primary data store | implemented (connection + health check) |
-| SMTP (Mailpit in dev) | Verification-code email, later all notification email | implemented: `internal/platform/mail.SMTPSender` behind the `mail.Sender` interface, configured by `SMTP_ADDR` / `MAIL_FROM` (Mailpit `mailpit:1025` in docker-compose, no auth). A production relay needs SMTP auth added (planned) |
+| SMTP (Mailpit in dev) | Verification and password-reset codes by email; notification emails are planned | implemented: `internal/platform/mail.SMTPSender` behind the `mail.Sender` interface, configured by `SMTP_ADDR` / `MAIL_FROM` (Mailpit `mailpit:1025` in docker-compose, no auth). A production relay needs SMTP auth added (planned) |
 | SMS gateway | Phone verification codes | mock only: `internal/platform/sms.LogSender` behind the `sms.Sender` interface writes each message to the log; a real provider adapter is planned (production logs a startup warning while the mock is in use) |
-| BNM exchange rates (XML) | EUR + ≈ MDL display of every price; `listings.price_eur_minor` for search; the new-account bid limit | implemented: `internal/platform/money/bnm.Adapter` (Adapter) reads BNM's official rates (`GET {BNM_URL}?get_xml=1&date=DD.MM.YYYY`, default `https://www.bnm.md/en/official_exchange_rates`; `ValCurs`/`Valute` XML, `Value` lei per `Nominal` units, read into exact fractions with `encoding/xml`). The day is today in Europe/Chisinau, falling back up to 3 days while a day is unpublished. HTTP timeout 5 s. Behind `money.CachedRates` (caching Proxy, `RATES_TTL`, default 1 h; stale up to 72 h on failure), served to the web app by `GET /api/rates`, which converts prices in the browser ([ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md)). `catalog.RatesJob` (at startup, then every 10 min) copies the latest rates into `money.SnapshotRates`, which catalog and bidding's `BidLimit` convert with, and converts the stored `price_eur_minor` of USD/MDL listings again when the rates changed |
+| BNM exchange rates (XML) | EUR + ≈ MDL display of every price; `listings.price_eur_minor` for search; the new-account bid limit | implemented: `internal/platform/money/bnm.Adapter` (Adapter) reads BNM's official rates (`GET {BNM_URL}?get_xml=1&date=DD.MM.YYYY`, default `https://www.bnm.md/en/official_exchange_rates`; `ValCurs`/`Valute` XML, `Value` lei per `Nominal` units, read into exact fractions with `encoding/xml`). The day is today in Europe/Chisinau, falling back up to 3 days while a day is unpublished. HTTP timeout 5 s. Behind `money.CachedRates` (caching Proxy, `RATES_TTL`, default 1 h; stale up to 72 h on failure), served to the web app by `GET /api/rates`, which converts prices in the browser ([ADR 0007](adr/0007-exchange-rates-bnm-cached-converted-in-browser.md); sequence: [`exchange-rates.puml`](diagrams/sequence/exchange-rates.puml)). `catalog.RatesJob` (at startup, then every 10 min) copies the latest rates into `money.SnapshotRates`, which catalog and bidding's `BidLimit` convert with, and converts the stored `price_eur_minor` of USD/MDL listings again when the rates changed |
 | VIN decoder | Prefill car fields on the sell form | mock only: the `vehicle.VINDecoder` port is implemented by `vehicle/vinmock.Adapter`, which wraps `vinmock.Client`, a fake provider answering in a key/value JSON shape with five sample VINs. A real provider = a new adapter package (not chosen yet). Wired in `cmd/api`, used by the sell form's Autofill |
 | MAIB e-commerce | Card payments (page redirect), refunds, signed callbacks; EUR, USD, MDL | mock only: `payment/maib` (`Factory`, `Processor`, `Refunder`, `WebhookVerifier`) over `maib.Client`, a fake gateway (decimal-string amounts, error codes in the answer, callback signature in the body: base64 HMAC-SHA256 of the `result` object). A real integration replaces the client; the products' interfaces stay |
 | Paynet | Payments through Paynet (wallet, cards, terminals), reversals, signed callbacks; MDL only | mock only: `payment/paynet` over `paynet.Client` (minor-unit amounts, numeric currency `498`, numeric result codes, `X-Paynet-Signature` header: hex HMAC-SHA256 of the body) |
 | MIA instant payments (BNM) | Pay by QR code from any Moldovan bank app, returns to the payer, signed callbacks; MDL only | mock only: `payment/mia` over `mia.Client` (QR link as the payment URL, amounts in bani, dotted error codes, `X-MIA-Signature` header: base64 HMAC-SHA512 of the body). All three are wired in `cmd/api` for the checkout buyer fee, with a merchant secret generated at startup (env vars when real providers come); webhooks at `POST /api/payments/{provider}/webhook` |
-| Photo storage | Listing photos | implemented: `internal/platform/storage.LocalDisk` behind the `Storage` interface, files under `MEDIA_DIR` (docker-compose: the `media` volume at `/data/media`), served by the backend at `/media/*`. S3-compatible storage later = another `Storage` implementation |
+| Photo storage | Listing and profile photos | implemented: `internal/platform/storage.LocalDisk` behind the `Storage` interface, files under `MEDIA_DIR` (docker-compose: the `media` volume at `/data/media`), served by the backend at `/media/*`. S3-compatible storage later = another `Storage` implementation |
 
 ## 6. Data
 
-_Stub._ PostgreSQL 16; schema changes are goose migrations in `backend/db/migrations/`
+PostgreSQL 16; schema changes are goose migrations in `backend/db/migrations/`
 (`00001_init.sql` is an empty baseline), queries are SQL files in `backend/db/queries/`
 compiled by sqlc into `internal/platform/db/dbgen`. Each module wraps the generated code in its
-own `repository.go`, so domain types never depend on sqlc/pgx types. The ports between `auction` and
+own `repository.go`, so domain types never depend on sqlc/pgx types. Tables by module, with the
+main foreign keys: [`diagrams/architecture/data-model.puml`](diagrams/architecture/data-model.puml). The ports between `auction` and
 `bidding` pass an open transaction as an opaque `uow.Tx`, which only the repositories can open
 ([ADR 0020](adr/0020-services-pass-an-opaque-unit-of-work.md)).
 
@@ -277,7 +306,7 @@ and the costs.
 | Table | Owner | Notes |
 |---|---|---|
 | `users` | `user` | UUID key (`gen_random_uuid()`), email unique and stored lower-case, argon2id `password_hash`, `role` enum `user_role` (`user`, `admin`), verification timestamps (null = not verified); `phone` (E.164) is set only by phone verification and is unique (`users_phone_key`; NULLs don't collide); `suspended_until` (migration 00019; NULL or past = not suspended); migration 00024: `display_name`, `city` (≤ 60), `avatar_key`, `notify_outbid`/`notify_watched`/`notify_results` (default true), `notify_news` (default false), `deleted_at` (set when the account is deleted: email becomes `deleted+<id>@deleted.invalid`, password, phone and profile cleared) |
-| `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at` (cleanup); migration 00024: `id` (UUID, for signing one device out), `user_agent` (≤ 512), `ip`, `last_seen_at` |
+| `sessions` | `user` | `token_hash` (SHA-256 of the cookie token) as key, `user_id` → `users` (cascade), `expires_at`; indexes on `user_id` (log out everywhere) and `expires_at`; expired rows are ignored on lookup but not deleted yet (`DeleteExpiredSessions` has no caller; a periodic job is planned); migration 00024: `id` (UUID, for signing one device out), `user_agent` (≤ 512), `ip`, `last_seen_at` |
 | `watchlist` | `user` (written), `search` (read) | Key (`user_id`, `listing_id`), both cascade; `created_at`; index on `listing_id`. Only approved listings can be added |
 | `verification_codes` | `user` | key (`user_id`, `channel` enum `verification_channel`: `email`, `phone`), so one live code per channel and a new code replaces the old; `target` (address the code was sent to), `code_hash`, `attempts`, `expires_at` |
 | `categories` | `catalog` | Adjacency list: `id` (identity), `parent_id` → `categories` (null = top level, `ON DELETE RESTRICT`), `slug` unique and URL-safe (checked), `name`, `position` (order among siblings); index on `parent_id`. Seeded by `00006_categories.sql`: Vehicles → Cars → Sedan, Hatchback, Wagon, SUV, Coupe, Convertible, Minivan, Pickup, Van. Built into a tree in Go (`catalog.BuildTree`) |
@@ -317,7 +346,7 @@ content-hashed `assets/*`). Mobile first: base classes are the 390 px phone, `md
 
 ```
 src/app/        router, routes/ (pages compose features), provider.tsx, store.ts, hooks/
-src/features/   auth · search · auction · sell-car · activity · notifications · deals · account · legal · how-it-works · health
+src/features/   auth · search · auction · sell-car · activity · notifications · deals · account · admin · legal · how-it-works · health
                 each: api/ components/ hooks/ types/ utils/
 src/components/ src/hooks/ src/lib/ src/config/ src/locales/ …   shared
 web/packages/api   @bidding/api — the base createApi
@@ -352,6 +381,8 @@ Forms keep their own state in react-hook-form with zod schemas that repeat the s
 (the server still validates; its `fields` errors are mapped back onto the inputs).
 
 ### 7.4 Real time
+
+Sequence, from the bid to the page: [`diagrams/sequence/live-bid.puml`](diagrams/sequence/live-bid.puml).
 
 `src/lib/live-socket.ts` keeps **one** `/ws` connection per tab (partysocket: reconnects with a
 growing, jittered delay; subscriptions are sent again after every reconnect) and routes frames
@@ -463,14 +494,13 @@ live `thread:<id>` topic.
 
 ## 8. Cross-cutting concerns
 
-_Stub._
-
 - **Configuration:** environment variables only (`internal/platform/config`).
 - **HTTP middleware** (`cmd/api/routes.go`, Decorator pattern; see `patterns.md`): chi
   `RequestID` → chi `ClientIPFromXFF(TRUSTED_PROXIES)` → `go-chi/httplog/v3` (request log, level
   by status, panic recovery) → `httpx.ExposeRequestID` → `httpx.SecurityHeaders` → `go-chi/cors`
-  (only when `CORS_ALLOWED_ORIGINS` is set) → routes; chi `Timeout` on `/api` only (never `/ws`,
-  which is long-lived; see §4.1).
+  (only when `CORS_ALLOWED_ORIGINS` is set) → routes; chi `Timeout` per route group: 10 s (`apiTimeout`)
+  on `/api`, the SPA, `/sitemap.xml` and `/robots.txt`; a longer one on photo uploads
+  (`catalog.UploadTimeout`); none on `/media` and `/ws` (long-lived; see §4.1).
 - **Client IP:** `X-Forwarded-For` is believed only for hops inside `TRUSTED_PROXIES` (Caddy's
   network in production, loopback by default); otherwise the TCP peer is the client.
   `r.RemoteAddr` is never rewritten (chi's deprecated `RealIP` is not used).
@@ -484,7 +514,7 @@ _Stub._
 - **Errors:** wrapped with `fmt.Errorf("...: %w", err)`. Each module maps its domain errors to
   HTTP in one function (e.g. `user.Handler.writeError`); every error body is
   `{"error":{"code","message","fields?"}}` (`httpx.Error`), where `code` is stable for the frontend.
-- **Photo privacy** (`internal/catalog/photo_clean.go`): phone photos carry the GPS position
+- **Photo privacy** (`internal/platform/imageproc`): phone photos carry the GPS position
   where they were taken (often the seller's home), the camera serial number and the time. The
   backend never stores an upload as sent: it decodes it, applies the EXIF orientation to the
   pixels and encodes it again (Go standard library, JPEG quality 90), so only pixels survive.
@@ -502,12 +532,13 @@ _Stub._
     characters, no composition rules (NIST SP 800-63B).
   - *Sessions:* opaque 32-byte random token (no JWT) in the `session` cookie (`HttpOnly`,
     `Secure` in production only, `SameSite=Lax`, `Path=/`, 30 days, fixed). Only its SHA-256 is stored in
-    `sessions`, so a database leak doesn't give working sessions. Logout deletes the row; a suspension
-    deletes all of a user's rows, a password change all but the current one.
+    `sessions`, so a database leak doesn't give working sessions. Logout deletes the row; a
+    suspension or a password reset deletes all of a user's rows, a password change all but the
+    current one. My account lists the devices and can sign each one out.
   - *Authentication / authorization:* `user.Handler.RequireAuth` resolves the cookie and puts an
     `auth.Identity` (user ID, role) in the request context; `auth.RequireRole(...)` gives 401
-    without it and 403 with the wrong role. Roles: `user`, `admin` (admins are promoted in SQL
-    for now).
+    without it and 403 with the wrong role. Roles: `user`, `admin` (admins are promoted in SQL;
+    in development also with `POST /api/dev/users/admin`).
   - *Account enumeration:* login answers the same 401 for an unknown email and a wrong password,
     and checks a dummy hash for unknown emails so timing matches. Register does reveal a taken
     email (409); the register rate limit bounds how fast that can be probed.
@@ -520,8 +551,11 @@ _Stub._
     10/hour per IP and 3/10 minutes per user; sending an SMS code 10/hour per IP and 3/day per
     user (SMS costs money and can spam a phone); checking a code 30/10 minutes per IP and 10/10
     minutes per user. 429 with `Retry-After`. Placing a bid: 20/minute per user
-    (`bidUserLimit`); retracting one: 5/minute per user (`retractUserLimit`), both after
-    `RequireAuth`.
+    (`bidUserLimit`); retracting one: 5/minute per user (`retractUserLimit`). Also per user:
+    30 VIN lookups/hour, 100 listing photos/hour, 20 profile photos/hour, 30 deal messages/minute,
+    5 password checks (change, account deletion)/15 minutes. Password reset has no session, so it
+    is limited per email (3 codes/10 minutes, 10 guesses/10 minutes) as well as per IP. New
+    WebSockets: 300/minute per IP.
   - *Verification codes:* 6 digits from `crypto/rand`, valid 15 minutes, 5 attempts per code
     (spent atomically in one `UPDATE`), stored as SHA-256 of user ID + channel + code and
     compared in constant time. The hash alone wouldn't resist an offline guess of 10^6 values;
@@ -529,7 +563,10 @@ _Stub._
     get the same answer (`invalid_code`). A phone number already verified on another account is
     refused before any SMS is sent (`phone_taken`, 409); the unique index catches a race.
   - *Request bodies:* one JSON object, unknown fields rejected, at most 1 MiB (`httpx.DecodeJSON`).
-- **Concurrency** ([ADR 0005](adr/0005-bid-concurrency-row-lock.md)): one auction is changed by
+- **Concurrency** ([ADR 0005](adr/0005-bid-concurrency-row-lock.md); diagrams:
+  [`sequence/place-bid.puml`](diagrams/sequence/place-bid.puml),
+  [`activity/place-bid.puml`](diagrams/activity/place-bid.puml),
+  [`sequence/auction-ends.puml`](diagrams/sequence/auction-ends.puml)): one auction is changed by
   one transaction at a time. Every change of an auction locks its row first
   (`SELECT … FOR UPDATE` in `GetAuctionForUpdate`, `auction.PostgresRepository.Change`): the
   start and end (scheduler, `Service.Advance`), a bid with its anti-sniping extension

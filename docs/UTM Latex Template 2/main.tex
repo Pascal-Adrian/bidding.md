@@ -1,0 +1,38 @@
+% !TEX program = xelatex
+% Compile with XeLaTeX (or LuaLaTeX) for the real Times New Roman / Courier New fonts,
+% with -shell-escape (needed by minted). pdfLaTeX also works, using Times/Courier clones.
+\documentclass{utm_report}
+
+\addbibresource{references.bib}
+
+% \usepackage{showframe}    % DEBUG: Show margins & frames
+
+
+\begin{document}
+
+% Preliminary pages: counted towards the total page count, but no page
+% number is displayed (pagination becomes visible starting at the
+% Introduction). See utm_report.cls for details.
+\utmfrontmatter
+
+\include{chapters/1_abstract}
+
+\tableofcontents
+\clearpage % finish the TOC page before page numbers become visible
+
+\utmmainmatter % resume visible page numbers, starting on the Introduction
+
+\include{chapters/ch0_introduction}
+\include{chapters/ch1_domain_analysis}
+\include{chapters/ch2_requirements_design}
+\include{chapters/ch3_implementation}
+\include{chapters/ch4_evaluation}
+\include{chapters/ch5_conclusion}
+
+\addcontentsline{toc}{chapter}{BIBLIOGRAPHY}
+\printbibliography[title=BIBLIOGRAPHY]
+
+\appendix
+\include{chapters/appendices}
+
+\end{document}

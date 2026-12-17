@@ -1,0 +1,137 @@
+% Shared preamble for both Beamer decks (presentation-ass, presentation-tpss): fonts, colours and
+% layout. Paths are relative to docs/presentation-*/. Use after
+% \documentclass[aspectratio=169,10pt,t,xcolor=table]{beamer}.
+\usepackage{fontspec}
+\usepackage[romanian]{babel}
+\usepackage{csquotes}
+\usepackage{array,booktabs,listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,calc,arrows.meta,backgrounds,fit}
+\graphicspath{{../figures/}}
+
+% \autor, \grupa, \coordonator, \universitate, \orasan: the same values as the reports.
+\input{../shared/titlepage}
+
+% Both fonts ship with TeX Live and have ș and ț with a comma below.
+\setsansfont{FiraSans}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-SemiBold,
+  ItalicFont=*-Italic,BoldItalicFont=*-SemiBoldItalic]
+\newfontfamily\titlefont{FiraSans}[Extension=.otf,UprightFont=*-Bold,LetterSpace=-1.5]
+\setmonofont{FiraMono}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Medium,Scale=0.92]
+
+% The app's colours (docs/design.md §2).
+\definecolor{accent}{HTML}{1847E8}
+\definecolor{ink}{HTML}{0B0D12}
+\definecolor{muted}{HTML}{5B616E}
+\definecolor{soft}{HTML}{EAF0FF}
+\definecolor{surface}{HTML}{F2F4F7}
+\definecolor{line}{HTML}{D5D9E0}
+
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{frametitle}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{alerted text}{fg=accent}
+\setbeamersize{text margin left=0.8cm,text margin right=0.8cm}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\color{accent}\raisebox{0.35ex}{\rule{0.8ex}{0.8ex}}}
+\setbeamertemplate{itemize subitem}{\color{muted}--}
+\setbeamertemplate{enumerate item}{\color{accent}\bfseries\insertenumlabel}
+\setlength{\leftmargini}{0.45cm}
+\setbeamertemplate{frametitle}{\vspace{0.5cm}%
+  {\titlefont\fontsize{16.5}{20}\selectfont\insertframetitle\par}\vspace{0.2cm}}
+
+% The app's wordmark. \marca{<font size>}
+\newcommand{\marca}[1]{{\titlefont\fontsize{#1}{#1}\selectfont\color{ink}bidding\color{accent}.md}}
+\setbeamertemplate{footline}{%
+  \hbox to \paperwidth{\hspace{0.8cm}\marca{8}\hfill
+    {\scriptsize\color{muted}\insertframenumber}\hspace{0.8cm}}\vspace{0.3cm}}
+
+% Title slide: text on the left, the running app on the right, cut by the slide's edge.
+\author{\autor}
+\newcommand{\titluprezentare}{{\setbeamertemplate{footline}{}\begin{frame}
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[soft] ([xshift=10.4cm]current page.north west) rectangle (current page.south east);
+    \node[anchor=north west,inner sep=0] at ([xshift=11.6cm,yshift=-1.1cm]current page.north west)
+      {\captura{width=9.6cm}{home-desktop}};
+    \node[anchor=north west,inner sep=0] at ([xshift=9.2cm,yshift=-2.6cm]current page.north west)
+      {\captura{width=3.5cm}{live-phone}};
+    \node[anchor=north west,inner sep=0] at ([xshift=0.8cm,yshift=-0.9cm]current page.north west)
+      {\marca{15}};
+    \node[anchor=north west,inner sep=0,text width=8.2cm,align=left]
+      at ([xshift=0.8cm,yshift=-2.3cm]current page.north west)
+      {{\titlefont\fontsize{22}{26}\selectfont\inserttitle\par}\vspace{0.35cm}%
+       {\color{muted}\insertsubtitle\par}};
+    \node[anchor=south west,inner sep=0,text width=8cm,align=left,font=\small]
+      at ([xshift=0.8cm,yshift=0.8cm]current page.south west)
+      {\textbf{\autor}, gr. \grupa\\Coordonator: \coordonator\\[0.15cm]
+       {\color{muted}\universitate\\\orasan}};
+  \end{tikzpicture}
+\end{frame}}}
+
+% A screenshot in a thin frame (most screens have a white background).
+\newcommand{\captura}[2]{{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.5pt}%
+  \fcolorbox{line}{white}{\includegraphics[#1]{screens/#2}}}}
+
+% \idee: the one sentence to remember; \sursa: a small note. \jos, before the first of
+% them, pushes what follows to the bottom of the slide.
+\newcommand{\jos}{\par\vspace{0pt plus 1000fill}}
+\newcommand{\idee}[1]{\par{\color{accent}\bfseries #1\par}}
+\newcommand{\sursa}[1]{\par{\scriptsize\color{muted}#1\par}}
+% \titlucol: the heading of a column.
+\newcommand{\titlucol}[1]{{\color{accent}\bfseries\strut #1\par}\vspace{0.05cm}}
+
+% Ratings in tables: full, half and empty circle.
+\newcommand{\plin}{\tikz[baseline=-0.6ex]{\draw[accent,fill=accent,line width=0.7pt] circle (0.95ex);}}
+\newcommand{\jumatate}{\tikz[baseline=-0.6ex]{\fill[accent] (0,0.95ex) arc (90:270:0.95ex) -- cycle;
+  \draw[accent,line width=0.7pt] circle (0.95ex);}}
+\newcommand{\gol}{\tikz[baseline=-0.6ex]{\draw[accent!55,line width=0.7pt] circle (0.95ex);}}
+
+% Diagrams: bloc = our code, nucleu = the centre of the diagram, extern = outside the system or
+% simulated. Solid arrow = call, dashed arrow = event.
+\tikzset{
+  nod/.style={rounded corners=3pt,align=center,font=\small,inner sep=3pt},
+  bloc/.style={nod,fill=soft},
+  nucleu/.style={nod,fill=accent,text=white},
+  extern/.style={nod,draw=muted,densely dashed,text=muted},
+  apel/.style={-{Stealth[length=2mm]},draw=ink,line width=0.6pt},
+  eveniment/.style={apel,draw=accent,dashed},
+  et/.style={font=\scriptsize,text=muted,align=center,inner sep=2pt}}
+
+% The event map, in both decks. Rows: architecture/component-events.puml.
+\newcommand{\hartaevenimente}{%
+  \begin{tikzpicture}[y=0.72cm]
+    \node[nucleu,minimum width=2.1cm,minimum height=4.94cm] (bus) at (4.9,-3)
+      {\textbf{Magistrala}\\[1pt]\scriptsize în memorie,\\[-2pt]\scriptsize o coadă\\[-2pt]\scriptsize per abonat};
+    \node[et,anchor=base west,inner sep=0] at (0,0.55) {Publică};
+    \node[et,anchor=base west,inner sep=0] at (7.1,0.55) {Reacționează};
+    \foreach \modul [count=\i from 0] in {user,catalog,bidding,auction,checkout,messaging,admin} {
+      \node[bloc,minimum width=2.2cm,minimum height=0.54cm,anchor=west] (p) at (0,-\i) {\modul};
+      \draw[eveniment] (p.east) -- (p.east -| bus.west);}
+    \foreach \modul/\rol/\ev [count=\i from 0] in {
+      user/trimite codurile/{UserRegistered, PasswordResetRequested},
+      auction/creează licitația/{ListingApproved},
+      live/preț și timp în browser/{BidPlaced, BidRetracted, AuctionEnded…},
+      notification/notificări în aplicație/{BidPlaced, AuctionWon, ReserveNotMet…},
+      checkout/comenzi/{AuctionWon, BuyerBackedOut, AuctionUnsold},
+      messaging/conversații/{AuctionWon, DealOverdue, MessageSent…},
+      admin/jurnal/{toate evenimentele}} {
+      \node[bloc,minimum width=2.2cm,minimum height=0.54cm,anchor=west] (s) at (7.1,-\i) {\modul};
+      \draw[eveniment] (s.west -| bus.east) -- (s.west);
+      \node[anchor=west,align=left,inner sep=0,font=\footnotesize] at (9.5,-\i)
+        {\rol\\[-1.5pt]{\fontsize{7}{8}\selectfont\color{muted}\ev}};}
+  \end{tikzpicture}}
+
+% L{width}: a left-aligned, unhyphenated table column.
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.25}
+\setlength{\parskip}{0.15cm}
+\hyphenpenalty=10000 \exhyphenpenalty=10000 \frenchspacing
+
+% Go code. Use spaces, not tabs, inside frames.
+\lstdefinelanguage{Go}{
+  morekeywords={break,case,chan,const,continue,default,defer,else,for,func,go,if,import,
+    interface,map,package,range,return,select,struct,switch,type,var},
+  sensitive=true, morecomment=[l]{//}, morestring=[b]"}
+\lstset{language=Go,basicstyle=\ttfamily\fontsize{8.3}{10.4}\selectfont\color{ink},
+  backgroundcolor=\color{surface},frame=single,framerule=0pt,framesep=6pt,xleftmargin=6pt,xrightmargin=6pt,
+  keywordstyle=\bfseries\color{accent},commentstyle=\color{muted},
+  columns=fullflexible,keepspaces=true,showstringspaces=false,aboveskip=0.1cm,belowskip=0.2cm}

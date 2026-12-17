@@ -1,13 +1,133 @@
-\chapter{Stiluri arhitecturale analizate și alegerea}
+% Decisions: docs/adr/ (the style itself: ADR 0021).
+\chapter{STILURI ARHITECTURALE ANALIZATE ȘI ALEGEREA}
+\label{ch:stiluri}
 
 \section{Stiluri analizate}
-% Monolit stratificat, microservicii, monolit modular orientat pe evenimente.
-De completat.
+Au fost analizate patru stiluri, raportate la aceleași condiții: o echipă mică, termenul de 31
+decembrie, o singură mașină de găzduire și cel mult câteva sute de privitori simultan.
+
+\subsection{Monolitul stratificat}
+Aplicația este un singur proces, împărțit orizontal în prezentare, logică și acces la
+date~\cite{fowler2002}. Este cel mai simplu punct de pornire și păstrează tranzacțiile locale.
+Dezavantajul apare odată cu numărul de funcții: straturile sunt comune, deci orice modificare le
+traversează pe toate. Serviciul de oferte ar ajunge să apeleze direct notificările, actualizările în
+timp real și jurnalul, iar o funcție nouă ar însemna modificarea codului care plasează oferte.
+
+\subsection{Microserviciile}
+Aplicația este o suită de servicii mici, instalate independent~\cite{lewis2014microservices}. Fiecare poate
+fi scalat și actualizat separat, iar o defecțiune poate rămâne izolată. În schimb, apelurile la distanță
+sunt mai costisitoare decât cele locale și pot eșua, iar coordonarea se face fără tranzacții comune.
+Pentru bidding.md, ofertele și ciclul de viață al licitației ar ajunge în servicii diferite tocmai acolo unde
+este necesară o singură tranzacție.
+
+\subsection{Monolitul modular orientat pe evenimente}
+Aplicația rămâne un singur proces, dar este împărțită vertical, pe domenii: licitații, oferte,
+catalog, mesagerie. Fiecare modul are propriile straturi. Un modul anunță ce s-a întâmplat printr-un
+eveniment, iar modulele interesate reacționează fără ca primul să le cunoască. Stilul păstrează tranzacțiile
+locale și instalarea simplă, însă limitele dintre module depind de disciplina echipei, iar procesul unic
+rămâne un singur punct de defectare.
+
+\subsection{Serverless}
+Logica este împărțită în funcții pornite la cerere de furnizorul cloud. Infrastructura nu trebuie
+administrată, iar scalarea este automată. Funcțiile au însă durata de execuție limitată, nu pot conta pe
+starea păstrată între apeluri și pot porni cu întârziere~\cite{roberts2018serverless}. Platforma are nevoie
+tocmai de contrariul: conexiuni WebSocket deschise și temporizatoare active până la încheierea
+licitațiilor. Ambele ar trebui mutate în servicii gestionate, specifice unui furnizor.
 
 \section{Comparație}
-% Tabel: atribute de calitate × stiluri.
-De completat.
+Tabelul~\ref{tbl:comparatie-stiluri} compară stilurile după atributele din capitolul~\ref{ch:atribute} și după
+două constrângeri ale proiectului. Notele sunt relative la acest sistem, nu generale: ++ foarte potrivit,
++ potrivit, -- nepotrivit.
+
+\begin{table}[H]
+  \caption{Stilurile analizate și atributele de calitate}\label{tbl:comparatie-stiluri}
+  \newcolumntype{S}{>{\RaggedRight\arraybackslash}p{3.45cm}}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{\LTrest{5}{3.45cm*4}}|S|S|S|S|}
+    \hline
+    \textbf{Criteriu} & \textbf{Monolit stratificat} & \textbf{Microservicii} &
+      \textbf{Monolit modular cu evenimente} & \textbf{Serverless} \\ \hline
+    Consistență (S1) & ++ o tranzacție locală & -- coordonare între servicii &
+      ++ o tranzacție locală & + tranzacție în baza de date, dar multe conexiuni scurte \\ \hline
+    Latență (S2) & + apel direct, în calea ofertei & + mesaje prin rețea și broker &
+      ++ evenimente în memorie, după confirmare & -- porniri lente, WebSocket extern \\ \hline
+    Disponibili\-tate (S3) & -- un singur proces & ++ defecte izolate, mai multe instanțe &
+      -- un singur proces; termenele se recuperează & ++ asigurată de furnizor \\ \hline
+    Securitate (S4) & ++ un singur punct de intrare & + mai multe interfețe de protejat &
+      ++ un singur punct de intrare & + multe permisiuni de configurat \\ \hline
+    Utilizabili\-tate (S5) & + nu o influențează & + nu o influențează & + nu o influențează &
+      + nu o influențează \\ \hline
+    Extensibili\-tate (S6) & -- modificări în toate straturile & ++ servicii noi &
+      ++ module și abonați noi & + funcții noi \\ \hline
+    Cost de operare & ++ un proces & -- multe servicii de instalat și urmărit & ++ un proces &
+      + fără servere, dar dependență de furnizor \\ \hline
+    Realizare până la termen & ++ cel mai simplu & -- infrastructură înaintea funcțiilor &
+      + necesită limite clare & -- rescrierea părții în timp real \\ \hline
+  \end{tabular}
+\end{table}
+
+Niciun stil nu este cel mai bun la toate criteriile. Microserviciile și soluția serverless câștigă la
+disponibilitate, dar pierd la consistență sau la latență, adică la primele două priorități. Monolitul
+stratificat egalează varianta modulară la consistență și la cost, însă pierde la extensibilitate.
+Utilizabilitatea nu diferențiază stilurile, fiindcă depinde de aplicația web.
 
 \section{Decizia}
-% Trimitere la ADR-urile din docs/adr/.
-De completat.
+A fost ales \textbf{monolitul modular orientat pe evenimente} (ADR 0021), din patru motive:
+\begin{enumerate}
+  \item \textbf{corectitudinea ofertelor este locală}: oferta, jurnalul și prelungirea licitației se scriu
+    într-o singură tranzacție, protejată de blocarea unui rând, fără protocoale distribuite;
+  \item \textbf{reacțiile sunt decuplate}: modulele \texttt{live} și \texttt{notification} ascultă
+    evenimentul \texttt{BidPlaced}, fără ca modulul \texttt{bidding} să le cunoască;
+  \item \textbf{costul corespunde echipei}: un proces și o bază de date se instalează și se depanează ușor;
+  \item \textbf{decizia poate fi revizuită}: limitele dintre module sunt viitoarele limite ale serviciilor.
+\end{enumerate}
+
+Ultimul argument corespunde recomandării de a începe cu un monolit, în care limitele potrivite pot fi
+descoperite înainte de separarea în servicii~\cite{fowler2015monolith}. Stilul ales este concretizat de
+deciziile din tabelul~\ref{tbl:adr-stil}.
+
+\begin{table}[H]
+  \caption{Decizii de arhitectură care susțin stilul ales}\label{tbl:adr-stil}
+  \begin{tabular}{|p{1.9cm}|p{7cm}|p{\LTrest{3}{1.9cm+7cm}}|}
+    \hline
+    \textbf{Decizie} & \textbf{Conținut} & \textbf{Legătura cu stilul} \\ \hline
+    ADR 0001 & Căutarea citește direct tabelele altor module. & Excepție acceptată: numai citire, fără
+      copii ale datelor. \\ \hline
+    ADR 0003 & Planificator cu verificare în baza de date și temporizatoare. & Posibil deoarece procesul
+      rulează permanent. \\ \hline
+    ADR 0005 & Blocarea rândului licitației la fiecare ofertă. & Tranzacția locală, motivul principal al
+      alegerii. \\ \hline
+    ADR 0006 & WebSocket pentru actualizări în timp real. & Evenimentele interne ajung direct la
+      browser. \\ \hline
+    ADR 0011 & O singură aplicație web, într-un spațiu de lucru extensibil. & Pregătește marketplace-ul
+      general. \\ \hline
+    ADR 0014 & Jurnalul de administrare primește toate evenimentele. & Un modul nou, adăugat fără
+      modificarea celor care publică. \\ \hline
+    ADR 0015 & Instalare în containere, pe o singură mașină. & Cost de operare redus. \\ \hline
+    ADR 0016 & Efectele evenimentelor pierdute sunt refăcute din baza de date. & Compensează livrarea cel mult o
+      dată. \\ \hline
+    ADR 0017 & Modulele împart o bază de date, dar fiecare tabel are un singur modul care scrie. & Permite tranzacția
+      comună a ofertei. \\ \hline
+  \end{tabular}
+\end{table}
+
+\subsection{Limitele evenimentelor}
+Nu toate comunicările trec prin evenimente. Acestea sunt asincrone și livrate cel mult o dată, deci nu
+pot decide dacă o ofertă este valabilă. Când răspunsul este necesar imediat, un modul apelează altul
+printr-o interfață mică, pe care o definește cel care apelează. Cazul principal este plasarea ofertei, unde
+\texttt{bidding} lucrează în tranzacția modulului \texttt{auction} (ADR 0005).
+
+\subsection{Compromisuri acceptate}
+Alegerea are și costuri, asumate pentru MVP:
+\begin{itemize}
+  \item o defecțiune a procesului oprește întreaga platformă, iar o repornire înseamnă o scurtă
+    întrerupere;
+  \item evenimentele aflate în memorie se pierd la o cădere, de aceea starea importantă este scrisă în baza de
+    date înainte de publicare, iar efectele evenimentelor critice sunt refăcute prin verificări periodice (ADR 0016);
+  \item conexiunile WebSocket și limitele de frecvență sunt păstrate în memorie, deci o a doua instanță nu
+    poate fi adăugată fără modificări;
+  \item separarea modulelor este verificată prin revizuirea codului, nu impusă de rețea.
+\end{itemize}
+
+Aceste limite devin importante doar la creșterea numărului de utilizatori. Magistrala de evenimente se află
+în spatele unei interfețe, astfel încât să poată fi înlocuită cu NATS, iar un modul solicitat să poată deveni
+serviciu separat.

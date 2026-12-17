@@ -1,0 +1,34 @@
+@startuml exchange-rates
+' Exchange rates: from BNM's XML to the price on a card. Code: internal/platform/money/{cache,
+' exchange,handler}.go, internal/platform/money/bnm, web/apps/auto/src/lib/{rates-api,money}.ts.
+' ADR 0007.
+skinparam shadowing false
+skinparam defaultFontSize 14
+skinparam sequenceMessageAlign left
+autonumber
+
+participant "Browser" as Web
+participant "GET /api/rates" as H
+participant "money.CachedRates\n(Proxy)" as Proxy
+participant "bnm.Adapter\n(Adapter)" as Adapter
+participant "BNM" as BNM
+
+Web -> H : once an hour at most
+H -> Proxy : Latest(ctx)
+alt rates younger than 1 h
+  Proxy --> H : rates from memory
+else expired
+  Proxy -> Adapter : Latest(ctx)
+  Adapter -> BNM : today's XML document\n(up to 3 days back if unpublished)
+  alt answer
+    BNM --> Adapter : ValCurs / Valute
+    Adapter --> Proxy : ExchangeRates (exact fractions)
+    Proxy --> H : new rates, kept in memory
+  else failure
+    Adapter --> Proxy : ErrUnavailable
+    Proxy --> H : last good rates (up to 72 h old),\notherwise ErrRatesUnavailable
+  end
+end
+H --> Web : lei per EUR and USD
+Web -> Web : price → EUR, ≈ MDL (100 lei steps)
+@enduml

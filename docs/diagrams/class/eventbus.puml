@@ -53,6 +53,7 @@ package eventbus {
     -name string
     -handler Handler
     -queue chan delivery
+    -dropWhenFull bool
   }
 
   class delivery {

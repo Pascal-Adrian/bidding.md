@@ -1,17 +1,27 @@
 @startuml factory-method
-' Factory Method pattern in bidding.md: backend/internal/catalog/listing.go.
+' Factory Method pattern in bidding.md: backend/internal/catalog/listing.go. Sized for an A4 page.
 ' Roles: Product = Listing, ConcreteProduct = EnglishAuction / ReserveAuction / BuyItNow,
 ' Creator = ListingFactory (factory method New), ConcreteCreator = one factory per type,
-' Client = NewListing (picks the creator by ListingType), catalog's PostgresRepository (rebuilds
-' rows) and auction's, which keeps the product as SaleTerms.
-' Go → UML: interface → «interface», struct → class, empty struct factory → class.
+' Client = NewListing (picks the creator by ListingType) and PostgresRepository (rebuilds rows).
+' SaleTerms is the part of the product that the auction module uses (auction.Details.Terms).
+' Go → UML: interface → «interface», struct → class, empty struct factory → class, package
+' function → class with the stereotype «func». ReserveMet and Clone are on every product.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 30
+skinparam ranksep 45
 hide empty members
+hide circle
 
-title Factory Method — catalog listing types
-
-interface "ListingFactory" as Creator <<interface>> <<Creator>> {
+class "PostgresRepository" as Repo <<Client>> {
+  +ListingByID(ctx, id) (Listing, error)
+}
+class "NewListing" as Client <<Client, func>> {
+  -factories map[ListingType]ListingFactory
+  +NewListing(t, core, p) (Listing, error)
+}
+interface "ListingFactory" as Creator <<interface, Creator>> {
   +Type() ListingType
   +New(core Core, p Prices) (Listing, error)
 }
@@ -23,16 +33,6 @@ class "ReserveAuctionFactory" as RF <<ConcreteCreator>> {
 }
 class "BuyItNowFactory" as BF <<ConcreteCreator>> {
   +New(core, p) (Listing, error)
-}
-
-interface "Listing" as Product <<interface>> <<Product>> {
-  +Type() ListingType
-  +Core() Core
-  +Prices() Prices
-}
-interface "SaleTerms" as Terms <<interface>> {
-  +BuyNowPrice() (money.Money, bool)
-  +ReserveMet(highBid money.Money) (bool, error)
 }
 class "EnglishAuction" as EA <<ConcreteProduct>> {
   -core Core
@@ -48,56 +48,27 @@ class "BuyItNow" as BIN <<ConcreteProduct>> {
   -start money.Money
   -buyNow money.Money
 }
-
-class "NewListing" as Client <<Client func>> {
-  -factories map[ListingType]ListingFactory
-  +NewListing(t ListingType, core Core, p Prices) (Listing, error)
+interface "Listing" as Product <<interface, Product>> {
+  +Type() ListingType
+  +Core() Core
+  +Prices() Prices
+  +Clone() Listing
 }
-class "PostgresRepository" as Repo <<Client>> {
-  +CreateListing(ctx, l Listing) (Listing, error)
-  +ListingByID(ctx, id string) (Listing, error)
-}
-class "auction.PostgresRepository" as AuctionRepo <<Client>> {
-  -toAuction(row, listing) (*Auction, error)
-}
-class "auction.Details" as Details {
-  +Terms catalog.SaleTerms
+interface "SaleTerms" as Terms <<interface>> {
+  +BuyNowPrice() (money.Money, bool)
+  +ReserveMet(highBid money.Money) (bool, error)
 }
 
-Product *-- Terms : embeds
-EF ..|> Creator
-RF ..|> Creator
-BF ..|> Creator
-EA ..|> Product
-RA ..|> Product
-BIN ..|> Product
-
+Repo .right.> Client : rebuilds rows
+Client o-down- "3" Creator : picks by type
+Creator <|.. EF
+Creator <|.. RF
+Creator <|.. BF
 EF ..> EA : creates
 RF ..> RA : creates
 BF ..> BIN : creates
-Creator ..> Product : returns
-
-Client o-- "3" Creator : picks by type
-Repo ..> Client : rebuilds rows through
-Repo ..> Product : stores
-AuctionRepo ..> Client : makes the listing's product
-AuctionRepo ..> Details : builds
-Details --> Terms : asks the rules
-
-note bottom of RF
-  start > 0, reserve > start,
-  no buy-now price
-end note
-note bottom of BF
-  start > 0, buy-now > start,
-  no reserve
-end note
-note bottom of EF
-  start > 0,
-  no reserve, no buy-now
-end note
-note right of Client
-  Knows only ListingType → ListingFactory.
-  Never names a concrete product.
-end note
+EA ..|> Product
+RA ..|> Product
+BIN ..|> Product
+Product *-right- Terms
 @enduml

@@ -2,71 +2,65 @@
 ' Placing a bid, as decisions: each refusal and its HTTP answer.
 ' Code: cmd/api/routes.go, internal/bidding/handler.go, internal/auction/state.go (OnBid),
 ' internal/bidding/chain.go (DefaultChain), internal/bidding/service.go (Execute).
+' Every refusal after BEGIN rolls the transaction back.
 skinparam shadowing false
-title Place a bid — POST /api/auctions/{auctionID}/bids
+skinparam defaultFontSize 13
+skinparam ConditionEndStyle hline
 
 start
 if (valid session?) then (no)
   :401 unauthenticated;
   stop
-endif
-if (under 20 bids/minute for this user?) then (no)
-  :429 rate_limited + Retry-After;
+elseif (over 20 bids/minute?) then (yes)
+  :429 rate_limited;
+  stop
+elseif (invalid body?) then (yes)
+  :400 bad_request
+  422 validation_failed;
   stop
 endif
-if (one JSON object, amount > 0,\ncurrency EUR/USD/MDL?) then (no)
-  :400 bad_request / 422 validation_failed;
-  stop
-endif
-:BEGIN; lock the auction row\n(SELECT … FOR UPDATE);
-note right: waits for any other bid,\nretraction or end of this auction
+:BEGIN; lock the auction row (SELECT … FOR UPDATE);
 if (auction exists?) then (no)
   :404 auction_not_found;
   stop
 endif
 :at := now(), taken after the lock;
-if (auction active/extended and at < EndsAt?\n(Auction.OnBid)) then (no)
-  :ROLLBACK;
+if (active or extended, at < EndsAt?) then (no)
   :409 auction_not_open;
   stop
 endif
 if (EndsAt − at ≤ 2 min?) then (yes)
-  :EndsAt += 2 min, state Extended\n(AuctionExtended recorded);
+  :EndsAt += 2 min, state Extended;
 endif
 partition "validation chain (Chain of Responsibility)" {
-  if (BidderVerified: email + phone?) then (no)
-    :ROLLBACK;
-    :403 verification_required;
+  if (not verified?) then (yes)
+    :403
+    verification_required;
     stop
-  endif
-  if (NotBackedOut: never backed out\nof a won auction?) then (no)
-    :ROLLBACK;
-    :403 bidding_banned;
+  elseif (backed out before?) then (yes)
+    :403
+    bidding_banned;
     stop
-  endif
-  if (NotSeller?) then (no)
-    :ROLLBACK;
-    :403 own_auction;
+  elseif (own auction?) then (yes)
+    :403
+    own_auction;
     stop
-  endif
-  if (AuctionOpen) then (no)
-    :ROLLBACK;
-    :409 auction_not_open;
+  elseif (not open?) then (yes)
+    :409
+    auction_not_open;
     stop
-  endif
-  if (MinimumIncrement: same currency\nand ≥ minimum (start price, or\nhigh bid + increment)?) then (no)
-    :ROLLBACK;
-    :422 wrong_currency /\n409 below_minimum;
+  elseif (too low or wrong currency?) then (yes)
+    :409 below_minimum
+    422 wrong_currency;
     stop
-  endif
-  if (BidLimit: new account\nand > €100,000?) then (yes)
-    :ROLLBACK;
-    :403 bid_limit;
+  elseif (new account over limit?) then (yes)
+    :403
+    bid_limit;
     stop
   endif
 }
-:INSERT bid (UUIDv7);\nINSERT bid_commands (place_bid);
-:UPDATE auction (ends_at, state, has_bids);\nCOMMIT;
+:INSERT the bid and its bid_commands entry;
+:UPDATE the auction; COMMIT;
 :publish AuctionExtended (if any), BidPlaced;
 :201 the bid;
 stop

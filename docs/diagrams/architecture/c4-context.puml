@@ -1,0 +1,37 @@
+@startuml c4-context
+' C4 level 1 — system context of bidding.md (docs/architecture.md §1, §5).
+' Who uses the platform and which external systems it talks to. Uses the C4 macros bundled with
+' PlantUML (stdlib, no network). "mock" = the adapter exists, the real provider does not yet.
+!include <C4/C4_Context>
+
+LAYOUT_TOP_DOWN()
+skinparam defaultFontName Helvetica
+
+title System context — auto.bidding.md
+
+Person(buyer, "Buyer", "Searches cars, bids, watches auctions, pays the platform fee, confirms the purchase")
+Person(seller, "Seller", "Lists cars, follows the auction, negotiates, hands the car over")
+Person(moderator, "Moderator", "Admin role: reviews listings, reads reported deals, acts on deals and users")
+System_Ext(crawler, "Search engines and link previews", "Read HTML without running JavaScript")
+
+System(platform, "bidding.md", "Car auctions for the Moldovan market: listings with review, timed auctions with live bids and anti-sniping, deals, moderation")
+
+System_Ext(bnm, "BNM exchange rates", "National Bank of Moldova, daily official rates (XML)")
+System_Ext(smtp, "SMTP relay", "Delivers verification and reset codes. Mailpit stands in for it today")
+System_Ext(sms, "SMS gateway [mock]", "Phone codes; today they are written to the log")
+System_Ext(pay, "Payment providers [mock]", "MAIB, Paynet, MIA: the buyer fee only, never the car price")
+System_Ext(vin, "VIN decoder [mock]", "Prefills the sell form from a VIN")
+
+Rel(buyer, platform, "Bids, pays the fee, messages the seller", "HTTPS, WebSocket")
+Rel(seller, platform, "Lists cars, negotiates, messages the buyer", "HTTPS, WebSocket")
+Rel(moderator, platform, "Reviews and moderates", "HTTPS")
+Rel(crawler, platform, "Reads auction pages, sitemap.xml", "HTTPS")
+
+Rel(platform, bnm, "Reads the day's rates (cached 1 h)", "HTTPS, XML")
+Rel(platform, smtp, "Sends codes", "SMTP")
+Rel(platform, sms, "Sends phone codes", "sms.Sender port")
+Rel(platform, pay, "Charges and refunds the buyer fee; receives signed webhooks", "payment.ProviderFactory port")
+Rel(platform, vin, "Decodes a VIN", "vehicle.VINDecoder port")
+
+SHOW_LEGEND()
+@enduml

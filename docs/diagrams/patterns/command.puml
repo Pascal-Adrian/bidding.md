@@ -1,126 +1,67 @@
 @startuml command
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Command pattern — bid commands (backend/internal/bidding/command.go, service.go).
 ' Roles: Command = Command, ConcreteCommands = PlaceBid, RetractBid, BuyNow, Receiver = Book,
 ' Invoker = Service.Execute, history = Record rows in bid_commands, replayed by Service.Replay.
 ' Go → UML: interface → «interface», struct → class, func field → operation.
-skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 30
+skinparam ranksep 45
+skinparam classAttributeIconSize 0
 hide empty members
+hide circle
 
-title Command — PlaceBid / RetractBid / BuyNow, logged and replayable (bidding)
-
-interface Command <<interface>> <<Command>> {
+class "Handler" as Client <<Client>>
+class "Service" as Svc <<Invoker>> {
+  +Execute(ctx, cmd Command) (Record, error)
+  +Replay(ctx, auctionID) (*Book, error)
+}
+interface "Command" as C <<interface, Command>> {
   +AuctionID() string
   +Execute(ctx, ex *Execution) (Record, eventbus.Event, error)
   -lock(a Auctions) lockFunc
 }
-
-class PlaceBid <<ConcreteCommand>> {
+class "PlaceBid" as P <<ConcreteCommand>> {
   +Auction string
   +Bidder Bidder
   +Amount money.Money
-  --
-  +Execute() : validation chain → new bid (UUIDv7) → BidPlaced
-  -lock() : Auctions.AcceptBid (anti-sniping)
 }
-
-class RetractBid <<ConcreteCommand>> {
+class "RetractBid" as R <<ConcreteCommand>> {
   +Auction string
   +BidderID string
   +BidID string
-  --
-  +Execute() : own standing bid, until RetractCutoff → BidRetracted
-  -lock() : Auctions.AcceptRetraction (no bid left → buy-now reopens)
 }
-
-class BuyNow <<ConcreteCommand>> {
+class "BuyNow" as N <<ConcreteCommand>> {
   +Auction string
   +Buyer Bidder
-  --
-  +Execute() : purchase chain → last bid at the buy-now price
-  -lock() : Auctions.BuyNow (ends the auction)
 }
-
-class Service <<Invoker>> {
-  -auctions Auctions
-  -repo Repository
-  -chain, buyNowChain BidHandler
-  -bus eventbus.Publisher
-  --
-  +Execute(ctx, cmd Command) (Record, error)
-  +Replay(ctx, auctionID) (*Book, error)
-}
-note right of Service
-  Execute, the same for every command:
-  1. cmd.lock(auctions): SELECT … FOR UPDATE on the auction
-  2. load the bid book in that transaction
-  3. cmd.Execute(ex): checks, then Record.apply
-  4. repo.Save: bid change + bid_commands row
-  5. after commit: publish the event, if any
-  A rejected command rolls back: nothing logged
-end note
-
-class Execution {
-  +Auction auction.Locked
-  +Sheet (Book, StartPrice, CategoryPath)
-  +Chain, BuyNowChain BidHandler
-  +Account func(ctx, bidderID) (Account, error)
-}
-
-class Book <<Receiver>> {
-  +AuctionID string
-  +Currency money.Currency
+class "Book" as B <<Receiver>> {
   +Bids []Bid
-  --
   +High() (Bid, bool)
 }
-
-class Record <<history>> {
+class "Record" as Rec <<logged in bid_commands>> {
   +Seq int64
   +Kind Kind
   +AuctionID, IssuedBy, BidID string
   +Amount money.Money
   +At time.Time
-  --
   -apply(b *Book) error
 }
-note bottom of Record
-  one row of bid_commands.
-  apply = the command's effect without its checks:
-  Execute calls it after the checks,
-  Replay calls it for each logged command
-  from an empty book → equals the bids table
-end note
-
-interface Repository <<interface>> {
-  +LockedSheet(ctx, tx uow.Tx, auctionID) (Sheet, error)
-  +LockBidder(ctx, tx uow.Tx, bidderID) (Account, error)
-  +Save(ctx, tx uow.Tx, rec Record) error
-  +Sheet(ctx, auctionID) (Sheet, error)
+interface "Repository" as St <<interface>> {
+  +LockedSheet(ctx, tx, auctionID) (Sheet, error)
+  +Save(ctx, tx, rec Record) error
   +Records(ctx, auctionID) ([]Record, error)
 }
-
-interface Auctions <<interface>> {
-  +AcceptBid(ctx, id, place auction.PlaceFunc) (auction.Details, error)
-  +AcceptRetraction(ctx, id, retract auction.PlaceFunc) (auction.Details, error)
-  +BuyNow(ctx, id, buyerID, record auction.PlaceFunc) (auction.Details, error)
-}
-
-class "bidding.Handler (HTTP)" as Client <<Client>>
-
-PlaceBid ..|> Command
-RetractBid ..|> Command
-BuyNow ..|> Command
-Client ..> PlaceBid : creates
-Client ..> RetractBid : creates
-Client ..> BuyNow : creates
-Client --> Service : Execute(cmd)
-Service --> Command : runs
-Service --> Auctions : lock
-Service --> Repository : save / load
-Command ..> Execution
-Execution --> Book
-Command ..> Record : returns
-Record ..> Book : apply
-Repository ..> Record : bid_commands
+Client -right-> Svc
+Svc -right-> C : runs
+C <|.. P
+C <|.. R
+C <|.. N
+Svc --> St : saves
+P ..> Rec : returns
+R ..> Rec : returns
+N ..> Rec : returns
+Rec .right.> B : apply
+St .right.> Rec
 @enduml

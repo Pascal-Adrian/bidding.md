@@ -1,7 +1,226 @@
-\chapter{Testare și demonstrație}
+% Results obtained on 17.12.2026: go test -race ./... on a fresh database, pnpm run test,
+% make test-e2e-stack (make test-e2e: 14.12.2026). Screenshots (14.12.2026): the Go server with the app built from this
+% commit and the demo data of backend/cmd/seed, in a temporary database.
+\chapter{TESTARE ȘI DEMONSTRAȚIE}
+\label{ch:testare}
+% A thin frame: most screenshots have a white background.
+\newcommand{\captura}[1]{{\setlength{\fboxsep}{0.6pt}\setlength{\fboxrule}{0.5pt}\fbox{#1}}}
+
+Capitolul arată cum sunt verificate șabloanele: întâi separat, apoi împreună, sub concurență și în browser. La
+final, aplicația este prezentată în funcțiune, pe telefon, tabletă și calculator.
+
+\section{Niveluri de testare}
+Testele sunt împărțite pe patru niveluri, prezentate în tabelul~\ref{tbl:niveluri-testare}. Toate testele au trecut la
+17 decembrie 2026, pe o singură mașină; testul paginii principale a fost rulat ultima dată la 14 decembrie.
+
+\begin{table}[H]
+  \caption{Nivelurile de testare}\label{tbl:niveluri-testare}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{3.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.2cm+4.6cm}}|>{\RaggedRight\arraybackslash}p{4.6cm}|}
+    \hline
+    \textbf{Nivel} & \textbf{Ce verifică} & \textbf{Rezultat} \\ \hline
+    Server & Șabloanele, regulile de domeniu și accesul la o bază PostgreSQL reală & 368 de funcții de test \\ \hline
+    Interfață & Componentele și logica din browser, cu API simulat (Vitest) & 270 de teste, în 44 de fișiere \\ \hline
+    Pagina principală & Încărcarea în browser, cu API simulat (Playwright) & Telefon și calculator \\ \hline
+    Fluxul complet & Aplicația construită, serverul Go și baza de date (Playwright) & Telefon și calculator \\ \hline
+  \end{tabular}
+\end{table}
+
+Testele serverului rulează cu detectorul de accesări concurente al limbajului Go. Cele care au nevoie de PostgreSQL sunt
+omise dacă baza de date nu este configurată. La fiecare cerere de integrare, primele două niveluri sunt rulate automat;
+testele Playwright sunt pornite manual.
 
 \section{Teste pentru fiecare șablon}
-De completat.
+Fiecare șablon are cel puțin un test care îi demonstrează comportamentul specific, nu doar rezultatul final.
+Tabelul~\ref{tbl:teste-sabloane} indică testul cel mai relevant; celelalte sunt descrise în
+capitolele~\ref{ch:creationale}--\ref{ch:comportamentale}.
+
+% Keep in sync with the "Test" lines of docs/patterns.md.
+\begin{longtable}{|>{\RaggedRight\arraybackslash}p{3.1cm}|>{\RaggedRight\arraybackslash}p{7.1cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{3.1cm+7.1cm}}|}
+  \longtablecaption{Testul reprezentativ al fiecărui șablon}\label{tbl:teste-sabloane}\\
+  \hline
+  \textbf{Șablon} & \textbf{Test} & \textbf{Ce demonstrează} \\ \hline
+\endfirsthead
+  \tablecontinuation{3}
+  \hline
+  \textbf{Șablon} & \textbf{Test} & \textbf{Ce demonstrează} \\ \hline
+\endhead
+  Factory Method & \path{TestNewListingPicksTheFactory} & Tipul cerut decide obiectul concret. \\ \hline
+  Abstract Factory & \path{TestFamiliesDoNotMix} & Obiectele de la furnizori diferiți nu pot fi combinate. \\ \hline
+  Builder & \path{TestBuildCollectsAllErrors} & Toate greșelile sunt raportate odată, la construire. \\ \hline
+  Prototype & \path{TestCloneForRelist} & Modificarea clonei nu schimbă originalul. \\ \hline
+  Adapter & \path{TestAdapterDecode} & Datele furnizorului sunt traduse în tipurile proiectului. \\ \hline
+  Decorator & \path{TestDecoratorsWrapAnyCard} & Un strat poate înveli orice card. \\ \hline
+  Facade & \path{TestPayFeeProviders} & Un singur apel coordonează comisionul, conversia și plata. \\ \hline
+  Composite & \path{TestCompositeUniformTreatment} & Frunzele și grupurile sunt folosite la fel. \\ \hline
+  Proxy & \path{TestCachedRatesTTL} & Apelurile repetate nu mai ajung la serviciul real. \\ \hline
+  Observer & \path{TestHandlerFailuresAreIsolated} & Eroarea unui abonat nu îi afectează pe ceilalți. \\ \hline
+  State & \path{TestTransitions} & Fiecare stare acceptă doar operațiile sale. \\ \hline
+  Strategy & \path{TestIncrementStrategies} & Fiecare regulă poate fi verificată separat. \\ \hline
+  Command & \path{TestReplayRebuildsTheBook} & Comenzile din jurnal refac aceeași listă de oferte. \\ \hline
+  Chain of Resp. & \path{TestChainCanBeReordered} & Ordinea depinde doar de construirea lanțului. \\ \hline
+\end{longtable}
+
+Șabloanele au simplificat testele serverului. Datorită interfețelor, dependențele pot fi înlocuite fără biblioteci de
+simulare: un furnizor de curs care numără apelurile, un repository în memorie sau un ceas controlat de test. Din acest motiv,
+timpul de valabilitate al cursului sau încheierea unei licitații se verifică fără așteptare.
+
+\section{Testul de concurență}
+\label{sec:concurenta}
+Cea mai importantă cerință este ca două oferte simultane să nu poată fi acceptate pe baza aceluiași preț. Comanda
+\texttt{PlaceBid} este de aceea executată cu rândul licitației blocat prin \texttt{SELECT \ldots{} FOR UPDATE}, iar
+două teste din fișierul \texttt{service\_test.go} verifică acest mecanism, pe conexiuni separate la PostgreSQL.
+
+\subsection{Două oferte identice}
+\texttt{TestConcurrentBidsAreSerialized} nu se bazează pe noroc, ci forțează suprapunerea. Testul adaugă la sfârșitul
+lanțului de validare un obiect \texttt{gate}, care oprește prima ofertă în interiorul tranzacției
+(listingul~\ref{lst:test-concurenta}). Posibilitatea de a introduce o verificare fără modificarea serviciului este oferită
+chiar de Chain of Responsibility.
+
+\Needspace{27\baselineskip}
+\begin{lstlisting}[caption={Testul a două oferte simultane},label={lst:test-concurenta}]
+chain := Chain(&BidderVerified{}, &NotSeller{}, &AuctionOpen{},
+	&MinimumIncrement{Increments: DefaultIncrementSchedule()}, g)
+// ... svc uses this chain; place executes a PlaceBid of EUR 5,000
+
+go place(r.bidders[0], first)
+// ... wait until the first bid reaches the gate, holding the row lock
+go place(r.bidders[1], second)
+select {
+case err := <-second:
+	t.Fatalf("the second bid finished while the first held the lock: %v", err)
+case <-time.After(200 * time.Millisecond): // waiting for the lock, as it should
+}
+
+unblock()
+if err := <-first; err != nil {
+	t.Fatalf("first bid: %v", err)
+}
+if err := <-second; !errors.Is(err, ErrBelowMinimum) {
+	t.Fatalf("second bid: err = %v, want ErrBelowMinimum", err)
+}
+\end{lstlisting}
+
+A doua ofertă așteaptă, apoi vede prețul nou și este refuzată, deoarece nu mai atinge suma minimă.
+
+\subsection{Cincizeci de oferte}
+\texttt{TestFiftyConcurrentBidsStayConsistent} pornește în același moment 50 de oferte de la cinci ofertanți, între 5\,000 și
+7\,400 EUR, fiecare sumă de două ori. Ordinea nu este cunoscută, deci testul verifică reguli valabile pentru orice ordine:
+\begin{itemize}
+  \item fiecare ofertă este acceptată sau refuzată ca fiind sub minim, fără alte erori;
+  \item fiecare ofertă acceptată o depășește pe precedenta cu cel puțin 100 EUR;
+  \item ofertele salvate, jurnalul comenzilor și răspunsurile primite coincid, iar reluarea jurnalului dă același rezultat;
+  \item licitația s-ar încheia cu ultima ofertă acceptată.
+\end{itemize}
+
+\subsection{Verificarea testelor}
+Un test de concurență poate trece și întâmplător. De aceea, ambele teste au fost repetate de 30 de ori, cu și fără blocarea
+rândului, într-o copie a codului din care a fost eliminată doar clauza \texttt{FOR UPDATE}
+(tabelul~\ref{tbl:verificare-blocare}).
+
+\begin{table}[H]
+  \caption{Rezultatul a 30 de rulări, cu și fără blocare}\label{tbl:verificare-blocare}
+  \begin{tabular}{|p{\LTrest{3}{3.4cm+3.4cm}}|p{3.4cm}|p{3.4cm}|}
+    \hline
+    \textbf{Test} & \textbf{Cu blocare} & \textbf{Fără blocare} \\ \hline
+    Două oferte identice & 30 reușite & 30 eșuate \\ \hline
+    Cincizeci de oferte & 30 reușite & 29 eșuate, una reușită \\ \hline
+  \end{tabular}
+\end{table}
+
+Fără blocare, ambele oferte identice sunt acceptate de fiecare dată. Testul cu 50 de oferte a trecut o singură dată, din
+întâmplare, ceea ce arată de ce este util și testul care forțează suprapunerea. Cu
+blocare, numărul ofertelor acceptate din cele 50 a variat între 1 și 16, în funcție de ordinea sosirii, dar regulile au fost
+respectate de fiecare dată. Testul verifică corectitudinea, nu viteza: nu a fost efectuat un test de încărcare.
+
+\section{Testul complet în browser}
+Testul din \path{web/apps/auto/e2e/stack/auction-flow.spec.ts} parcurge întreaga platformă, fără API simulat. Playwright
+construiește aplicația, pornește serverul Go și folosește o bază de date separată. Pașii sunt:
+\begin{enumerate}
+  \item vânzătorul își creează contul și confirmă telefonul și adresa de e-mail;
+  \item completează anunțul pornind de la codul VIN, adaugă cinci fotografii și îl trimite la verificare
+    (Adapter, Builder, Factory Method);
+  \item moderatorul aprobă anunțul, iar licitația este creată printr-un eveniment (Observer, State);
+  \item cumpărătorul își creează contul și licitează (Command, Chain of Responsibility, Strategy);
+  \item licitația se încheie, iar ambele părți ajung la pagina tranzacției (State, Observer, Facade).
+\end{enumerate}
+
+Testul rulează de două ori, pe un ecran de telefon și pe unul de calculator, deoarece licitarea are componente diferite:
+foaie glisantă, respectiv panou lateral. Aprobarea se face direct prin API, iar așteptările sunt scurtate prin rute
+disponibile doar în dezvoltare, care citesc codul SMS și aduc termenul licitației la momentul curent. Plata comisionului și
+confirmarea vânzării nu fac parte din acest test; ele sunt verificate de testele fațadei.
 
 \section{Demonstrație}
-De completat.
+\label{sec:demonstratie}
+Capturile următoare provin din aplicația pornită local, cu datele demonstrative ale proiectului; fotografiile mașinilor sunt
+ilustrații generate. Au fost folosite trei dimensiuni: telefon (390\,px), tabletă (834\,px) și calculator
+(1440\,px).
+
+\subsection{Publicarea unei mașini}
+În figura~\ref{fig:demo-vanzare}, vânzătorul a introdus doar codul VIN. Adaptorul decodorului, simulat în această versiune, a
+completat nouă câmpuri. La finalul formularului, \texttt{CarListingBuilder} validează toate datele, iar fabrica tipului ales
+creează anunțul.
+
+\begin{figure}[H]
+  \centering
+  \captura{\includegraphics[height=8.2cm]{screens/sell-vin-phone}}\hspace{0.8cm}%
+  \captura{\includegraphics[height=8.2cm]{screens/sell-vin-tablet}}
+
+  \vspace{0.4cm}
+  \captura{\includegraphics[width=13cm]{screens/sell-vin-desktop}}
+  \caption{Completarea anunțului după codul VIN: telefon, tabletă și calculator}\label{fig:demo-vanzare}
+\end{figure}
+
+\subsection{O ofertă în ultimele minute}
+Figura~\ref{fig:demo-licitare} prezintă aceeași licitație, deschisă simultan de trei utilizatori. Cel de pe telefon
+licitează 9\,600 EUR când mai sunt mai puțin de două minute. După confirmare:
+\begin{itemize}
+  \item timpul rămas crește cu două minute (\textbf{State});
+  \item suma minimă devine 9\,700 EUR, după pasul categoriei (\textbf{Strategy});
+  \item prețul, timpul și mesajul despre depășirea ofertei apar pe celelalte două ecrane, fără reîncărcare
+    (\textbf{Observer});
+  \item echivalentul în lei folosește cursul BNM reținut de server (\textbf{Proxy}, \textbf{Adapter}).
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \captura{\includegraphics[height=8.2cm]{screens/late-bid-phone}}\hspace{0.5cm}%
+  \captura{\includegraphics[height=8.2cm]{screens/live-phone}}\hspace{0.5cm}%
+  \captura{\includegraphics[height=8.2cm]{screens/live-tablet}}
+
+  \vspace{0.4cm}
+  \captura{\includegraphics[width=13cm]{screens/live-desktop}}
+  \caption{Licitarea: înainte și după ofertă pe telefon, apoi ceilalți doi utilizatori}\label{fig:demo-licitare}
+\end{figure}
+
+\subsection{Evenimentele}
+Aceeași ofertă a produs o notificare pentru utilizatorul depășit și înregistrări în jurnalul moderatorului
+(figura~\ref{fig:demo-evenimente}). În jurnal se văd, de jos în sus, prelungirea, oferta, încheierea și câștigarea
+licitației. Modulul \texttt{bidding} nu cunoaște niciunul dintre aceste ecrane.
+
+\begin{figure}[H]
+  \centering
+  \captura{\includegraphics[height=6cm]{screens/notifications-phone}}
+
+  \vspace{0.4cm}
+  \captura{\includegraphics[width=0.99\linewidth]{screens/event-log-desktop}}
+  \caption{Notificarea pe telefon și jurnalul evenimentelor pe calculator}\label{fig:demo-evenimente}
+\end{figure}
+
+\subsection{Încheierea tranzacției}
+După încheierea licitației, câștigătorul ajunge la pagina din figura~\ref{fig:demo-tranzactie}. Ecranul primește printr-un singur
+apel la \texttt{CheckoutFacade} prețul, termenul, pașii și comisionul. Comisionul de 288 EUR reprezintă 3\,\% din preț,
+după strategia categoriei, iar cele trei butoane corespund familiilor de plată din Abstract Factory, deocamdată simulate.
+
+\begin{figure}[H]
+  \centering
+  \captura{\includegraphics[height=8.2cm]{screens/deal-phone}}\hspace{0.8cm}%
+  \captura{\includegraphics[height=8.2cm]{screens/deal-tablet}}
+
+  \vspace{0.4cm}
+  \captura{\includegraphics[width=13cm]{screens/deal-desktop}}
+  \caption{Pagina tranzacției: telefon, tabletă și calculator}\label{fig:demo-tranzactie}
+\end{figure}
+
+Trei utilizări nu pot fi arătate în interfață. Promovările realizate cu Decorator și reluarea jurnalului de comenzi există
+doar în cod și în teste, iar arborele de categorii (Composite) lucrează în spatele regulilor de comision și de
+licitare.

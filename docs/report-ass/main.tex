@@ -1,15 +1,21 @@
 % ASS report (software architecture). Source of truth: docs/architecture.md + docs/adr/.
-% Build: `make report-ass` (latexmk + LuaLaTeX) → docs/report-ass/report-ass.pdf
-\documentclass[12pt, a4paper, oneside]{report}
+% Build: `make report-ass` (latexmk + LuaLaTeX + biber) → docs/report-ass/report-ass.pdf
+\documentclass{../shared/utm_report}
 \input{../shared/preamble}
 
-\title{Arhitectura platformei de licitații online bidding.md}
+\hypersetup{pdftitle={Arhitectura platformei de licitații online bidding.md}}
 
 \begin{document}
 
+% Title page, abstract and contents count as pages but show no page number.
+\utmfrontmatter
 \paginatitlu{Arhitectura sistemelor software}{Arhitectura platformei de licitații online bidding.md}
-\listele
+\input{chapters/00-adnotare}
+\clearpage
+\tableofcontents
+\clearpage
 
+\utmmainmatter
 \input{../shared/chapters/01-introducere}
 \input{../shared/chapters/02-cerinte}
 \input{chapters/03-atribute-calitate}
@@ -21,5 +27,9 @@
 \input{chapters/09-deployment-scalabilitate}
 \input{chapters/10-evaluare}
 \input{chapters/11-concluzii}
+
+\utmbibliografie
+
+% Appendices, when there are any: \appendix, then \appendixchapter{Titlu} for each one.
 
 \end{document}

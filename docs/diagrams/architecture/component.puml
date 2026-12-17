@@ -1,0 +1,69 @@
+@startuml component
+' C4 level 3 in UML component notation: the modules of the backend monolith and the
+' synchronous calls between them (docs/architecture.md §3, §8). Arrows go through a port
+' (interface), usually owned by the caller, wired in cmd/api. Events: component-events.puml.
+' Laid out to stay readable at A4 width.
+' Not drawn: every module uses platform/httpx, platform/auth, platform/db and its own tables.
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam defaultFontSize 15
+skinparam packageStyle rectangle
+skinparam nodesep 30
+skinparam ranksep 45
+top to bottom direction
+
+title Components — Go backend (synchronous calls)
+
+component "cmd/api\nrouter (chi), middleware, wiring, SPA + meta tags, scheduler" as api
+
+package "Business modules" as modules {
+  component "vehicle\ncar fields, builder,\nVIN decoder port" as vehicle
+  component "bidding\nbid commands,\nvalidation chain" as bidding
+  component "checkout\norder, buyer fee,\nchecklists" as checkout
+  component "messaging\ndeal threads, reports,\nmoderator actions" as messaging
+  component "admin\nreview queue, deals,\nusers, event log" as admin
+  component "catalog\nlistings, review,\nphotos, fees" as catalog
+  component "auction\nlifecycle (State),\nscheduler" as auction
+  component "payment\nMAIB · Paynet · MIA\n(mock gateways)" as payment
+  component "user\naccounts, sessions,\ncodes, watchlist" as user
+  component "search\nbrowse, auction page\n(read only)" as search
+  component "notification\nin-app" as notification
+  component "live\nevents → sockets" as live
+}
+
+package "platform" as platform {
+  component "money\nrates cache,\nBNM adapter" as money
+  component "storage · imageproc\nmail · sms" as infra
+  component "ws\nWebSocket hub" as ws
+  component "eventbus\nin-process" as bus
+}
+
+api --> modules : HTTP handlers
+
+vehicle --> catalog : Catalog,\nListingStore
+vehicle --> auction : Auctions
+bidding --> auction : Auctions
+auction --> bidding : Outcomes
+auction --> catalog : SaleTerms
+bidding --> checkout : Purchases
+checkout --> auction : Sales,\nDealAuctions
+checkout --> catalog : FeeCalculator
+checkout --> payment : Providers
+checkout --> money : Converter
+messaging --> auction : Deals,\nOpenDeals
+messaging --> checkout : OverdueDeals
+messaging --> user : Accounts
+admin --> user : Accounts
+catalog --> infra
+user --> infra
+live --> ws
+messaging --> ws
+
+auction -[hidden]-> search
+payment -[hidden]-> notification
+user -[hidden]-> live
+search -[hidden]-> money
+notification -[hidden]-> infra
+live -[hidden]-> bus
+@enduml

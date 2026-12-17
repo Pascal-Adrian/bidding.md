@@ -1,12 +1,186 @@
-\chapter{Atribute de calitate și scenarii}
+% Source of truth: docs/architecture.md §2 (quality attributes and scenarios).
+\chapter{ATRIBUTE DE CALITATE ȘI SCENARII}
+\label{ch:atribute}
+
+% \scenariu{titlu}{label}{sursa}{stimul}{artefact}{mediu}{răspuns}{măsura}{dovada}
+\newcommand{\scenariu}[9]{%
+  \begin{table}[H]
+    \caption{#1}\label{#2}
+    \begin{tabular}{|>{\bfseries}p{2.6cm}|>{\RaggedRight\arraybackslash}p{\LTrest{2}{2.6cm}}|}
+      \hline
+      Element & \textbf{Descriere} \\ \hline
+      Sursa & #3 \\ \hline
+      Stimulul & #4 \\ \hline
+      Artefactul & #5 \\ \hline
+      Mediul & #6 \\ \hline
+      Răspunsul & #7 \\ \hline
+      Măsura & #8 \\ \hline
+      Dovada & #9 \\ \hline
+    \end{tabular}
+  \end{table}%
+}
 
 \section{Atribute de calitate prioritare}
-% Performanță, disponibilitate, consistență, securitate, modificabilitate.
-De completat.
+Arhitectura este determinată mai ales de cerințele nefuncționale din
+tabelul~\ref{tbl:cerinte-nefunctionale}: aceleași funcții pot fi realizate în multe structuri, dar nu
+toate rezistă la oferte simultane sau la o repornire în timpul unei licitații. Din aceste cerințe au
+fost alese șase atribute, în ordinea priorității:
+\begin{enumerate}
+  \item \textbf{consistența la oferte concurente}: o ofertă este o promisiune de plată, deci nu pot exista
+    doi câștigători;
+  \item \textbf{latența ofertelor în timp real}: un cumpărător care vede un preț vechi în ultimele minute
+    licitează greșit;
+  \item \textbf{disponibilitatea}: licitațiile se încheie la ore fixe, indiferent de starea serverului;
+  \item \textbf{securitatea}: platforma păstrează conturi, date de contact și conversații private;
+  \item \textbf{utilizabilitatea pe telefon}: interfața este proiectată întâi pentru ecranul mic;
+  \item \textbf{extensibilitatea}: același sistem trebuie să poată deveni un marketplace general.
+\end{enumerate}
 
 \section{Scenarii de calitate}
-% Sursă, stimul, artefact, mediu, răspuns, măsură.
-De completat.
+Fiecare atribut este descris printr-un scenariu cu șase elemente: sursa, stimulul, artefactul, mediul,
+răspunsul și măsura~\cite{bass2021}. La acestea a fost adăugată dovada, adică testul sau decizia de
+arhitectură care susține răspunsul. Deciziile sunt înregistrate ca ADR (\textit{Architecture Decision
+Record}) în directorul \texttt{docs/adr}. O măsură fără o probă în spate este numită explicit țintă.
+
+\subsection{Consistența la oferte concurente}
+Scenariul din tabelul~\ref{tbl:sc-consistenta} descrie ultimele minute ale unei licitații disputate.
+
+\scenariu{Scenariul S1: oferte simultane}{tbl:sc-consistenta}
+  {Mai mulți cumpărători verificați.}
+  {50 de oferte trimise în același moment pentru aceeași mașină, fiecare sumă de câte două ori.}
+  {Modulele \texttt{bidding} și \texttt{auction}, baza de date PostgreSQL.}
+  {Funcționare normală, conexiuni diferite la baza de date.}
+  {Ofertele sunt prelucrate pe rând, sub blocarea rândului licitației. O ofertă rămasă sub minim este
+   refuzată.}
+  {Fiecare ofertă acceptată o depășește pe precedenta cu cel puțin pasul minim; ofertele, jurnalul de
+   comenzi și reluarea lui coincid.}
+  {\texttt{TestFiftyConcurrentBidsStayConsistent}, ADR 0005.}
+
+Soluția este o singură tranzacție, care blochează rândul licitației cu \texttt{SELECT \ldots{} FOR
+UPDATE}, citește prețul curent, validează oferta și o scrie. Aceeași blocare este folosită și de
+încheierea licitației. Astfel, o ofertă din ultima secundă fie prelungește licitația, fie este
+refuzată, dar nu se poate pierde între cele două situații (\texttt{TestBidAndEndAreSerialized}, ADR
+0003). Prețul plătit este că ofertele pentru aceeași mașină așteaptă una după alta; licitațiile
+diferite nu se influențează.
+
+\subsection{Latența ofertelor în timp real}
+Tabelul~\ref{tbl:sc-latenta} descrie drumul unei oferte până la ceilalți privitori.
+
+\scenariu{Scenariul S2: propagarea unei oferte}{tbl:sc-latenta}
+  {Un cumpărător.}
+  {O ofertă este acceptată în timp ce alți utilizatori privesc aceeași licitație.}
+  {Modulul \texttt{live}, hub-ul WebSocket, cache-ul aplicației web.}
+  {Câteva sute de privitori conectați, unii cu legătură lentă.}
+  {După confirmarea tranzacției, prețul nou este trimis tuturor celor abonați la licitație. Un client a
+   cărui coadă s-a umplut este deconectat și se reconectează.}
+  {Țintă: prețul nou este vizibil în mai puțin de 1 secundă; un client lent nu îi întârzie pe ceilalți.}
+  {Pentru clientul lent: \texttt{TestHub\_SlowClientIsKicked}, ADR 0006. Latența nu a fost încă
+   măsurată sub încărcare.}
+
+Serverul trimite actualizările printr-o conexiune WebSocket, în locul interogării periodice, care ar
+fi adus prețul cu întârziere de până la un interval. Livrarea este de tip \enquote{cel mult o dată}:
+după o
+întrerupere, aplicația se abonează din nou, dar o ofertă ratată devine vizibilă abia la următoarea actualizare. Baza
+de date rămâne sursa adevărului, iar serverul verifică fiecare ofertă față de prețul real.
+
+\subsection{Disponibilitatea}
+Tabelul~\ref{tbl:sc-disponibilitate} tratează situația în care serverul este oprit exact când o licitație
+trebuie să se încheie.
+
+\scenariu{Scenariul S3: repornirea serverului}{tbl:sc-disponibilitate}
+  {O actualizare a aplicației sau o defecțiune.}
+  {Procesul se oprește, iar în acest timp trece ora de încheiere a unei licitații.}
+  {Planificatorul de licitații (\texttt{auction.Scheduler}).}
+  {Pornire după o întrerupere; baza de date este intactă.}
+  {La pornire, planificatorul citește din baza de date termenele depășite și execută tranzițiile
+   restante. În funcționare, repetă verificarea la fiecare 30 de secunde.}
+  {Nicio tranziție pierdută: licitațiile restante sunt tratate la prima verificare, iar o tranziție
+   eșuată este reluată la următoarea.}
+  {\texttt{TestSchedulerCatchesUp}, \texttt{TestSchedulerRetriesAfterError}, ADR 0003.}
+
+Termenele nu sunt păstrate doar în memorie, deci o repornire nu le pierde. Nici evenimentele fără de care o
+vânzare nu poate continua nu rămân pierdute: verificări periodice găsesc în baza de date licitația, comanda sau
+conversația lipsă și o creează (ADR 0016). Soluția nu elimină însă
+întreruperea: sistemul rulează într-o singură instanță, iar pe durata repornirii nu se pot plasa oferte.
+Disponibilitatea este protejată și față de exterior: dacă Banca Națională nu răspunde, conversia
+folosește ultimul curs cunoscut, timp de cel mult 72 de ore (ADR 0007).
+
+\subsection{Securitatea}
+Datele cu cel mai mare risc sunt contactele și mesajele părților. Scenariul din
+tabelul~\ref{tbl:sc-securitate} urmărește accesul la ele.
+
+\scenariu{Scenariul S4: acces la o conversație străină}{tbl:sc-securitate}
+  {Un utilizator autentificat care nu participă la tranzacție sau un vizitator.}
+  {Cere prin HTTP mesajele unei tranzacții ori se abonează la ele prin WebSocket.}
+  {Modulele \texttt{messaging} și \texttt{checkout}, hub-ul WebSocket.}
+  {Funcționare normală.}
+  {Cererea este refuzată. Pentru conexiunile deschise, dreptul de acces este verificat din nou la fiecare
+   30 de secunde.}
+  {Acces doar pentru cele două părți și moderatori; un drept retras produce efect în cel mult o
+   verificare (30 de secunde). Contactele apar numai după plata comisionului.}
+  {\texttt{TestAllowTopic}, \texttt{TestHub\_RecheckDropsRevokedTopics}, \texttt{TestContactsAfterFee},
+   ADR 0008, ADR 0010.}
+
+Sesiunile sunt coduri aleatorii păstrate în baza de date sub formă de rezumat, nu jetoane JWT. De aceea
+pot fi anulate imediat, de exemplu la suspendarea unui cont. Autentificarea, codurile de verificare și
+plasarea ofertelor au limite de frecvență, iar parolele sunt păstrate cu argon2id.
+
+\subsection{Utilizabilitatea pe telefon}
+Tabelul~\ref{tbl:sc-utilizabilitate} descrie plasarea unei oferte de pe telefon.
+
+\scenariu{Scenariul S5: ofertă de pe telefon}{tbl:sc-utilizabilitate}
+  {Un cumpărător autentificat și verificat.}
+  {Vrea să plaseze oferta minimă în timp ce licitația se apropie de final.}
+  {Aplicația web \texttt{apps/auto}, pagina licitației.}
+  {Ecran de telefon, de la 390~px lățime, folosit cu o singură mână.}
+  {Prețul minim și butonul de licitare rămân fixate în partea de jos a ecranului; o foaie glisantă cere
+   confirmarea sumei.}
+  {Oferta minimă se plasează din două atingeri, pe zone de cel puțin 44~px; fluxul complet, de la
+   înregistrare la câștigarea licitației, funcționează pe telefon și pe calculator.}
+  {Testul integral Playwright \texttt{auction-flow.spec.ts}, rulat pentru ambele dimensiuni. Nu au fost
+   efectuate teste cu utilizatori reali.}
+
+Interfața este scrisă întâi pentru telefon, iar dispunerile pentru tabletă și calculator se adaugă peste
+aceasta. Sumele nu se introduc de la tastatură pe telefon, ci se aleg prin butoane cu trepte, pentru a
+reduce greșelile.
+
+\subsection{Extensibilitatea spre marketplace-ul general}
+Ultimul scenariu, din tabelul~\ref{tbl:sc-extensibilitate}, verifică dacă nucleul depinde de automobile.
+
+\scenariu{Scenariul S6: o categorie nouă de bunuri}{tbl:sc-extensibilitate}
+  {Echipa de dezvoltare.}
+  {Platforma trebuie să accepte bunuri care nu sunt automobile.}
+  {Modulele \texttt{catalog}, \texttt{auction}, \texttt{bidding}; spațiul de lucru web.}
+  {Etapa de dezvoltare, după MVP.}
+  {Se adaugă un modul cu atributele noii categorii, după modelul \texttt{vehicle}, și o a doua aplicație web
+   care reutilizează pachetele \texttt{ui} și \texttt{api}.}
+  {Nicio modificare în \texttt{auction} și \texttt{bidding}; regulile de pas și de comision au valori
+   implicite pentru categoriile noi.}
+  {\texttt{catalog} și \texttt{auction} nu importă \texttt{vehicle}; ADR 0011. Verificat doar prin analiza
+   dependențelor: nu există încă o a doua categorie.}
+
+Extinderea nu este gratuită. Modulul \texttt{search} interoghează direct câmpurile automobilelor, iar
+formularul de vânzare este scris pentru ele, deci ambele vor avea nevoie de variante noi.
 
 \section{Arborele de utilitate}
-De completat.
+Arborele de utilitate ordonează scenariile după importanța pentru proiect și dificultatea tehnică, pe o
+scară ridicată (R), medie (M) sau scăzută (S)~\cite{bass2021}. Este redat în tabelul~\ref{tbl:utilitate};
+notele reprezintă evaluarea autorului.
+
+\begin{table}[H]
+  \caption{Arborele de utilitate}\label{tbl:utilitate}
+  \begin{tabular}{|p{3.4cm}|p{4.2cm}|p{\LTrest{5}{3.4cm+4.2cm+2.2cm+2.2cm}}|p{2.2cm}|p{2.2cm}|}
+    \hline
+    \textbf{Atribut} & \textbf{Rafinare} & \textbf{Scenariu} & \textbf{Importanță} & \textbf{Dificultate} \\ \hline
+    Consistență & Oferte concurente & S1 & R & R \\ \hline
+    Performanță & Latența ofertelor & S2 & R & M \\ \hline
+    Disponibilitate & Respectarea termenelor & S3 & R & M \\ \hline
+    Securitate & Date private & S4 & R & M \\ \hline
+    Utilizabilitate & Licitare pe telefon & S5 & R & S \\ \hline
+    Extensibilitate & Marketplace general & S6 & M & M \\ \hline
+  \end{tabular}
+\end{table}
+
+Scenariul S1 este singurul cu importanță și dificultate ridicate. El are cea mai mare influență asupra
+stilului arhitectural: o ofertă, prelungirea licitației și înregistrarea în jurnal trebuie să reușească
+sau să eșueze împreună.

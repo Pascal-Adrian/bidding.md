@@ -1,20 +1,191 @@
-\chapter{Aspecte transversale}
+% Source of truth: docs/architecture.md §4.1 (WebSocket), §8; ADR 0003, 0005, 0006, 0014.
+\chapter{ASPECTE TRANSVERSALE}
+\label{ch:transversale}
 
-\section{Securitate}
-% Sesiuni opace, cookie httpOnly, argon2id/bcrypt.
-De completat.
+Capitolul descrie soluțiile comune tuturor modulelor. Cele care țin de HTTP sunt aplicate printr-un lanț de middleware,
+parcurs de fiecare cerere în această ordine: identificatorul cererii, adresa clientului, jurnalizarea și
+recuperarea din erori, antetele de securitate, apoi ruta cerută.
+
+\section{Securitate și sesiuni}
+\subsection{Parole și coduri}
+Parolele au între 12 și 128 de caractere și sunt păstrate ca rezumat argon2id, calculat cu 19~MiB de memorie și două
+iterații. Parametrii sunt scriși în rezumat, deci pot fi măriți ulterior fără a invalida parolele existente.
+Codurile de verificare au șase cifre, expiră după 15 minute și permit cinci încercări.
+
+\subsection{Sesiuni}
+După autentificare, serverul generează un token aleatoriu de 32 de octeți și îl trimite într-un cookie. În baza de date
+se păstrează doar rezumatul SHA-256, astfel încât citirea tabelului nu oferă acces la conturi. Proprietățile
+cookie-ului sunt:
+\begin{itemize}
+  \item \texttt{HttpOnly}: codul JavaScript nu îl poate citi;
+  \item \texttt{Secure}, în producție: este trimis doar prin conexiuni sigure;
+  \item \texttt{SameSite=Lax}: nu însoțește cererile POST venite de pe alte site-uri;
+  \item \textbf{durata}: 30 de zile, fără prelungire.
+\end{itemize}
+
+Alternativa JWT a fost respinsă, deoarece un token semnat rămâne valabil până la expirare. O sesiune păstrată în baza de
+date este anulată imediat, prin ștergerea rândului, la deconectare, la suspendarea contului sau la resetarea
+parolei. Costul este o interogare la fiecare cerere autentificată.
+
+\subsection{Autorizare și protecția datelor}
+Middleware-ul \texttt{RequireAuth} identifică utilizatorul, iar \texttt{RequireRole} limitează rutele moderatorului.
+Accesul la o resursă anume, precum o comandă sau o conversație, este verificat în modulul care o deține. Un străin
+primește răspunsul 404, care nu confirmă existența resursei.
+
+Autentificarea dă același răspuns pentru un e-mail necunoscut și pentru o parolă greșită. Prețul de rezervă nu este
+trimis public, ci doar informația dacă a fost atins. Fotografiile sunt decodate și salvate din nou, ceea ce elimină
+metadatele, inclusiv coordonatele GPS ale locului unde au fost făcute.
+
+\section{Adresa clientului și limitarea cererilor}
+Serverul se află în spatele proxy-ului Caddy, deci adresa conexiunii este a proxy-ului. Adresa reală se află în
+antetul \texttt{X-Forwarded-For}, pe care însă îl poate trimite oricine. De aceea, antetul este crezut doar pentru
+conexiunile venite din rețelele enumerate în \texttt{TRUSTED\_PROXIES}; altfel se folosește adresa conexiunii.
+
+Pe baza acestei adrese sau a contului se aplică limitele din tabelul~\ref{tbl:limite}. Limita pe cont completează
+limita pe adresă, deoarece mai mulți utilizatori pot împărți aceeași adresă, mai ales în rețelele mobile.
+
+\begin{table}[H]
+  \caption{Limitele principale de frecvență}\label{tbl:limite}
+  \begin{tabular}{|p{5.6cm}|p{4.4cm}|p{\LTrest{3}{5.6cm+4.4cm}}|}
+    \hline
+    \textbf{Acțiune} & \textbf{Pe adresă IP} & \textbf{Pe cont} \\ \hline
+    Înregistrare & 5 pe oră & -- \\ \hline
+    Autentificare & 10 pe minut & -- \\ \hline
+    Trimiterea codului prin e-mail & 10 pe oră & 3 la 10 minute \\ \hline
+    Trimiterea codului prin SMS & 10 pe oră & 3 pe zi \\ \hline
+    Verificarea unui cod & 30 la 10 minute & 10 la 10 minute \\ \hline
+    Plasarea unei oferte & -- & 20 pe minut \\ \hline
+    Retragerea unei oferte & -- & 5 pe minut \\ \hline
+    Mesaje într-o tranzacție & -- & 30 pe minut \\ \hline
+    Conexiuni WebSocket noi & 300 pe minut & -- \\ \hline
+  \end{tabular}
+\end{table}
+
+Peste limită, răspunsul este 429, cu antetul \texttt{Retry-After}. Contoarele se află în memoria procesului: o repornire
+le resetează, iar mai multe instanțe ar necesita un contor comun.
 
 \section{Concurență}
-% SELECT … FOR UPDATE la plasarea ofertelor.
-De completat.
+Cea mai importantă regulă este ca două oferte simultane să nu poată câștiga amândouă. Orice modificare a unei licitații
+începe prin blocarea rândului ei cu \texttt{SELECT \ldots{} FOR UPDATE} (ADR 0005). Figura~\ref{fig:seq-oferta} arată
+plasarea unei oferte.
 
-\section{Jurnalizare și erori}
-% log/slog, maparea erorilor de domeniu la HTTP.
-De completat.
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{sequence/place-bid}
+  \caption{Plasarea unei oferte}\label{fig:seq-oferta}
+\end{figure}
+
+Trei detalii asigură corectitudinea:
+\begin{itemize}
+  \item \textbf{ora este citită după obținerea blocării}, deci ordinea ofertelor este ordinea blocărilor;
+  \item \textbf{oferta, jurnalul și prelungirea sunt salvate în aceeași tranzacție}; o ofertă refuzată anulează și
+    prelungirea;
+  \item \textbf{evenimentele sunt publicate după salvare}, astfel încât nimeni nu află de o ofertă care nu există.
+\end{itemize}
+
+Ofertele la licitații diferite nu se așteaptă între ele. Figura~\ref{fig:act-oferta} completează secvența cu
+toate motivele de refuz și cu răspunsul HTTP al fiecăruia.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[height=20cm]{activity/place-bid}
+  \caption{Activitatea de plasare a unei oferte}\label{fig:act-oferta}
+\end{figure}
+
+Testul \texttt{TestFiftyConcurrentBidsStayConsistent} trimite 50 de oferte simultan și verifică dacă fiecare ofertă
+acceptată o depășește pe precedenta cu pasul minim.
+
+\subsection{Încheierea licitației}
+Încheierea folosește aceeași blocare, deci nu se poate suprapune cu o ofertă. Termenele se află în baza de date, iar
+planificatorul le verifică la fiecare 30 de secunde și pornește câte un cronometru pentru licitațiile care urmează să se
+încheie (figura~\ref{fig:seq-incheiere}). După o repornire, termenele depășite sunt tratate la prima verificare
+(ADR 0003).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{sequence/auction-ends}
+  \caption{Încheierea unei licitații}\label{fig:seq-incheiere}
+\end{figure}
+
+Dacă o ofertă a prelungit licitația chiar înainte de termen, cronometrul găsește noua oră și este pornit din nou.
+
+\section{Comunicarea în timp real}
+Actualizările ajung la browser prin WebSocket (ADR 0006). Drumul lor prin aplicația web este prezentat în
+capitolul~\ref{ch:frontend}; pe server, componenta \texttt{ws.Hub} ține evidența conexiunilor și a subiectelor urmărite:
+\begin{itemize}
+  \item \textbf{accesul}: licitațiile sunt publice, iar conversațiile sunt permise doar părților și moderatorilor;
+    dreptul este verificat la abonare și din nou la fiecare 30 de secunde;
+  \item \textbf{originea}: conexiunile inițiate de pe alte site-uri sunt refuzate;
+  \item \textbf{clienții lenți}: fiecare conexiune are o coadă de 32 de mesaje; când se umple, conexiunea este
+    închisă, pentru a nu-i întârzia pe ceilalți;
+  \item \textbf{conținutul}: mesajele nu includ identitatea ofertanților și nici prețul de rezervă.
+\end{itemize}
+
+Un mesaj WebSocket poate fi pierdut, de aceea este tratat ca o înștiințare, iar baza de date rămâne sursa
+adevărului. Ruta nu are limita de 10 secunde aplicată API-ului, care ar întrerupe conexiunea.
+
+\section{Observabilitate}
+Funcționarea sistemului poate fi urmărită prin:
+\begin{itemize}
+  \item \textbf{jurnalul serverului}, scris cu \texttt{log/slog}, ca text în dezvoltare și ca JSON în producție;
+    fiecare cerere are un rând, cu nivel de avertizare pentru răspunsurile 4xx și de eroare pentru 5xx;
+  \item \textbf{identificatorul cererii}, inclus în rândul cererii și trimis clientului în antetul
+    \texttt{X-Request-Id}, pentru a lega o problemă raportată de cererea ei;
+  \item \textbf{starea sistemului}, la adresa \texttt{/api/health}, care verifică și baza de date;
+  \item \textbf{jurnalul evenimentelor}, vizibil moderatorilor, cu istoricul fiecărei licitații (ADR 0014).
+\end{itemize}
+
+Sistemul nu colectează metrici și nu are urmărire distribuită sau alerte. Pentru un singur proces, jurnalul este
+suficient; metricile, precum durata plasării unei oferte, ar fi primul pas înaintea lansării publice.
+
+\section{Tratarea erorilor}
+Pe server, o eroare primește context la fiecare nivel, fără a-și pierde tipul. Fiecare modul o transformă în răspuns HTTP
+într-un singur loc, funcția \texttt{writeError} a handlerului. Toate răspunsurile de eroare au aceeași formă
+(listingul~\ref{lst:eroare}).
+
+\begin{lstlisting}[language={},caption={Răspunsul pentru o cerere invalidă},label={lst:eroare}]
+{"error": {
+  "code": "validation_failed",
+  "message": "some fields are invalid",
+  "fields": {"amount": "..."}
+}}
+\end{lstlisting}
+
+Câmpul \texttt{code} este stabil și destinat aplicației web, care afișează propriul text; \texttt{message} este
+pentru dezvoltatori. Tabelul~\ref{tbl:erori} arată categoriile folosite.
+
+\begin{table}[H]
+  \caption{Categoriile de erori și răspunsurile HTTP}\label{tbl:erori}
+  \begin{tabular}{|p{1.6cm}|p{6.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{1.6cm+6.2cm}}|}
+    \hline
+    \textbf{Cod} & \textbf{Situație} & \textbf{Exemplu} \\ \hline
+    400 & Cererea nu poate fi citită & \texttt{bad\_request} \\ \hline
+    401, 403 & Lipsa sesiunii sau a dreptului & \texttt{unauthenticated}, \texttt{own\_auction} \\ \hline
+    404 & Resursa nu există sau nu este accesibilă & \texttt{auction\_not\_found} \\ \hline
+    409 & Starea s-a schimbat între timp & \texttt{below\_minimum} \\ \hline
+    422 & Date invalide & \texttt{validation\_failed} \\ \hline
+    429 & Prea multe cereri & \texttt{rate\_limited} \\ \hline
+    500 & Eroare neașteptată & \texttt{internal} \\ \hline
+  \end{tabular}
+\end{table}
+
+O eroare neașteptată este înregistrată complet în jurnal, dar clientul primește doar un mesaj general, fără detalii
+interne. Și erorile de tip \texttt{panic} sunt recuperate și înregistrate, astfel încât o cerere defectă nu oprește
+serverul.
+
+În afara cererilor HTTP, abonații care creează comenzi, conversații și notificări repetă operația eșuată de cel mult trei ori, cu
+pauze crescătoare, deoarece evenimentul nu este livrat a doua oară. Licitațiile, comenzile și conversațiile care lipsesc
+totuși sunt create ulterior prin verificări periodice (ADR 0016). În aplicația web, erorile de afișare sunt captate de
+o componentă dedicată, care arată un mesaj în locul unei pagini goale.
 
 \section{Testare}
-De completat.
+Serverul are teste unitare pentru reguli și teste de integrare care folosesc o bază PostgreSQL reală, rulate cu detectorul
+de condiții de cursă al limbajului Go. Aplicația web este testată cu Vitest și React Testing Library, cu un API
+simulat. Ambele seturi rulează automat la fiecare cerere de integrare în GitHub. Fluxurile complete sunt verificate cu
+Playwright, pe telefon și pe calculator, prin comenzi rulate local.
 
 \section{Internaționalizare}
-% Fișiere de localizare, engleză pentru MVP.
-De completat.
+Interfața este în limba engleză pentru MVP. Textele nu sunt scrise în componente, ci în fișierul
+\texttt{locales/en.json}, citit prin i18next, iar cheile sunt verificate de TypeScript. Adăugarea limbilor
+română și rusă va însemna fișiere noi și un selector de limbă. Orele licitațiilor sunt păstrate în UTC și
+afișate în fusul orar al Chișinăului.

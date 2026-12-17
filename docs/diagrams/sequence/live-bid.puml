@@ -1,0 +1,33 @@
+@startuml live-bid
+' The real-time flow from a bid to every open page (docs/architecture.md §4.1, §7.4, ADR 0006).
+' Placing the bid itself: place-bid.puml. The outbid notification: outbid-notification.puml.
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam defaultFontSize 14
+autonumber
+
+participant "bidding" as bidding
+participant "eventbus" as bus
+participant "live" as live
+participant "ws.Hub" as hub
+box "Every browser on the page" #F5F7FA
+participant "live-socket" as sock
+participant "RTK Query\ncache" as cache
+participant "Auction page" as page
+end box
+
+page -> cache : useGetAuctionQuery(id)
+cache -> sock : subscribeTopic("auction:<id>")
+sock -> hub : subscribe
+...a buyer places a bid...
+bidding -> bidding : commit the bid\n(auction row lock)
+bidding ->> bus : BidPlaced
+bus ->> live : BidPlaced
+live -> hub : Broadcast("auction:<id>")
+hub ->> sock : bid_placed\n{amount, endsAt}
+sock -> cache : applyLiveMessage
+cache -> page : new price and countdown
+cache -> bidding : GET /api/auctions/<id>/bids\n(bidder numbers, next minimum)
+...connection lost...
+sock -> hub : reconnect, subscribe again
+@enduml

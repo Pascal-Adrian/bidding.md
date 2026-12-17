@@ -4,6 +4,7 @@
 skinparam classAttributeIconSize 0
 skinparam shadowing false
 hide empty members
+scale max 4000 width
 
 package catalog {
   class CategoryRecord {

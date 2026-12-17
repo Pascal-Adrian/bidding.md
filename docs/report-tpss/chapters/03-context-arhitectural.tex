@@ -1,13 +1,86 @@
-\chapter{Context arhitectural}
+% Source of truth: docs/architecture.md (short version; the ASS report has the details) and the
+% "Patterns" and "Go → UML mapping" tables of docs/patterns.md.
+\chapter{CONTEXT ARHITECTURAL}
+\label{ch:context}
 
 \section{Arhitectura pe scurt}
-% Rezumat; detalii în raportul ASS.
-De completat.
+Platforma este un monolit modular orientat pe evenimente. Un singur server, scris în Go, conține toată logica, păstrează
+datele în PostgreSQL și livrează aplicația web, scrisă în React. Serverul este împărțit în module, câte unul pentru fiecare
+domeniu: \texttt{catalog} pentru anunțuri, \texttt{vehicle} pentru automobile, \texttt{auction} pentru ciclul licitației,
+\texttt{bidding} pentru oferte, \texttt{checkout} și \texttt{payment} pentru finalizarea vânzării.
+Figura~\ref{fig:component} arată modulele și apelurile dintre ele. Etichetele diagramelor sunt în engleză, ca în cod.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{architecture/component}
+  \caption{Modulele serverului și apelurile dintre ele}\label{fig:component}
+\end{figure}
+
+Trei caracteristici ale arhitecturii influențează alegerea șabloanelor:
+\begin{itemize}
+  \item modulele comunică prin \textbf{evenimente}, iar când au nevoie imediat de un răspuns, printr-o
+    \textbf{interfață mică}, definită de cel care apelează;
+  \item fiecare modul are aceleași \textbf{straturi}: handler pentru HTTP, serviciu pentru reguli și repository pentru date;
+  \item \textbf{serviciile externe} se află în spatele unor interfețe, deci pot fi simulate sau înlocuite.
+\end{itemize}
+
+Alegerea stilului, catalogul de evenimente, modelul de date și deciziile de arhitectură sunt tratate în raportul
+\enquote{Arhitectura platformei de licitații online bidding.md}, elaborat la disciplina \enquote{Arhitectura sistemelor
+software}. Capitolele următoare se referă doar la structura internă a modulelor.
 
 \section{Maparea Go → UML}
-% Struct → clasă, interfață → «interface», embedding → compoziție, câmp funcție → operație.
-De completat.
+Șabloanele au fost descrise inițial pentru limbaje cu clase și moștenire~\cite{gamma1994}. Go nu le are: tipurile sunt structuri,
+iar o interfață este implementată implicit, prin simpla existență a metodelor. Pentru ca diagramele să fie citite uniform, se
+folosește corespondența din tabelul~\ref{tbl:go-uml}.
+
+\begin{table}[H]
+  \caption{Corespondența dintre Go și UML}\label{tbl:go-uml}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{5.2cm}|>{\RaggedRight\arraybackslash}p{4.2cm}|>{\RaggedRight\arraybackslash}p{\LTrest{3}{5.2cm+4.2cm}}|}
+    \hline
+    \textbf{Go} & \textbf{UML} & \textbf{Reprezentare} \\ \hline
+    \texttt{struct} & Clasă & Câmpurile devin atribute, metodele operații \\ \hline
+    \texttt{interface} & Clasă «interface» & Implementare: săgeată întreruptă, vârf gol \\ \hline
+    Tip inclus (\textit{embedding}) & Compoziție & Romb plin la tipul care include \\ \hline
+    Câmp de tip funcție & Operație & Apare alături de metode \\ \hline
+    Câmp de alt tip structură & Asociere & Săgeată continuă \\ \hline
+    Funcție a pachetului & Clasă «func» & Folosită doar când funcția are un rol în șablon \\ \hline
+    Nume exportat sau neexportat & Vizibilitate & \texttt{+} public, \texttt{-} vizibil doar în pachet \\ \hline
+  \end{tabular}
+\end{table}
+
+Consecința principală este că relația de moștenire nu apare în diagrame. Unde șablonul original folosește o clasă de bază,
+proiectul folosește o interfață, iar codul comun este pus în funcții ajutătoare sau într-un tip inclus. Rolurile
+păstrează numele originale, ca stereotipuri.
 
 \section{Tabel sumar al șabloanelor}
-% Cele 14 șabloane: categorie, modul, fișier.
-De completat.
+Proiectul folosește 14 șabloane: patru creaționale, cinci structurale și cinci comportamentale. Tabelul~\ref{tbl:sabloane}
+indică modulul și fișierul principal al fiecăruia, relativ la \texttt{backend/internal}.
+
+Fiecare șablon este prezentat după aceeași structură: problema, localizarea, realizarea, diagrama de clase, testele și
+alternativele respinse. Template Method a fost evitat, deoarece se bazează pe moștenire.
+
+% Keep in sync with docs/patterns.md ("Patterns").
+\begin{table}[H]
+  \caption{Șabloanele de proiectare folosite}\label{tbl:sabloane}
+  \begin{tabular}{|>{\RaggedRight\arraybackslash}p{4.1cm}|p{2.7cm}|>{\RaggedRight\arraybackslash}p{2.3cm}|>{\RaggedRight\arraybackslash}p{\LTrest{4}{4.1cm+2.7cm+2.3cm}}|}
+  \hline
+  \textbf{Șablon} & \textbf{Categorie} & \textbf{Modul} & \textbf{Fișier} \\ \hline
+  Factory Method & Creațional & \texttt{catalog} & \texttt{catalog/listing.go} \\ \hline
+  Abstract Factory & Creațional & \texttt{payment} & \texttt{payment/domain.go} \\ \hline
+  Builder & Creațional & \texttt{vehicle} & \texttt{vehicle/builder.go} \\ \hline
+  Prototype & Creațional & \texttt{catalog} & \texttt{catalog/listing.go} \\ \hline
+  Adapter & Structural & \texttt{vehicle}, \texttt{platform}, \texttt{payment} & \texttt{vehicle/vinmock/adapter.go},
+    \texttt{platform/money/bnm/adapter.go}, \texttt{payment/maib/factory.go} \\ \hline
+  Decorator & Structural & \texttt{catalog}, \texttt{platform} & \texttt{catalog/promotion.go},
+    \texttt{platform/httpx/middleware.go} \\ \hline
+  Facade & Structural & \texttt{checkout} & \texttt{checkout/facade.go} \\ \hline
+  Composite & Structural & \texttt{catalog} & \texttt{catalog/category.go} \\ \hline
+  Proxy & Structural & \texttt{platform} & \texttt{platform/money/cache.go} \\ \hline
+  Observer & Comportamental & \texttt{platform} & \texttt{platform/eventbus/eventbus.go} \\ \hline
+  State & Comportamental & \texttt{auction} & \texttt{auction/state.go} \\ \hline
+  Strategy & Comportamental & \texttt{bidding}, \texttt{catalog} & \texttt{bidding/increment.go},
+    \texttt{catalog/fee.go} \\ \hline
+  Command & Comportamental & \texttt{bidding} & \texttt{bidding/command.go} \\ \hline
+  Chain of Responsibility & Comportamental & \texttt{bidding} & \texttt{bidding/chain.go} \\ \hline
+  \end{tabular}
+\end{table}

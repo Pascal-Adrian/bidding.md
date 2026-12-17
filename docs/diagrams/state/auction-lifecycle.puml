@@ -1,63 +1,45 @@
 @startuml auction-lifecycle
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Auction lifecycle (backend/internal/auction/state.go). Each arrow: operation / event.
 ' Review before approval (draft → pending_review → approved/rejected) is listings.status in
 ' catalog (ADR 0002); the auction is created when the listing is approved.
+' [reserve met] includes auctions without a reserve. Every arrow into Unsold from another state
+' publishes AuctionUnsold. Accept [1st of 2]: below the reserve the bidder and the seller both
+' accept. Bids earlier than the last 2 minutes keep Active (no event).
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 30
+skinparam ranksep 35
 hide empty description
 
-title Auction lifecycle (State pattern)
+[*] --> Scheduled : listing approved
 
-[*] --> Scheduled : ListingApproved\n(catalog)
+Scheduled --> Active : Start\n/ AuctionStarted
+Scheduled -right-> Cancelled : Cancel\n/ AuctionCancelled
 
-Scheduled --> Active : Start [now ≥ StartsAt]\n/ AuctionStarted
-Scheduled --> Cancelled : Cancel\n/ AuctionCancelled
+Active --> Extended : OnBid [last 2 min]\n/ AuctionExtended
+Extended --> Extended : OnBid [last 2 min]\n/ AuctionExtended
+Active --> Ended : End, BuyNow\n/ AuctionEnded
+Extended --> Ended : End\n/ AuctionEnded
 
-Active --> Active : OnBid [> 2 min left]
-Active --> Extended : OnBid [≤ 2 min left]\n/ AuctionExtended (EndsAt += 2 min)
-Extended --> Extended : OnBid [≤ 2 min left]\n/ AuctionExtended
-Active --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
-Active --> Ended : BuyNow [buy-now price, no bids yet]\n/ AuctionEnded (BoughtNow)
-Extended --> Ended : End [now ≥ EndsAt]\n/ AuctionEnded
+Ended --> AwaitingCompletion : Settle [reserve met]\n/ AuctionWon
+Ended --> Negotiation : Settle [reserve not met]\n/ ReserveNotMet
+Ended --> Unsold : Settle [no bids]
 
-Ended --> AwaitingCompletion : Settle [bids, reserve met\nor no reserve] / AuctionWon
-Ended --> Negotiation : Settle [reserve not met]\n/ ReserveNotMet (72 h)
-Ended --> Unsold : Settle [no bids]\n/ AuctionUnsold
+Negotiation --> Negotiation : MakeOffer, ExtendNegotiation
+Negotiation --> AwaitingCompletion : Accept / AuctionWon
+Negotiation --> Unsold : Decline, Expire [72 h],\nMarkUnsold
 
-AwaitingCompletion --> Sold : Sell [agreed price; both parties\nconfirmed in checkout] / AuctionSold
-AwaitingCompletion --> BuyerBackedOut : BackOut [moderator, or the buyer\nvia checkout] / BuyerBackedOut
-AwaitingCompletion --> Unsold : MarkUnsold [moderator closes the deal]\n/ AuctionUnsold (closed)
+AwaitingCompletion --> Sold : Sell\n/ AuctionSold
+AwaitingCompletion --> BuyerBackedOut : BackOut\n/ BuyerBackedOut
+AwaitingCompletion --> Unsold : MarkUnsold
 
-BuyerBackedOut --> SecondChanceOffer : OfferSecondChance [moderator;\nbest bid of someone who hasn't backed out]\n/ SecondChanceOffered (48 h)
-BuyerBackedOut --> Unsold : MarkUnsold [moderator]\n/ AuctionUnsold (closed)
+BuyerBackedOut --> SecondChanceOffer : OfferSecondChance\n/ SecondChanceOffered
+BuyerBackedOut --> Unsold : MarkUnsold
 
-SecondChanceOffer --> SecondChanceOffer : Accept [below the reserve: the first\nof bidder and seller] / SecondChanceAccepted
-SecondChanceOffer --> AwaitingCompletion : Accept [that bidder; below the reserve\nalso the seller] / AuctionWon (offered price)
-SecondChanceOffer --> Unsold : Decline [that bidder; the seller below\nthe reserve] | Expire [48 h]\n| MarkUnsold / AuctionUnsold
-
-Negotiation --> Negotiation : MakeOffer [seller or high bidder,\n≥ high bid] / NegotiationOfferMade\nExtendNegotiation [moderator, ≤ 7 days\nfrom max(deadline, now)] / NegotiationExtended
-Negotiation --> AwaitingCompletion : Accept [the other party's offer;\nseller: the high bid] / AuctionWon
-Negotiation --> Unsold : Decline [either party] | Expire [72 h]\n| MarkUnsold / AuctionUnsold
+SecondChanceOffer --> SecondChanceOffer : Accept [1st of 2]
+SecondChanceOffer --> AwaitingCompletion : Accept\n/ AuctionWon
+SecondChanceOffer --> Unsold : Decline, Expire [48 h],\nMarkUnsold
 
 Unsold --> Relisted : Relist\n/ AuctionRelisted
-
-Sold --> [*]
-Relisted --> [*]
-Cancelled --> [*]
-
-note left of AwaitingCompletion
-  checkout runs here for every
-  AuctionWon: buyer fee, contacts,
-  checklist (ADR 0008, 0009)
-end note
-
-note right of BuyerBackedOut
-  moderators act from the deal thread
-  (messaging, ADR 0010): back out, second
-  chance, extend, close
-end note
-
-note right of Relisted
-  the listing is cloned (Prototype, planned);
-  the clone gets a new auction after review
-end note
 @enduml

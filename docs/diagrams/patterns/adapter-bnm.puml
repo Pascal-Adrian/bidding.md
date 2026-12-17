@@ -1,4 +1,5 @@
 @startuml adapter-bnm
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Adapter pattern in bidding.md, BNM exchange-rate part:
 ' backend/internal/platform/money/exchange.go (Target) and
 ' backend/internal/platform/money/bnm/adapter.go (Adapter + BNM's XML shape).
@@ -7,66 +8,37 @@
 ' Go → UML: interface → «interface», struct → class, field of another struct type → association.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 45
+skinparam ranksep 40
 hide empty members
+hide circle
 
-title Adapter — BNM exchange rates
-
-package money {
-  interface RateProvider <<interface>> <<Target>> {
-    +Latest(ctx) (ExchangeRates, error)
-  }
-  class ExchangeRates {
-    +Date time.Time
-    +MDLPer map[Currency]Rate
-  }
-  class Rate {
-    +Num, Den int64
-  }
-  class CachedRates <<Client>>
+class "money.CachedRates" as Client <<Client>>
+interface "money.RateProvider" as Target <<interface, Target>> {
+  +Latest(ctx) (ExchangeRates, error)
+}
+class "money.ExchangeRates" as Rates {
+  +Date time.Time
+  +MDLPer map[Currency]Rate
+}
+class "bnm.Adapter" as Adapter <<Adapter>> {
+  -baseURL string
+  -client *http.Client
+  -now() time.Time
+  +Latest(ctx) (money.ExchangeRates, error)
+}
+class "BNM exchange rates" as BNM <<Adaptee, external HTTP service>> {
+  GET official_exchange_rates → XML
+}
+class "valCurs" as Doc <<XML document>> {
+  +Date string
+  +Valutes []valute
 }
 
-package bnm {
-  class Adapter <<Adapter>> {
-    -baseURL string
-    -client *http.Client
-    -now func() time.Time
-    +Latest(ctx) (money.ExchangeRates, error)
-    -ratesFor(ctx, day time.Time) (money.ExchangeRates, error)
-  }
-  class valCurs <<XML document>> {
-    +Date string <<attr>>
-    +Valutes []valute
-  }
-  class valute <<XML element>> {
-    +CharCode string
-    +Nominal string
-    +Value string
-  }
-  class "translate() / parseRate()" as Translate <<funcs>>
-}
-
-class "BNM official exchange rates" as BNM <<Adaptee>> <<external HTTP service>> {
-  GET …/official_exchange_rates?get_xml=1&date=DD.MM.YYYY
-  → text/xml (ValCurs)
-}
-
-CachedRates --> RateProvider
-Adapter ..|> RateProvider
-Adapter --> BNM : HTTP GET (XML)
-Adapter ..> valCurs : encoding/xml
-valCurs *-- valute
-Adapter ..> Translate
-Translate ..> ExchangeRates : builds
-ExchangeRates *-- Rate
-
-note bottom of Translate
-  Date="08.12.2026" → time.Time
-  <Value>20.1169</Value>, <Nominal>1</Nominal>
-      → Rate{201169, 10000} lei per EUR
-  <Value>12.0456</Value>, <Nominal>100</Nominal>
-      → Rate{120456, 1000000} lei per yen
-  no EUR/USD for the day → ErrNoRate → try the day before (≤ 3)
-  not XML, bad date, "20,1169" → ErrBadResponse
-  timeout, non-200 → ErrUnavailable
-end note
+Client -right-> Target : upstream
+Target .right.> Rates : returns
+Target <|.down. Adapter
+Adapter -left-> BNM : HTTP
+Adapter .right.> Doc : decodes
 @enduml

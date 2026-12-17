@@ -1,74 +1,48 @@
 @startuml proxy
+' Sized for an A4 page; details are in docs/patterns.md.
 ' Proxy pattern in bidding.md: backend/internal/platform/money/cache.go (Proxy),
 ' money/exchange.go (Subject), money/bnm/adapter.go (RealSubject).
 ' Roles: Subject = money.RateProvider, RealSubject = bnm.Adapter, Proxy = money.CachedRates
-' (caching proxy), Clients = money.Converter and money.RatesHandler (GET /api/rates).
+' (caching proxy), Clients = money.Converter, money.RatesHandler (GET /api/rates) and
+' catalog.RatesJob (refreshes the stored EUR prices).
 ' Go → UML: interface → «interface», struct → class, func field → operation,
 ' field of another struct type → association.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam nodesep 40
+skinparam ranksep 45
 hide empty members
+hide circle
 
-title Proxy — cached exchange rates
-
-package money {
-  interface RateProvider <<interface>> <<Subject>> {
-    +Latest(ctx) (ExchangeRates, error)
-  }
-  class CachedRates <<Proxy>> {
-    -upstream RateProvider
-    -ttl, maxStale, retryAfter time.Duration
-    -mu sync.Mutex
-    -cached ExchangeRates
-    -fetchedAt, retryAt time.Time
-    -lastErr error
-    +Latest(ctx) (ExchangeRates, error)
-    -now() time.Time
-    -copy() ExchangeRates
-  }
-  class Converter <<Client>> {
-    -rates RateProvider
-    +ToEUR(ctx, m Money) (Money, error)
-    +Display(ctx, m Money) (Display, error)
-  }
-  class "RatesHandler()" as RatesHandler <<Client>> <<http.HandlerFunc>> {
-    GET /api/rates
-  }
-  class ExchangeRates {
-    +Date time.Time
-    +MDLPer map[Currency]Rate
-    +Convert(m Money, to Currency) (Money, error)
-    +Display(m Money) (Display, error)
-  }
+class "money.Converter" as Converter <<Client>> {
+  -rates RateProvider
+  +Convert(ctx, m Money, to Currency) (Money, error)
+}
+class "money.RatesHandler" as RatesHandler <<Client, func>>
+class "catalog.RatesJob" as RatesJob <<Client>>
+interface "money.RateProvider" as Subject <<interface, Subject>> {
+  +Latest(ctx) (ExchangeRates, error)
+}
+class "money.CachedRates" as Proxy <<Proxy>> {
+  -upstream RateProvider
+  -ttl, maxStale, retryAfter time.Duration
+  -mu sync.Mutex
+  -cached ExchangeRates
+  -fetchedAt, retryAt time.Time
+  -now() time.Time
+  +Latest(ctx) (ExchangeRates, error)
+}
+class "bnm.Adapter" as Real <<RealSubject>> {
+  -baseURL string
+  -client *http.Client
+  +Latest(ctx) (money.ExchangeRates, error)
 }
 
-package bnm {
-  class Adapter <<RealSubject>> {
-    -baseURL string
-    -client *http.Client
-    +Latest(ctx) (money.ExchangeRates, error)
-  }
-}
-
-CachedRates ..|> RateProvider
-Adapter ..|> RateProvider
-CachedRates --> RateProvider : upstream\n(bnm.Adapter in cmd/api)
-Converter --> RateProvider
-RatesHandler --> RateProvider
-RateProvider ..> ExchangeRates : returns
-
-note right of CachedRates
-  fresh (age < TTL, 1 h)       → from memory
-  failed < 1 min ago           → cached (if < 72 h) or last error
-  otherwise                    → ask upstream, under the lock
-                                 (one fetch for concurrent misses)
-  upstream fails, cache < 72 h → stale rates
-  upstream fails, no cache     → error (503 at /api/rates)
-end note
-
-note bottom of Adapter
-  Slow, external, can fail:
-  BNM's XML over HTTP (5 s timeout).
-  See the Adapter (BNM) diagram.
-end note
+Converter --> Subject
+RatesHandler --> Subject
+RatesJob --> Subject
+Subject <|.. Proxy
+Subject <|.. Real
+Proxy --> Subject : upstream
 @enduml
