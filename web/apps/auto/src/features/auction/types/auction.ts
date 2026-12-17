@@ -80,6 +80,11 @@ export type BidPlacedMessage = {
   endsAt: string
 }
 
+export type AuctionStartedMessage = { type: 'auction_started'; auctionId: string; endsAt: string }
+
+// No new high bid in it: the page refetches (live.go says why).
+export type BidRetractedMessage = { type: 'bid_retracted'; auctionId: string; bidId: string; retractedAt: string }
+
 export type AuctionExtendedMessage = { type: 'auction_extended'; auctionId: string; endsAt: string }
 
 export type AuctionEndedMessage = {
@@ -91,4 +96,9 @@ export type AuctionEndedMessage = {
   boughtNow: boolean
 }
 
-export type AuctionMessage = BidPlacedMessage | AuctionExtendedMessage | AuctionEndedMessage
+export type AuctionMessage =
+  | AuctionStartedMessage
+  | BidPlacedMessage
+  | BidRetractedMessage
+  | AuctionExtendedMessage
+  | AuctionEndedMessage

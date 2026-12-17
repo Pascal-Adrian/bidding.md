@@ -19,7 +19,8 @@ import (
 //   - ConcreteCreator: EnglishAuctionFactory, ReserveAuctionFactory, BuyItNowFactory. Each one
 //     knows which prices its type needs and which product to build.
 //
-// The client (NewListing, the repository when it loads a row) picks the creator for a
+// The client (NewListing, the repository when it loads a row, the auction module when it loads
+// its listing's SaleTerms) picks the creator for a
 // ListingType and never names a concrete product. Adding a type means one new product and
 // one new creator, registered in factories; no switch elsewhere changes.
 
@@ -66,17 +67,24 @@ type Prices struct {
 	BuyNow   int64          // buy-it-now: the price that ends the auction at once, until the first bid
 }
 
-// Listing is the Product: what the rest of the system can ask of any listing.
-type Listing interface {
-	Type() ListingType
-	Core() Core
-	Prices() Prices
+// SaleTerms are the rules a listing's type sets for its sale. The auction module holds its
+// listing as SaleTerms: it asks the product instead of looking at the type or the prices, so a
+// new listing type brings its own rules without a change in auction.
+type SaleTerms interface {
 	// BuyNowPrice is the price a buyer can pay to end the auction before the first bid;
 	// ok is false for a listing without one.
 	BuyNowPrice() (price money.Money, ok bool)
 	// ReserveMet reports whether a high bid would sell the car: always true without a reserve.
 	// It fails with money.ErrCurrencyMismatch for a bid in another currency.
 	ReserveMet(highBid money.Money) (bool, error)
+}
+
+// Listing is the Product: what the rest of the system can ask of any listing.
+type Listing interface {
+	Type() ListingType
+	Core() Core
+	Prices() Prices
+	SaleTerms
 	// Clone is the Prototype: an independent copy of the listing, same concrete type, same
 	// prices and core. Changing the copy never changes the original.
 	Clone() Listing

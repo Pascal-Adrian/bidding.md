@@ -20,6 +20,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
 // These tests need Postgres (DATABASE_URL) and are skipped without it.
@@ -51,8 +52,8 @@ type fixedBid struct {
 	exclude *[]string
 }
 
-func (f fixedBid) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return f.o, nil }
-func (f fixedBid) NextBid(_ context.Context, _ dbgen.DBTX, _ string, exclude []string) (Outcome, error) {
+func (f fixedBid) HighBid(context.Context, uow.Tx, string) (Outcome, error) { return f.o, nil }
+func (f fixedBid) NextBid(_ context.Context, _ uow.Tx, _ string, exclude []string) (Outcome, error) {
 	if f.exclude != nil {
 		*f.exclude = exclude
 	}
@@ -147,8 +148,13 @@ func TestListingApprovedCreatesAuction(t *testing.T) {
 	if a.State() != StateScheduled || !d.StartsAt.Equal(e.AuctionStartsAt) || !d.EndsAt.Equal(e.AuctionEndsAt) {
 		t.Errorf("auction %s %s–%s, want scheduled with the event's window", a.State(), d.StartsAt, d.EndsAt)
 	}
-	if d.SellerID != s.sellerID || d.Reserve != (money.Money{Amount: seededReserve, Currency: money.EUR}) {
-		t.Errorf("seller %s reserve %v, want the listing's", d.SellerID, d.Reserve)
+	if d.SellerID != s.sellerID {
+		t.Errorf("seller %s, want the listing's", d.SellerID)
+	}
+	for bid, want := range map[int64]bool{seededReserve - 1: false, seededReserve: true} {
+		if met, err := d.Terms.ReserveMet(eur(bid)); err != nil || met != want {
+			t.Errorf("ReserveMet(%d) = %t, %v; want %t (the listing's reserve)", bid, met, err, want)
+		}
 	}
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM auctions WHERE listing_id = $1`, s.listingID).Scan(&n); err != nil || n != 1 {
@@ -539,13 +545,20 @@ func TestServiceDeals(t *testing.T) {
 	if err := svc2.BackOut(ctx, id2, s2.sellerID); !errors.Is(err, ErrNotParty) {
 		t.Errorf("moderator BackOut of someone who isn't the buyer: %v, want ErrNotParty", err)
 	}
+	if err := svc2.MarkUnsold(ctx, id2, s2.sellerID); !errors.Is(err, ErrNotParty) {
+		t.Errorf("closing a won deal from another buyer's thread: %v, want ErrNotParty", err)
+	}
+	if a, err := repo.ByID(ctx, id2); err != nil || a.State() != StateAwaitingCompletion {
+		t.Errorf("after the refused close: %v, %v; want the deal still running", a.State(), err)
+	}
 	if err := svc2.BackOut(ctx, id2, s2.bidderID); err != nil {
 		t.Fatalf("moderator BackOut: %v", err)
 	}
 	if err := svc2.OfferSecondChance(ctx, id2); !errors.Is(err, ErrNoNextBidder) {
 		t.Errorf("OfferSecondChance with nobody left: %v, want ErrNoNextBidder", err)
 	}
-	if err := svc2.MarkUnsold(ctx, id2); err != nil {
+	// Once the buyer backed out, the deal is closed from their thread whoever is asked about.
+	if err := svc2.MarkUnsold(ctx, id2, s2.bidderID); err != nil {
 		t.Errorf("MarkUnsold: %v", err)
 	}
 	if a, err := repo.ByID(ctx, id2); err != nil || a.State() != StateUnsold {
@@ -565,7 +578,7 @@ func bidFn(svc *Service, id string) func() (time.Time, error) {
 	}
 }
 
-func nopPlace(context.Context, dbgen.DBTX, Locked) error { return nil }
+func nopPlace(context.Context, uow.Tx, Locked) error { return nil }
 
 // TestBidAndEndAreSerialized is the anti-sniping race: a bid 1 s before the end holds the
 // auction's row lock while the end timer fires. The end must wait for the bid and then see the
@@ -611,7 +624,7 @@ func TestBidAndEndAreSerialized(t *testing.T) {
 	defer unblock() // on a failed check too, so the bid's connection goes back to the pool
 	bidDone := make(chan error, 1)
 	go func() {
-		_, err := bidder.AcceptBid(ctx, id, func(context.Context, dbgen.DBTX, Locked) error {
+		_, err := bidder.AcceptBid(ctx, id, func(context.Context, uow.Tx, Locked) error {
 			close(locked) // the row is locked and the extension recorded
 			<-release
 			return nil

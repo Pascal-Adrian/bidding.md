@@ -66,7 +66,7 @@ func TestServiceRequestPasswordReset(t *testing.T) {
 		if err := s.RequestPasswordReset(ctx, PasswordResetCodeRequest{Email: " Ana@Example.md "}); err != nil {
 			t.Fatalf("RequestPasswordReset: %v", err)
 		}
-		want := PasswordResetRequested{UserID: login.User.ID, Email: "ana@example.md", RequestedAt: now.UTC()}
+		want := PasswordResetRequested{UserID: login.User.ID, RequestedAt: now.UTC()}
 		if len(pub.events) != 1 || pub.events[0] != want {
 			t.Errorf("published %v, want [%v]", pub.events, want)
 		}

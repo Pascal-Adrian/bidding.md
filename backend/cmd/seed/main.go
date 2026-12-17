@@ -105,17 +105,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	s.users = user.NewService(user.NewPostgresRepository(pool), s.events,
 		mail.NewSMTPSender(cfg.SMTPAddr, cfg.MailFrom), sms.NewLogSender(logger), logger)
-	s.catalog = catalog.NewService(catalog.NewPostgresRepository(pool), media, s.approvals, logger)
+	s.catalog = catalog.NewService(catalog.NewPostgresRepository(pool, money.PlaceholderRates()), media, s.approvals, logger)
 	s.vehicles = vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()),
-		vehicle.NewPostgresRepository(pool, func(q vehicle.DB) vehicle.ListingStore { return catalog.NewPostgresRepository(q) }),
+		vehicle.NewPostgresRepository(pool, func(q vehicle.DB) vehicle.ListingStore {
+			return catalog.NewPostgresRepository(q, money.PlaceholderRates())
+		}),
 		s.catalog)
-	bidStore := bidding.NewStore(pool)
-	s.auctions = auction.NewService(auction.NewPostgresRepository(pool), bidStore, s.events, logger)
+	bidRepo := bidding.NewPostgresRepository(pool)
+	s.auctions = auction.NewService(auction.NewPostgresRepository(pool), bidRepo, s.events, logger)
 	if err := s.auctions.SubscribeListingApproved(s.approvals); err != nil {
 		return err
 	}
 	increments := bidding.DefaultIncrementSchedule()
-	s.bids = bidding.NewService(s.auctions, bidStore, bidding.DefaultChain(increments, money.PlaceholderRates()),
+	s.bids = bidding.NewService(s.auctions, bidRepo, bidding.DefaultChain(increments, money.PlaceholderRates()),
+		bidding.BuyNowChain(money.PlaceholderRates()),
 		increments, s.events, logger)
 
 	if err := s.seed(ctx); err != nil {

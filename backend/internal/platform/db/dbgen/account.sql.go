@@ -137,6 +137,36 @@ func (q *Queries) DeleteSessionByID(ctx context.Context, arg DeleteSessionByIDPa
 	return result.RowsAffected(), nil
 }
 
+const getActiveUserByID = `-- name: GetActiveUserByID :one
+SELECT id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until, display_name, city, avatar_key, notify_outbid, notify_watched, notify_results, notify_news, deleted_at FROM users WHERE id = $1 AND deleted_at IS NULL
+`
+
+// Like GetUserByID, but a deleted account is not found.
+func (q *Queries) GetActiveUserByID(ctx context.Context, id pgtype.UUID) (User, error) {
+	row := q.db.QueryRow(ctx, getActiveUserByID, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.Phone,
+		&i.EmailVerifiedAt,
+		&i.PhoneVerifiedAt,
+		&i.CreatedAt,
+		&i.SuspendedUntil,
+		&i.DisplayName,
+		&i.City,
+		&i.AvatarKey,
+		&i.NotifyOutbid,
+		&i.NotifyWatched,
+		&i.NotifyResults,
+		&i.NotifyNews,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getUserByID = `-- name: GetUserByID :one
 SELECT id, email, password_hash, role, phone, email_verified_at, phone_verified_at, created_at, suspended_until, display_name, city, avatar_key, notify_outbid, notify_watched, notify_results, notify_news, deleted_at FROM users WHERE id = $1
 `

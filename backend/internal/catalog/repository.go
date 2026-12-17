@@ -28,10 +28,10 @@ type PostgresRepository struct {
 	rates money.Rates // fills listings.price_eur_minor, which search filters and sorts on
 }
 
-// NewPostgresRepository works on a pool, a single connection or a transaction. Prices are
-// converted to EUR with placeholder rates until the BNM exchange-rate adapter exists.
-func NewPostgresRepository(db DB) *PostgresRepository {
-	return &PostgresRepository{db: db, q: dbgen.New(db), rates: money.PlaceholderRates()}
+// NewPostgresRepository works on a pool, a single connection or a transaction. rates converts
+// each saved listing's price to EUR; RatesJob converts them again when the rates change.
+func NewPostgresRepository(db DB, rates money.Rates) *PostgresRepository {
+	return &PostgresRepository{db: db, q: dbgen.New(db), rates: rates}
 }
 
 // priceEUR is the listing's card price (ListPrice) in EUR minor units.

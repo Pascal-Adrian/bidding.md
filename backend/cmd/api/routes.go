@@ -34,7 +34,7 @@ type routerDeps struct {
 	Admin         *admin.Handler        // /api/admin/review-queue, deals, users, events
 	Vehicles      *vehicle.Handler      // /api/listings (car listing create, read, update)
 	Search        *search.Handler       // /api/search
-	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids
+	Bidding       *bidding.Handler      // /api/auctions/{auctionID}/bids, /buy-now
 	Auctions      *auction.Handler      // /api/auctions/{auctionID}/deal/*
 	Messaging     *messaging.Handler    // /api/threads/*, /api/admin/threads/*
 	Notifications *notification.Handler // /api/notifications
@@ -95,6 +95,7 @@ const (
 const (
 	bidUserLimit     = 20
 	retractUserLimit = 5
+	buyNowUserLimit  = 5
 	bidUserWindow    = time.Minute
 )
 
@@ -336,7 +337,7 @@ func meRoutes(r chi.Router, deps routerDeps) {
 	})
 }
 
-// bidRoutes registers /api/auctions/{auctionID}/bids. The history is public (OptionalAuth: a
+// bidRoutes registers /api/auctions/{auctionID}/bids and …/buy-now. The history is public (OptionalAuth: a
 // logged-in caller's own bids are marked); placing and retracting need RequireAuth and are
 // limited per user ID (the limits run after RequireAuth, which puts the ID in the context).
 func bidRoutes(r chi.Router, deps routerDeps) {
@@ -351,6 +352,8 @@ func bidRoutes(r chi.Router, deps routerDeps) {
 			r.With(auth.LimitByUser(retractUserLimit, bidUserWindow)).Delete("/{bidID}", deps.Bidding.RetractBid)
 		})
 	})
+	r.With(deps.Users.RequireAuth, auth.LimitByUser(buyNowUserLimit, bidUserWindow)).
+		Post("/auctions/{auctionID}/buy-now", deps.Bidding.BuyNow)
 }
 
 // checkoutRoutes registers the post-auction checkout (buyer and seller of the order only) and

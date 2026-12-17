@@ -8,6 +8,7 @@ import { BidList } from '@/features/auction/components/bid-list'
 import { BidPanel } from '@/features/auction/components/bid-panel'
 import { BidSheet } from '@/features/auction/components/bid-sheet'
 import { BidStatusRow } from '@/features/auction/components/bid-status-row'
+import { BuyNow } from '@/features/auction/components/buy-now'
 import { Gallery } from '@/features/auction/components/gallery'
 import { LiveStrip } from '@/features/auction/components/live-strip'
 import { SellerBlock } from '@/features/auction/components/seller-block'
@@ -97,6 +98,9 @@ export function AuctionPage({ auctionId, loginHref }: AuctionPageProps) {
           <div className="mx-4 mt-3.5 md:hidden">
             <LiveStrip auction={data} clock={clock} rates={rates} />
             <BidStatusRow history={history} rates={rates} className="border-b border-line py-2.5" />
+            <div className="mt-3.5 flex flex-col empty:hidden">
+              <BuyNow auction={data} clock={clock} rates={rates} loginHref={loginHref} />
+            </div>
           </div>
 
           <div className="flex flex-col gap-5.5 px-4 pt-5.5 md:gap-8 md:px-0 md:pt-8">

@@ -41,7 +41,7 @@ func newTestTx(t *testing.T) pgx.Tx {
 // Vehicles → Cars → the nine body types. Needs a migrated database (DATABASE_URL).
 func TestSeededCategoryTree(t *testing.T) {
 	ctx := context.Background()
-	root, err := NewService(NewPostgresRepository(newTestTx(t)), nil, nil, nil).Categories(ctx)
+	root, err := NewService(NewPostgresRepository(newTestTx(t), money.PlaceholderRates()), nil, nil, nil).Categories(ctx)
 	if err != nil {
 		t.Fatalf("Categories: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestSeededCategoryTree(t *testing.T) {
 // comes back as the same concrete product, with the same prices (NULLs for unused ones).
 func TestPostgresRepositoryListings(t *testing.T) {
 	tx := newTestTx(t)
-	repo := NewPostgresRepository(tx)
+	repo := NewPostgresRepository(tx, money.PlaceholderRates())
 	ctx := context.Background()
 
 	var sellerID string

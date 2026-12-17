@@ -14,7 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
-	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
 // memRepo is an in-memory Repository for the handler tests: one auction, changed under a mutex
@@ -35,6 +35,15 @@ func (r *memRepo) get(id string) (*Auction, error) {
 
 func (r *memRepo) Create(context.Context, string, time.Time, time.Time) (bool, error) {
 	return false, nil
+}
+func (r *memRepo) CreateMissing(context.Context, time.Time, time.Time) ([]string, error) {
+	return nil, nil
+}
+func (r *memRepo) OpenDeals(context.Context, time.Time) ([]*Auction, error) {
+	return nil, nil
+}
+func (r *memRepo) EndedDeals(context.Context, []string, time.Time) ([]EndedDeal, error) {
+	return nil, nil
 }
 func (r *memRepo) ByListing(context.Context, string) (*Auction, error) { return nil, ErrNotFound }
 func (r *memRepo) Due(context.Context, time.Time) ([]Due, error)       { return nil, nil }
@@ -61,12 +70,12 @@ func (r *memRepo) Change(ctx context.Context, id string, change ChangeFunc) (*Au
 	return a, nil
 }
 
-func (r *memRepo) RecordBackOut(_ context.Context, _ dbgen.DBTX, _, buyerID string, _ bool, _ time.Time) error {
+func (r *memRepo) RecordBackOut(_ context.Context, _ uow.Tx, _, buyerID string, _ bool, _ time.Time) error {
 	r.backouts = append(r.backouts, buyerID)
 	return nil
 }
 
-func (r *memRepo) BackedOut(context.Context, dbgen.DBTX, string) ([]string, error) {
+func (r *memRepo) BackedOut(context.Context, uow.Tx, string) ([]string, error) {
 	return r.backouts, nil
 }
 

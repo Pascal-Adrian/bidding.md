@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router'
-import { Gavel, HandCoins, Trophy, TrendingDown } from 'lucide-react'
+import { CircleSlash, Gavel, HandCoins, Trophy, TrendingDown } from 'lucide-react'
 import { Button } from '@bidding/ui/components/button'
 import { Skeleton } from '@bidding/ui/components/skeleton'
 import { cn } from '@bidding/ui/lib/utils'
@@ -87,7 +87,19 @@ export function NotificationsPage() {
   )
 }
 
-const icons = { outbid: TrendingDown, auction_won: Trophy, auction_sold: Trophy, reserve_not_met: HandCoins, second_chance_offer: Gavel }
+const icons = {
+  outbid: TrendingDown,
+  auction_won: Trophy,
+  auction_sold: Trophy,
+  reserve_not_met: HandCoins,
+  negotiation_offer: HandCoins,
+  second_chance_offer: Gavel,
+  second_chance_accepted: Gavel,
+  auction_unsold: CircleSlash,
+  deal_declined: CircleSlash,
+  deal_expired: CircleSlash,
+  deal_closed: CircleSlash,
+}
 
 function NotificationRow({ notification: n, now }: { notification: Notification; now: Date }) {
   const navigate = useNavigate()
@@ -95,6 +107,9 @@ function NotificationRow({ notification: n, now }: { notification: Notification;
   const unread = n.readAt === null
   const { title, body } = textKeys(n)
   const Icon = icons[n.kind]
+  // The copy of the kinds without an amount has no {{amount}} placeholder.
+  const amount =
+    n.amount !== undefined && n.currency ? formatAmount({ amountMinor: n.amount, currency: n.currency }) : ''
   // Dark for what needs a reaction (outbid), solid accent for wins, accent-soft for the rest.
   const tone =
     n.kind === 'outbid' ? 'bg-ink text-white' : n.kind === 'auction_won' && n.role !== 'seller' ? 'bg-accent text-white' : 'bg-accent-soft text-accent'
@@ -114,7 +129,7 @@ function NotificationRow({ notification: n, now }: { notification: Notification;
       <span className="min-w-0 flex-1">
         <span className={cn('block text-[15px] leading-snug', unread ? 'font-extrabold' : 'font-semibold')}>{t(title)}</span>
         <span className="block text-sm text-ink-2">
-          {t(body, { title: n.listingTitle, amount: formatAmount({ amountMinor: n.amount, currency: n.currency }) })}
+          {t(body, { title: n.listingTitle, amount })}
         </span>
         <span className="block pt-0.5 text-[13px] text-muted">{formatAgo(new Date(n.createdAt), now)}</span>
       </span>

@@ -80,6 +80,7 @@ package messaging {
     +Thread(ctx, id) (Thread, error)
     +ThreadsFor(ctx, userID) ([]Thread, error)
     +AllThreads(ctx, f) ([]Thread, error)
+    +ThreadsOfAuctions(ctx, auctionIDs) ([]Thread, error)
     +CloseThreads(ctx, auctionID, buyerID, now) error
     +FlagOverdue(ctx, auctionID, buyerID, now) error
     +AddMessage(ctx, m) (Message, error)
@@ -96,13 +97,27 @@ package messaging {
     +BackOut(ctx, auctionID, buyerID) error
     +OfferSecondChance(ctx, auctionID) error
     +ExtendNegotiation(ctx, auctionID, by) error
-    +MarkUnsold(ctx, auctionID) error
+    +MarkUnsold(ctx, auctionID, buyerID) error
   }
   interface Accounts <<interface>> {
     +Suspend(ctx, userID, until) error
   }
   interface Broadcaster <<interface>> {
     +Broadcast(topic, msg any) error
+  }
+  class RecoveryJob {
+    -svc *Service
+    -deals OpenDeals
+    -overdue OverdueDeals
+    -interval time.Duration
+    +Run(ctx)
+    +Sweep(ctx) error
+  }
+  interface OpenDeals <<interface>> {
+    +OpenDeals(ctx) ([]auction.OpenDeal, error)
+  }
+  interface OverdueDeals <<interface>> {
+    +OverdueDeals(ctx) ([]checkout.DealOverdue, error)
   }
   class Handler {
     -svc *Service
@@ -118,6 +133,9 @@ package messaging {
 package auction {
   class "Service" as AuctionService
 }
+package checkout {
+  class CheckoutFacade
+}
 package user {
   class "Service" as UserService
 }
@@ -132,6 +150,11 @@ Service ..> MessageReported : publishes
 Service ..> ModeratorActionTaken : publishes
 Handler --> Service
 PostgresRepository ..|> Repository
+RecoveryJob --> Service : opens, flags threads
+RecoveryJob --> OpenDeals
+RecoveryJob --> OverdueDeals
+AuctionService ..|> OpenDeals
+CheckoutFacade ..|> OverdueDeals
 AuctionService ..|> Deals
 UserService ..|> Accounts
 Push ..> Broadcaster : MessageSent → "thread:<id>"

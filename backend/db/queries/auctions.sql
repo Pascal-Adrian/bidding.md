@@ -8,24 +8,21 @@ ON CONFLICT (listing_id) DO NOTHING;
 -- name: GetAuctionForUpdate :one
 -- Locks the auction row until the transaction ends. Every change of an auction (start, end,
 -- a bid and its anti-sniping extension) takes this lock first, so they run one after another.
--- Seller, currency, the hidden reserve and the buy-now price are the listing's.
-SELECT sqlc.embed(auctions), listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+-- Seller, currency and sale terms (type, reserve, buy-now price) are the listing's.
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = @id
 FOR UPDATE OF auctions;
 
 -- name: GetAuctionByID :one
-SELECT sqlc.embed(auctions), listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = @id;
 
 -- name: GetAuctionByListing :one
-SELECT sqlc.embed(auctions), listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.listing_id = @listing_id;
@@ -59,3 +56,35 @@ VALUES (@auction_id, @buyer_id, @by_moderator, @backed_out_at);
 
 -- name: ListAuctionBackouts :many
 SELECT buyer_id FROM auction_backouts WHERE auction_id = @auction_id;
+
+-- name: CreateMissingAuctions :many
+-- The auctions of listings approved by @approved_before that have none: their ListingApproved
+-- was lost. A window whose start has passed is moved to start at @now with the same length, so
+-- the seller still gets the full time.
+INSERT INTO auctions (listing_id, starts_at, ends_at)
+SELECT l.id, greatest(l.auction_starts_at, @now::timestamptz),
+       l.auction_ends_at + (greatest(l.auction_starts_at, @now::timestamptz) - l.auction_starts_at)
+FROM listings l
+WHERE l.status = 'approved' AND l.auction_starts_at IS NOT NULL
+  AND coalesce(l.reviewed_at, l.updated_at) <= @approved_before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.listing_id = l.id)
+ON CONFLICT (listing_id) DO NOTHING
+RETURNING listing_id;
+
+-- name: ListOpenDeals :many
+-- Auctions with a buyer whose deal is still open: a negotiation, or a sale to complete. Only
+-- those last changed at or before @before.
+SELECT sqlc.embed(auctions), sqlc.embed(listings)
+FROM auctions
+JOIN listings ON listings.id = auctions.listing_id
+WHERE auctions.state IN ('negotiation', 'awaiting_completion') AND auctions.updated_at <= @before::timestamptz;
+
+-- name: ListEndedDeals :many
+-- Which of these auctions have no deal to complete any more (the buyer backed out, or the car
+-- stayed unsold), last changed at or before @before, and who backed out of each.
+SELECT a.id,
+       ARRAY(SELECT b.buyer_id FROM auction_backouts b WHERE b.auction_id = a.id)::uuid[] AS backed_out
+FROM auctions a
+WHERE a.id = ANY(@auction_ids::uuid[])
+  AND a.state IN ('buyer_backed_out', 'second_chance_offer', 'unsold', 'relisted')
+  AND a.updated_at <= @before::timestamptz;

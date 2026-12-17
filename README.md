@@ -141,8 +141,8 @@ that buyer get a private thread.
   thread (making yourself an admin in dev: see below).
 
 Live auction updates: `GET /ws` is a WebSocket (public, same origin). Send
-`{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `bid_placed`, `auction_extended`
-and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the
+`{"type":"subscribe","topic":"auction:<auctionId>"}` to receive `auction_started`,
+`bid_placed`, `bid_retracted`, `auction_extended` and `auction_ended` messages for that auction (format in `api/openapi.yaml`). To try it, open the
 app at http://localhost:5173 and run this in the browser console:
 
 ```js

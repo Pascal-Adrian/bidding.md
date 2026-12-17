@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 )
 
@@ -100,7 +101,7 @@ func fixtureTx(t *testing.T) (*Service, map[string]string, pgx.Tx) {
 		t.Fatal(err)
 	}
 
-	repo := catalog.NewPostgresRepository(tx)
+	repo := catalog.NewPostgresRepository(tx, money.PlaceholderRates())
 	ids := map[string]string{}
 	for _, c := range seed {
 		l, err := catalog.NewListing(c.typ, catalog.Core{SellerID: sellerID, CategoryID: sedanID, Title: c.make + " " + c.model}, c.prices)

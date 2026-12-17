@@ -51,6 +51,17 @@ func (r *fakeRepo) UserByEmail(_ context.Context, email string) (User, error) {
 	return u, nil
 }
 
+func (r *fakeRepo) ActiveUserByID(_ context.Context, id string) (User, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, u := range r.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return User{}, ErrNotFound
+}
+
 func (r *fakeRepo) CreateSession(_ context.Context, s Session) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -332,7 +343,7 @@ func TestServiceRegister(t *testing.T) {
 		t.Fatalf("published %d events, want 1", len(pub.events))
 	}
 	ev, ok := pub.events[0].(UserRegistered)
-	if !ok || ev.UserID != login.User.ID || ev.Email != "ana@example.md" || ev.EventName() != "user.registered" {
+	if !ok || ev.UserID != login.User.ID || ev.EventName() != "user.registered" {
 		t.Errorf("event = %#v; want UserRegistered for %s", pub.events[0], login.User.ID)
 	}
 
@@ -415,6 +426,19 @@ func TestServiceSuspend(t *testing.T) {
 	}
 	if err := s.Suspend(ctx, "nobody", until); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Suspend(unknown): %v, want ErrNotFound", err)
+	}
+	admin, err := s.Register(ctx, RegisterRequest{Email: "admin@example.md", Password: creds.Password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GrantAdmin(ctx, "admin@example.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Suspend(ctx, admin.User.ID, until); !errors.Is(err, ErrAdminAccount) {
+		t.Errorf("Suspend(admin): %v, want ErrAdminAccount", err)
+	}
+	if _, err := s.Authenticate(ctx, admin.Token); err != nil {
+		t.Errorf("the admin's session after the refusal: %v, want still valid", err)
 	}
 	*now = until
 	if _, err := s.Login(ctx, creds); err != nil {

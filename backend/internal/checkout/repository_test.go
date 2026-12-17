@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,28 @@ func TestPostgresRepository(t *testing.T) {
 		t.Errorf("second CreateOrder for the auction: %s, %v; want the same order", again.ID, err)
 	}
 
+	other := insertFixture(t, tx) // its auction has no order
+	buyers, err := repo.OrderBuyers(ctx, []string{f.auctionID, other.auctionID})
+	if err != nil || len(buyers) != 1 || buyers[f.auctionID] != f.buyer {
+		t.Errorf("OrderBuyers = %v, %v; want only %s", buyers, err, f.auctionID)
+	}
+
+	openIDs := func() []string {
+		t.Helper()
+		open, err := repo.OpenOrders(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(open))
+		for i, order := range open {
+			ids[i] = order.ID
+		}
+		return ids
+	}
+	if ids := openIDs(); !slices.Contains(ids, o.ID) {
+		t.Errorf("OpenOrders = %v, want the new order", ids)
+	}
+
 	d, err := repo.DetailsByAuction(ctx, f.auctionID, f.seller)
 	if err != nil || d.ID != o.ID || d.ListingTitle != "2018 Skoda Octavia" || d.CategoryID == 0 ||
 		d.Buyer.Email != f.buyerEmail || d.Buyer.Phone == "" || d.Seller.Phone != "" {
@@ -169,8 +192,22 @@ func TestPostgresRepository(t *testing.T) {
 	if _, err := repo.SetStep(ctx, o.ID, RoleBuyer, 1, false, at); !errors.Is(err, ErrConflict) {
 		t.Errorf("unticking after confirming: %v, want ErrConflict", err)
 	}
+	if n, err := repo.CompletedPurchases(ctx, f.buyer); err != nil || n != 0 {
+		t.Errorf("CompletedPurchases before completing = %d, %v; want 0", n, err)
+	}
 	if o, err = repo.Complete(ctx, o.ID, paidAt); err != nil || o.Status != StatusCompleted || !o.CompletedAt.Equal(paidAt) {
 		t.Fatalf("Complete = %+v, %v", o, err)
+	}
+	if ids := openIDs(); slices.Contains(ids, o.ID) {
+		t.Errorf("OpenOrders = %v, still has the completed order", ids)
+	}
+	for _, tt := range []struct {
+		user string
+		want int
+	}{{f.buyer, 1}, {f.seller, 0}, {"not-a-uuid", 0}} {
+		if n, err := repo.CompletedPurchases(ctx, tt.user); err != nil || n != tt.want {
+			t.Errorf("CompletedPurchases(%s) = %d, %v; want %d", tt.user, n, err, tt.want)
+		}
 	}
 	if _, err := repo.Complete(ctx, o.ID, paidAt); !errors.Is(err, ErrConflict) {
 		t.Errorf("completing twice: %v, want ErrConflict", err)
@@ -334,6 +371,66 @@ func TestPostgresCancel(t *testing.T) {
 	if d, err := repo.DetailsByAuction(ctx, f.auctionID, f.buyer); err != nil || d.ID != first.ID || d.Status != StatusCancelled {
 		t.Errorf("old buyer finds %s (%s), %v; want their cancelled order", d.ID, d.Status, err)
 	}
+}
+
+// TestPostgresRefundDue: closing a deal with a paid fee cancels the order and marks the fee
+// refund_due in one write; RefundFee settles it and the time it was paid stays. A buyer who
+// backs out keeps the fee paid.
+func TestPostgresRefundDue(t *testing.T) {
+	at := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+	paidOrder := func(t *testing.T) (*PostgresRepository, fixture, Order) {
+		t.Helper()
+		tx := newTestTx(t)
+		repo, f, ctx := NewPostgresRepository(tx), insertFixture(t, tx), context.Background()
+		o, err := repo.CreateOrder(ctx, Order{AuctionID: f.auctionID, ListingID: f.listingID, BuyerID: f.buyer,
+			SellerID: f.seller, Price: money.Money{Amount: 1_460_000, Currency: money.EUR},
+			DeadlineAt: at.Add(DealDeadline), CreatedAt: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.StartFee(ctx, o.ID, Fee{Amount: money.Money{Amount: 43_800, Currency: money.EUR},
+			Provider: payment.MAIB, Ref: "maib-1", RedirectURL: "https://maib.example/pay"}, at); err != nil {
+			t.Fatal(err)
+		}
+		if o, err = repo.SettleFee(ctx, payment.MAIB, "maib-1", FeePaid, at); err != nil {
+			t.Fatal(err)
+		}
+		return repo, f, o
+	}
+	// The dev database may hold other refunds; only ours is checked.
+	due := func(t *testing.T, repo *PostgresRepository, id string) bool {
+		t.Helper()
+		orders, err := repo.RefundsDue(context.Background())
+		if err != nil {
+			t.Fatalf("RefundsDue: %v", err)
+		}
+		return slices.ContainsFunc(orders, func(o Order) bool { return o.ID == id && o.Fee.Status == FeeRefundDue })
+	}
+
+	t.Run("deal closed", func(t *testing.T) {
+		repo, f, o := paidOrder(t)
+		ctx := context.Background()
+		if err := repo.CancelOpen(ctx, f.auctionID, at.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if !due(t, repo, o.ID) {
+			t.Fatal("the paid fee of a closed deal isn't due back")
+		}
+		got, err := repo.RefundFee(ctx, payment.MAIB, "maib-1", at.Add(2*time.Hour))
+		if err != nil || got.Fee.Status != FeeRefunded || !got.Fee.PaidAt.Equal(at) {
+			t.Fatalf("RefundFee = %+v, %v; want refunded, paid time kept", got.Fee, err)
+		}
+		if due(t, repo, o.ID) {
+			t.Error("still due after RefundFee")
+		}
+	})
+	t.Run("buyer backed out", func(t *testing.T) {
+		repo, f, o := paidOrder(t)
+		got, err := repo.Cancel(context.Background(), f.auctionID, f.buyer, at.Add(time.Hour))
+		if err != nil || got.Fee.Status != FeePaid || due(t, repo, o.ID) {
+			t.Errorf("Cancel = fee %s, %v; want the fee kept", got.Fee.Status, err)
+		}
+	})
 }
 
 // TestPostgresOverdueAndCancelOpen: MarkOverdue flags an open order past its deadline once;

@@ -89,6 +89,8 @@ var (
 	ErrNotFound   = errors.New("user: not found")
 	ErrEmailTaken = errors.New("user: email already registered")
 	ErrPhoneTaken = errors.New("user: phone verified by another account")
+	// ErrAdminAccount: an admin's account can't be suspended, whichever module asks.
+	ErrAdminAccount = errors.New("user: admins can't be suspended")
 )
 
 // Repository stores users and sessions. PostgresRepository is the real one; service tests use a fake.
@@ -97,6 +99,8 @@ type Repository interface {
 	CreateUser(ctx context.Context, email, passwordHash string) (User, error)
 	// UserByEmail returns ErrNotFound if no user has this (normalized) email.
 	UserByEmail(ctx context.Context, email string) (User, error)
+	// ActiveUserByID returns ErrNotFound for an unknown or deleted account.
+	ActiveUserByID(ctx context.Context, id string) (User, error)
 
 	CreateSession(ctx context.Context, s Session) error
 	// UserBySession returns the owner of a session that is still valid at now, or ErrNotFound.

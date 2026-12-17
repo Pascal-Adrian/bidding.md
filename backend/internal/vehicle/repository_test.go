@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
 // testDB holds a transaction that is rolled back when the test ends, a seller, and the Cars
@@ -22,7 +23,7 @@ type testDB struct {
 
 // newTestRepo is the vehicle repository wired to catalog's, as cmd/api does it.
 func newTestRepo(db DB) *PostgresRepository {
-	return NewPostgresRepository(db, func(db DB) ListingStore { return catalog.NewPostgresRepository(db) })
+	return NewPostgresRepository(db, func(db DB) ListingStore { return catalog.NewPostgresRepository(db, money.PlaceholderRates()) })
 }
 
 func newTestDB(t *testing.T) testDB {
@@ -50,7 +51,7 @@ func newTestDB(t *testing.T) testDB {
 		RETURNING id::text`).Scan(&sellerID); err != nil {
 		t.Fatalf("insert seller: %v", err)
 	}
-	root, err := catalog.NewService(catalog.NewPostgresRepository(tx), nil, nil, nil).Categories(ctx)
+	root, err := catalog.NewService(catalog.NewPostgresRepository(tx, money.PlaceholderRates()), nil, nil, nil).Categories(ctx)
 	if err != nil {
 		t.Fatalf("categories: %v", err)
 	}
@@ -151,7 +152,7 @@ func TestCarListingByIDNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, err := catalog.NewPostgresRepository(d.tx).CreateListing(ctx, l)
+	bare, err := catalog.NewPostgresRepository(d.tx, money.PlaceholderRates()).CreateListing(ctx, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func TestCarListingByIDNotFound(t *testing.T) {
 func TestCarsConstraints(t *testing.T) {
 	d := newTestDB(t)
 	ctx := context.Background()
-	created, err := catalog.NewPostgresRepository(d.tx).CreateListing(ctx, d.build(t, nil).Listing)
+	created, err := catalog.NewPostgresRepository(d.tx, money.PlaceholderRates()).CreateListing(ctx, d.build(t, nil).Listing)
 	if err != nil {
 		t.Fatal(err)
 	}

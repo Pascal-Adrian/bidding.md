@@ -65,6 +65,12 @@ func (f *CheckoutFacade) Start(ctx context.Context, e auction.AuctionWon) (Order
 	return o, nil
 }
 
+// CompletedPurchases is how many sales userID completed as the buyer. Bidding asks: the
+// new-account bid limit ends with the first one.
+func (f *CheckoutFacade) CompletedPurchases(ctx context.Context, userID string) (int, error) {
+	return f.orders.CompletedPurchases(ctx, userID)
+}
+
 // Order returns the checkout of an auction as the caller sees it. Someone who isn't the buyer
 // or the seller gets ErrNotFound, as if there were no order.
 func (f *CheckoutFacade) Order(ctx context.Context, auctionID, userID string) (View, error) {
@@ -218,7 +224,7 @@ func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.Pro
 		return err
 	}
 	// The fee was paid by another charge, or the order was cancelled meanwhile: give this one back.
-	refundRef, err := refund(ctx, factory, ev)
+	refundRef, err := refund(ctx, factory, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
 	if err != nil {
 		log.ErrorContext(ctx, "payment webhook: refund of a late buyer fee failed", "order", d.ID, "amount", ev.Amount, "err", err)
 		return err
@@ -232,7 +238,7 @@ func (f *CheckoutFacade) settleReplaced(ctx context.Context, factory payment.Pro
 // the deal, or the buyer backed out, while the payment page was open): the deal can't happen,
 // so the platform keeps nothing. The order's pending charge is then recorded as refunded.
 func (f *CheckoutFacade) refundCancelled(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent, log *slog.Logger) error {
-	refundRef, err := refund(ctx, factory, ev)
+	refundRef, err := refund(ctx, factory, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
 	if err != nil {
 		log.ErrorContext(ctx, "payment webhook: refund of a cancelled order's buyer fee failed", "order", ev.OrderID, "amount", ev.Amount, "err", err)
 		return err
@@ -243,16 +249,6 @@ func (f *CheckoutFacade) refundCancelled(ctx context.Context, factory payment.Pr
 	}
 	log.WarnContext(ctx, "buyer fee paid on a cancelled order, refunded", "order", ev.OrderID, "amount", ev.Amount, "refund", refundRef)
 	return nil
-}
-
-// refund gives a paid charge back in full. A refund that is too large means it was refunded
-// already (a repeated callback), which is fine.
-func refund(ctx context.Context, factory payment.ProviderFactory, ev payment.WebhookEvent) (string, error) {
-	r, err := factory.NewRefunder().Refund(ctx, payment.RefundRequest{ProviderRef: ev.ProviderRef, Amount: ev.Amount})
-	if err != nil && !errors.Is(err, payment.ErrRefundTooLarge) {
-		return "", fmt.Errorf("checkout: refund a buyer fee: %w", err)
-	}
-	return r.RefundRef, nil
 }
 
 // SetStep ticks (done) or clears step n (1–4) of the caller's checklist.
@@ -278,8 +274,8 @@ func (f *CheckoutFacade) SetStep(ctx context.Context, orderID, userID string, n 
 
 // Confirm records the caller's confirmation of the handover (checklist step 5, after steps
 // 1–4). When both parties have confirmed, the facade closes the auction (Sales.Sell → Sold,
-// AuctionSold) and completes the order. Confirming again is harmless, and retries the closing
-// if it failed the first time.
+// AuctionSold) and completes the order. If that fails, RecoveryJob finishes it: the
+// confirmations are stored already. Confirming again is harmless and retries it too.
 func (f *CheckoutFacade) Confirm(ctx context.Context, orderID, userID string) (View, error) {
 	d, role, err := f.load(ctx, orderID, userID)
 	if err != nil {
@@ -308,7 +304,7 @@ func (f *CheckoutFacade) Confirm(ctx context.Context, orderID, userID string) (V
 }
 
 // complete closes the auction, then the order. Sell is idempotent on an auction sold to this
-// order's buyer, so after a failure in between the next Confirm finishes the job. It refuses an
+// order's buyer, so after a failure in between RecoveryJob (or the next Confirm) finishes the job. It refuses an
 // order that isn't the auction's current deal (a stale order of a buyer who backed out).
 func (f *CheckoutFacade) complete(ctx context.Context, o Order) (Order, error) {
 	if err := f.sales.Sell(ctx, o.AuctionID, o.BuyerID, o.Price); err != nil {

@@ -7,27 +7,27 @@ import (
 	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
-	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
-// Outcomes reads the result of bidding. It is called while the auction row is locked, with q
-// in that transaction; every bid takes the same lock (AcceptBid), so no bid can be placed
+// Outcomes reads the result of bidding. It is called while the auction row is locked, with tx
+// that transaction; every bid takes the same lock (AcceptBid), so no bid can be placed
 // after the high bid was read. The bidding module implements it; NoBids is the stand-in.
 type Outcomes interface {
 	// HighBid is the standing high bid (the auction ends, a bid is retracted).
-	HighBid(ctx context.Context, q dbgen.DBTX, auctionID string) (Outcome, error)
+	HighBid(ctx context.Context, tx uow.Tx, auctionID string) (Outcome, error)
 	// NextBid is the best standing bid from a bidder not in exclude: who a second-chance
 	// offer goes to. An empty Outcome if there is none.
-	NextBid(ctx context.Context, q dbgen.DBTX, auctionID string, exclude []string) (Outcome, error)
+	NextBid(ctx context.Context, tx uow.Tx, auctionID string, exclude []string) (Outcome, error)
 }
 
 // NoBids is an Outcomes for auctions without bids (tests, and before bidding is wired).
 type NoBids struct{}
 
-func (NoBids) HighBid(context.Context, dbgen.DBTX, string) (Outcome, error) { return Outcome{}, nil }
-func (NoBids) NextBid(context.Context, dbgen.DBTX, string, []string) (Outcome, error) {
+func (NoBids) HighBid(context.Context, uow.Tx, string) (Outcome, error) { return Outcome{}, nil }
+func (NoBids) NextBid(context.Context, uow.Tx, string, []string) (Outcome, error) {
 	return Outcome{}, nil
 }
 
@@ -39,9 +39,9 @@ type Locked struct {
 	At    time.Time
 }
 
-// PlaceFunc runs while the auction row is locked (AcceptBid, BuyNow, AcceptRetraction), with q
-// in that transaction. If it returns an error, the whole change is rolled back.
-type PlaceFunc func(ctx context.Context, q dbgen.DBTX, l Locked) error
+// PlaceFunc runs while the auction row is locked (AcceptBid, BuyNow, AcceptRetraction), with tx
+// that transaction. If it returns an error, the whole change is rolled back.
+type PlaceFunc func(ctx context.Context, tx uow.Tx, l Locked) error
 
 // Service runs auctions: it creates them when a listing is approved, moves them past their
 // deadlines (Advance, driven by the Scheduler) and accepts bids. Every change runs inside
@@ -68,7 +68,8 @@ func (s *Service) SubscribeListingApproved(sub eventbus.Subscriber) error {
 
 // onListingApproved creates the scheduled auction with the window the admin confirmed. Every
 // approved listing has a window (buy-it-now included), so an event without one is a bug in
-// the publisher and is refused. A repeated event creates nothing.
+// the publisher and is refused. A repeated event creates nothing. A database hiccup is retried;
+// what is lost even so, CreateMissing finds later.
 func (s *Service) onListingApproved(ctx context.Context, e catalog.ListingApproved) error {
 	if e.AuctionStartsAt.IsZero() || e.AuctionEndsAt.IsZero() {
 		return fmt.Errorf("%w: listing %s: approved without an auction window", ErrInvalid, e.ListingID)
@@ -76,7 +77,12 @@ func (s *Service) onListingApproved(ctx context.Context, e catalog.ListingApprov
 	if !e.AuctionEndsAt.After(e.AuctionStartsAt) {
 		return fmt.Errorf("%w: listing %s: the end must be after the start", ErrInvalid, e.ListingID)
 	}
-	created, err := s.repo.Create(ctx, e.ListingID, e.AuctionStartsAt.UTC(), e.AuctionEndsAt.UTC())
+	var created bool
+	err := eventbus.Retry(ctx, s.logger.With("listing", e.ListingID), eventbus.DefaultRetryPauses, "auction: creating the auction", func() error {
+		var err error
+		created, err = s.repo.Create(ctx, e.ListingID, e.AuctionStartsAt.UTC(), e.AuctionEndsAt.UTC())
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -99,10 +105,10 @@ func (s *Service) Due(ctx context.Context, before time.Time) ([]Due, error) {
 // anti-sniping extension was known simply re-arms for the new end.
 func (s *Service) Advance(ctx context.Context, auctionID string) (time.Time, error) {
 	var next time.Time
-	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
 		var err error
 		next, err = advance(a, s.now(), func() (Outcome, error) {
-			return s.outcomes.HighBid(ctx, q, a.details.ID)
+			return s.outcomes.HighBid(ctx, tx, a.details.ID)
 		})
 		return err
 	})
@@ -119,7 +125,7 @@ func (s *Service) Advance(ctx context.Context, auctionID string) (time.Time, err
 // and demos can't wait a day. It returns the new state; ErrInvalidTransition in any other
 // state, ErrNotFound for no such auction.
 func (s *Service) FastForward(ctx context.Context, auctionID string) (StateName, error) {
-	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
 		now := s.now()
 		switch a.State() {
 		case StateScheduled:
@@ -130,7 +136,7 @@ func (s *Service) FastForward(ctx context.Context, auctionID string) (StateName,
 			return ErrInvalidTransition
 		}
 		_, err := advance(a, now, func() (Outcome, error) {
-			return s.outcomes.HighBid(ctx, q, a.details.ID)
+			return s.outcomes.HighBid(ctx, tx, a.details.ID)
 		})
 		return err
 	})
@@ -191,12 +197,12 @@ func advance(a *Auction, now time.Time, highBid func() (Outcome, error)) (time.T
 // ended. That is why the extension isn't done by a BidPlaced subscriber: an event handled
 // after the end timer has fired would come too late.
 func (s *Service) AcceptBid(ctx context.Context, auctionID string, place PlaceFunc) (Details, error) {
-	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
 		at := s.now() // after the lock, so the order of bids and the end is the order of the lock
 		if err := a.OnBid(at); err != nil {
 			return err
 		}
-		return place(ctx, q, Locked{Details: a.Details(), State: a.State(), At: at})
+		return place(ctx, tx, Locked{Details: a.Details(), State: a.State(), At: at})
 	})
 	if err != nil {
 		return Details{}, err
@@ -205,21 +211,22 @@ func (s *Service) AcceptBid(ctx context.Context, auctionID string, place PlaceFu
 	return a.Details(), nil
 }
 
-// BuyNow sells the auction at its buy-now price to buyerID (the bidding module calls it, after
-// its own checks on the buyer). Under the row lock it takes the time, runs Auction.BuyNow
-// (refused once there is a bid: ErrBuyNowClosed) and Settle, and calls record to store the
-// purchase in the same transaction. It holds the same lock as AcceptBid, so a bid and a
+// BuyNow sells the auction at its buy-now price to buyerID (the bidding module calls it). Under
+// the row lock it takes the time and calls record, which checks the buyer and stores the
+// purchase in the same transaction, still seeing the auction open; then it runs Auction.BuyNow
+// (refused once there is a bid: ErrBuyNowClosed) and Settle. A refusal from either side rolls
+// everything back. It holds the same lock as AcceptBid, so a bid and a
 // buy-now at the same moment can't both win: whichever locks first decides.
 func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record PlaceFunc) (Details, error) {
-	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
 		at := s.now()
+		if err := record(ctx, tx, Locked{Details: a.Details(), State: a.State(), At: at}); err != nil {
+			return err
+		}
 		if err := a.BuyNow(buyerID, at); err != nil {
 			return err
 		}
-		if err := a.Settle(at); err != nil {
-			return err
-		}
-		return record(ctx, q, Locked{Details: a.Details(), State: a.State(), At: at})
+		return a.Settle(at)
 	})
 	if err != nil {
 		return Details{}, err
@@ -234,7 +241,7 @@ func (s *Service) BuyNow(ctx context.Context, auctionID, buyerID string, record 
 // buyer who backed out) is ErrNotParty; another price is ErrInvalid. Selling an auction that
 // is already sold to the same buyer does nothing, so a caller can retry after a failure.
 func (s *Service) Sell(ctx context.Context, auctionID, buyerID string, price money.Money) error {
-	_, err := s.change(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+	_, err := s.change(ctx, auctionID, func(_ context.Context, _ uow.Tx, a *Auction) error {
 		if buyerID == "" || buyerID != a.details.BuyerID {
 			return fmt.Errorf("%w: %s is not the buyer of auction %s", ErrNotParty, buyerID, auctionID)
 		}
@@ -327,7 +334,7 @@ func (s *Service) BuyerBackOut(ctx context.Context, auctionID, buyerID string) e
 // backOut records the back-out with the transition, so the buyer never gets a second-chance
 // offer for this auction.
 func (s *Service) backOut(ctx context.Context, auctionID, buyerID string, byModerator bool) error {
-	_, err := s.change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	_, err := s.change(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
 		if a.State() != StateAwaitingCompletion {
 			return a.refuse("back out of")
 		}
@@ -338,7 +345,7 @@ func (s *Service) backOut(ctx context.Context, auctionID, buyerID string, byMode
 		if err := a.BackOut(byModerator, now); err != nil {
 			return err
 		}
-		return s.repo.RecordBackOut(ctx, q, a.details.ID, a.details.BuyerID, byModerator, now)
+		return s.repo.RecordBackOut(ctx, tx, a.details.ID, a.details.BuyerID, byModerator, now)
 	})
 	return err
 }
@@ -347,15 +354,15 @@ func (s *Service) backOut(ctx context.Context, auctionID, buyerID string, byMode
 // best standing bid from someone who hasn't backed out of this auction, at that bid.
 // ErrNoNextBidder if there is nobody left; the moderator then marks it unsold.
 func (s *Service) OfferSecondChance(ctx context.Context, auctionID string) error {
-	return s.moderate(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
+	return s.moderate(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
 		if a.State() != StateBuyerBackedOut {
 			return a.refuse("offer a second chance on")
 		}
-		exclude, err := s.repo.BackedOut(ctx, q, a.details.ID)
+		exclude, err := s.repo.BackedOut(ctx, tx, a.details.ID)
 		if err != nil {
 			return err
 		}
-		next, err := s.outcomes.NextBid(ctx, q, a.details.ID, append(exclude, a.details.SellerID))
+		next, err := s.outcomes.NextBid(ctx, tx, a.details.ID, append(exclude, a.details.SellerID))
 		if err != nil {
 			return fmt.Errorf("auction: read the next bid: %w", err)
 		}
@@ -368,15 +375,21 @@ func (s *Service) OfferSecondChance(ctx context.Context, auctionID string) error
 
 // ExtendNegotiation is a moderator giving a negotiation more time.
 func (s *Service) ExtendNegotiation(ctx context.Context, auctionID string, by time.Duration) error {
-	return s.moderate(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+	return s.moderate(ctx, auctionID, func(_ context.Context, _ uow.Tx, a *Auction) error {
 		return a.ExtendNegotiation(by, s.now())
 	})
 }
 
 // MarkUnsold is a moderator closing a deal without a sale (AwaitingCompletion, Negotiation,
-// BuyerBackedOut, SecondChanceOffer → Unsold).
-func (s *Service) MarkUnsold(ctx context.Context, auctionID string) error {
-	return s.moderate(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+// BuyerBackedOut, SecondChanceOffer → Unsold). buyerID is the buyer of the deal the moderator is
+// looking at: ErrNotParty if the car has since been won by someone else (the moderator acted
+// from an old thread). The other states aren't checked: a second-chance offer has no thread of
+// its own until it is accepted, so it is closed from the previous buyer's.
+func (s *Service) MarkUnsold(ctx context.Context, auctionID, buyerID string) error {
+	return s.moderate(ctx, auctionID, func(_ context.Context, _ uow.Tx, a *Auction) error {
+		if a.State() == StateAwaitingCompletion && buyerID != a.details.BuyerID {
+			return ErrNotParty
+		}
 		return a.MarkUnsold(s.now())
 	})
 }
@@ -392,7 +405,7 @@ func (s *Service) Relist(ctx context.Context, listingID, sellerID string) error 
 	if a.Details().SellerID != sellerID {
 		return ErrNotFound
 	}
-	_, err = s.change(ctx, a.Details().ID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+	_, err = s.change(ctx, a.Details().ID, func(_ context.Context, _ uow.Tx, a *Auction) error {
 		return a.Relist(s.now())
 	})
 	return err
@@ -402,7 +415,7 @@ func (s *Service) Relist(ctx context.Context, listingID, sellerID string) error 
 // (after accepting a second-chance offer or declining, still the same party).
 func (s *Service) dealChange(ctx context.Context, auctionID, userID string, op func(a *Auction, now time.Time) error) (Deal, error) {
 	var role Role
-	a, err := s.change(ctx, auctionID, func(_ context.Context, _ dbgen.DBTX, a *Auction) error {
+	a, err := s.change(ctx, auctionID, func(_ context.Context, _ uow.Tx, a *Auction) error {
 		switch userID {
 		case "":
 			return ErrNotParty
@@ -442,11 +455,11 @@ func (s *Service) moderate(ctx context.Context, auctionID string, fn ChangeFunc)
 // auction is again one without bids (Auction.OnBidsWithdrawn), so a buy-now price is available
 // again: otherwise anyone could switch buy-now off for good by bidding and retracting.
 func (s *Service) AcceptRetraction(ctx context.Context, auctionID string, retract PlaceFunc) (Details, error) {
-	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, q dbgen.DBTX, a *Auction) error {
-		if err := retract(ctx, q, Locked{Details: a.Details(), State: a.State(), At: s.now()}); err != nil {
+	a, err := s.repo.Change(ctx, auctionID, func(ctx context.Context, tx uow.Tx, a *Auction) error {
+		if err := retract(ctx, tx, Locked{Details: a.Details(), State: a.State(), At: s.now()}); err != nil {
 			return err
 		}
-		o, err := s.outcomes.HighBid(ctx, q, a.details.ID)
+		o, err := s.outcomes.HighBid(ctx, tx, a.details.ID)
 		if err != nil {
 			return fmt.Errorf("auction: read the high bid: %w", err)
 		}

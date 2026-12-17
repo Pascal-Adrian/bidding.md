@@ -617,8 +617,7 @@ paths:
         moves the end by 2 minutes, AuctionExtended), then the validation chain, in this order:
         the caller verified email and phone, the caller isn't the seller, the auction takes
         bids, the amount is in the auction's currency and at least `minimumBid`, and it is
-        within the new-account limit (€100,000 until the first completed purchase; for now
-        every account). The bid and its command log entry are stored in one transaction.
+        within the new-account limit (€100,000 until the first completed purchase). The bid and its command log entry are stored in one transaction.
         Rate-limited to 20 per minute per user.
       operationId: placeBid
       tags: [bidding]
@@ -642,8 +641,8 @@ paths:
         "403":
           description: >
             Not allowed to bid: email or phone not verified (code verification_required), the
-            caller's own auction (code own_auction), or above the account's bid limit (code
-            bid_limit)
+            caller once backed out of an auction they won (code bidding_banned), the caller's own
+            auction (code own_auction), or above the account's bid limit (code bid_limit)
           content:
             application/json:
               schema:
@@ -665,6 +664,49 @@ paths:
           description: >
             amount or currency invalid (code validation_failed, with fields), or the currency
             isn't the auction's (code wrong_currency)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /auctions/{auctionID}/buy-now:
+    parameters:
+      - $ref: "#/components/parameters/AuctionID"
+    post:
+      summary: Buy at the buy-now price (BuyNow command); publishes AuctionEnded and AuctionWon
+      description: |
+        Ends the auction at once with the caller as the buyer, at the listing's buyNowPrice (there
+        is no request body). Only while the auction is open and no bid stands. Runs under the
+        auction's row lock with a bid's checks except the minimum: the caller verified email and
+        phone, never backed out of a won auction, isn't the seller, and the price is within the
+        new-account limit. The purchase is
+        stored as the auction's last bid. Rate-limited to 5 per minute per user.
+      operationId: buyNow
+      tags: [bidding]
+      security:
+        - sessionCookie: []
+      responses:
+        "201":
+          description: Bought; the deal is at /auctions/{auctionID}/deal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlacedBid"
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: >
+            Not verified (code verification_required), backed out of an auction they won (bidding_banned),
+            the caller's own auction (own_auction) or above the
+            new-account limit (bid_limit)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404": { $ref: "#/components/responses/AuctionNotFound" }
+        "409":
+          description: >
+            The auction isn't open (code auction_not_open), has no buy-now price (no_buy_now), or
+            someone has bid (buy_now_closed)
           content:
             application/json:
               schema:
@@ -1330,7 +1372,9 @@ paths:
           bid of someone who hasn't backed out.
         - `extend_negotiation` (hours 1–168): the negotiation's deadline moves later.
         - `close`: awaiting_completion, negotiation, buyer_backed_out or second_chance_offer
-          → unsold (reason closed); an open order is cancelled.
+          → unsold (reason closed); an open order is cancelled and its paid buyer fee refunded
+          (after `back_out` the fee is kept). A won deal can only be closed
+          from its current buyer's thread (not_current_buyer).
       operationId: adminThreadAction
       tags: [admin, messaging]
       security:
@@ -1363,7 +1407,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422":
-          description: Missing or invalid fields (validation_failed), a userId that isn't this thread's buyer or seller, or a moderator who is a party to this deal (request_refused)
+          description: Missing or invalid fields (validation_failed), a userId that isn't this thread's buyer or seller, suspending an admin or a deleted account, or a moderator who is a party to this deal (request_refused)
           content:
             application/json:
               schema:
@@ -2328,12 +2372,12 @@ paths:
         `unsubscribe` the same way) and
         gets a `WSReply` for each (`subscribed` / `unsubscribed`, or `error` for an unknown topic,
         too many subscriptions, an unknown type or invalid JSON). After subscribing it receives
-        `WSBidPlaced`, `WSAuctionExtended` and `WSAuctionEnded` for that auction, in the order
+        `WSAuctionStarted`, `WSBidPlaced`, `WSBidRetracted`, `WSAuctionExtended` and `WSAuctionEnded` for that auction, in the order
         they were published. That is not always the order they happened: a bid accepted just
         before the end can arrive after `WSAuctionEnded` (the bid request and the scheduler
         publish separately). `WSAuctionEnded` is final, its `highBid` includes every accepted bid,
-        so the client ignores any `bid_placed` or `auction_extended` that arrives after it. Messages carry
-        no bidder IDs: on `bid_placed` the client refetches the bid history for bidder numbers.
+        so the client ignores anything that arrives after it. Messages carry
+        no bidder IDs: on `bid_placed` and `bid_retracted` the client refetches the bid history for bidder numbers.
 
         Deal threads: `{"type":"subscribe","topic":"thread:<threadID>"}` is accepted only for
         the thread's buyer and seller and for moderators (decided by the session cookie sent
@@ -2795,7 +2839,7 @@ components:
       required: [status]
       description: The seller gets only status.
       properties:
-        status: { type: string, enum: [unpaid, pending, paid, failed, refunded], description: "refunded: paid after the order was cancelled, and given back" }
+        status: { type: string, enum: [unpaid, pending, paid, failed, refund_due, refunded], description: "refund_due: a moderator closed the deal and the paid fee is on its way back; refunded: given back, also when it was paid after the order was cancelled" }
         amount: { type: integer, format: int64, description: As charged, minor units of currency }
         currency: { type: string, enum: [EUR, MDL] }
         provider: { type: string, enum: [maib, paynet, mia] }
@@ -2826,10 +2870,19 @@ components:
           example: 100
     Notification:
       type: object
-      required: [id, kind, role, auctionId, listingId, listingTitle, amount, currency, createdAt]
+      required: [id, kind, role, auctionId, listingId, listingTitle, createdAt]
       properties:
         id: { type: string, format: uuid }
-        kind: { type: string, enum: [outbid, auction_won, auction_sold, reserve_not_met, second_chance_offer] }
+        kind:
+          type: string
+          enum: [outbid, auction_won, auction_sold, reserve_not_met, negotiation_offer, second_chance_offer,
+                 second_chance_accepted, auction_unsold, deal_declined, deal_expired, deal_closed]
+          description: |
+            negotiation_offer: the other party made an offer. second_chance_offer: to the next
+            bidder, and to the seller when the price is below the reserve. second_chance_accepted:
+            the other party accepted, the caller hasn't yet. auction_unsold: no bids (seller).
+            deal_declined: the other party walked away. deal_expired: nobody agreed in time.
+            deal_closed: a moderator closed the deal (role buyer: the caller had won).
         role:
           type: string
           enum: [bidder, buyer, seller]
@@ -2840,8 +2893,8 @@ components:
         amount:
           type: integer
           format: int64
-          description: Minor units of currency. The new high bid (outbid), the sale price (won, sold, second chance), the high bid (reserve not met)
-        currency: { type: string, enum: [EUR, USD, MDL] }
+          description: Minor units of currency. The new high bid (outbid), the sale price (won, sold, second chance), the high bid (reserve not met), the offer (negotiation). Absent for auction_unsold and deal_*
+        currency: { type: string, enum: [EUR, USD, MDL], description: Present when amount is }
         createdAt: { type: string, format: date-time, description: When it happened }
         readAt: { type: string, format: date-time, description: Absent while unread }
     NotificationPage:
@@ -2866,6 +2919,13 @@ components:
         type: { type: string, enum: [subscribed, unsubscribed, error] }
         topic: { type: string }
         message: { type: string, description: "Only on error", example: unknown topic }
+    WSAuctionStarted:
+      type: object
+      required: [type, auctionId, endsAt]
+      properties:
+        type: { type: string, const: auction_started }
+        auctionId: { type: string, format: uuid }
+        endsAt: { type: string, format: date-time }
     WSBidPlaced:
       type: object
       required: [type, auctionId, bidId, amount, currency, placedAt, endsAt]
@@ -2877,6 +2937,15 @@ components:
         currency: { type: string, enum: [EUR, USD, MDL] }
         placedAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time, description: "The end after this bid (moved by anti-sniping)" }
+    WSBidRetracted:
+      type: object
+      description: The price went down. The client refetches the auction and its bids for the new high bid.
+      required: [type, auctionId, bidId, retractedAt]
+      properties:
+        type: { type: string, const: bid_retracted }
+        auctionId: { type: string, format: uuid }
+        bidId: { type: string, format: uuid }
+        retractedAt: { type: string, format: date-time }
     WSAuctionExtended:
       type: object
       required: [type, auctionId, endsAt]

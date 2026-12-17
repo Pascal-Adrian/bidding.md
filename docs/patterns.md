@@ -16,15 +16,15 @@ it. A pattern is only described once it exists in the code.
 | Creational | Builder | `catalog`/`vehicle`: `CarListingBuilder`, validation in `Build()` | implemented |
 | Creational | Prototype | `catalog`: `Listing.Clone()` to relist unsold cars / seller templates | implemented (`catalog.CloneForRelist`, `vehicle.CarListing.CloneForRelist`; `POST /api/listings/{listingID}/relist`); seller templates planned |
 | Structural | Adapter | `vehicle` (VIN decoder), `shipping`, `payment` gateways, BNM exchange-rate XML | implemented (VIN decoder, mock provider; BNM exchange-rate XML; payment: each family's products adapt its mock gateway client, see Abstract Factory); shipping planned |
-| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented (HTTP middleware; promotions in the domain, buying them comes with payments) |
+| Structural | Decorator | `catalog`: listing promotions (Featured, Highlighted, Urgent); HTTP middleware | implemented: the HTTP middleware is the main example and runs on every request. Promotions are a second, tested example in the domain; no request uses them yet (buying one needs a payment flow) |
 | Structural | Facade | `checkout`: `CheckoutFacade` (order + buyer fee payment + contacts + checklist; shipping later) | implemented (order on `AuctionWon`, buyer fee through the payment families gates the contacts, both confirmations sell the auction; [ADR 0008](adr/0008-checkout-fee-gates-contacts-both-confirm.md)) |
 | Structural | Composite | `catalog`: category tree (Vehicles → Cars → Sedan …) | implemented |
 | Structural | Proxy | caching proxy in front of the exchange-rate service | implemented (`money.CachedRates` in front of the BNM adapter: TTL, one fetch for concurrent misses, stale rates on failure) |
 | Behavioral | Observer | `platform/eventbus` + subscribers (notification, ws hub, search, audit) | implemented (bus; subscribers: verification and reset emails, `live` → ws hub for live bids, `notification` in-app notifications, `checkout` orders, `messaging` deal threads and their WebSocket push); search, audit planned |
 | Behavioral | State | `auction`: lifecycle from Scheduled on, one type per state | implemented (transitions and events in the domain, stored by `PostgresRepository`, driven by `Scheduler` and `Service.AcceptBid`, [ADR 0003](adr/0003-auction-scheduler.md); negotiation offers, back-outs and second-chance offers with deadlines and endpoints, [ADR 0009](adr/0009-deals-after-bidding.md)). Review before approval stays in `catalog` ([ADR 0002](adr/0002-auction-starts-at-scheduled.md)) |
 | Behavioral | Strategy | `bidding`: bid increment rules; `catalog`: fee per category | implemented (sale fees per category; bid increments per category, tiered by price) |
-| Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`) |
-| Behavioral | Chain of Responsibility | `bidding`: bid validation chain (bidder verified → not the seller → auction open → minimum increment → new-account bid limit) | implemented (the chain and its handlers; called by the bidding service next) |
+| Behavioral | Command | `bidding`: `PlaceBid`, `RetractBid`, `BuyNow` — executed under the auction's row lock, logged to `bid_commands`, replayable | implemented (commands, invoker, log and replay; `POST`/`DELETE /api/auctions/{auctionID}/bids`, `POST …/buy-now`) |
+| Behavioral | Chain of Responsibility | `bidding`: bid validation chain (bidder verified → never backed out → not the seller → auction open → minimum increment → new-account bid limit) | implemented (two chains from the same handlers: `DefaultChain` for `PlaceBid`, `BuyNowChain` for `BuyNow`) |
 
 Not used: Template Method (awkward in Go). shadcn/ui compound components and variant maps are
 React idioms, not GoF patterns, and are not counted.
@@ -73,7 +73,8 @@ without a `switch type` in each of those places.
 
 **Where:** `backend/internal/catalog/listing.go` (`Listing`, `ListingFactory`, the three
 factories and products, `NewListing`); `backend/internal/catalog/repository.go`
-(`CreateListing`, `ListingByID`, `toListing`); `backend/internal/platform/money/money.go`
+(`CreateListing`, `ListingByID`, `toListing`); `backend/internal/auction/repository.go`
+(`toAuction`, a client in another module); `backend/internal/platform/money/money.go`
 (`Money`, `Currency`); `backend/db/migrations/00007_listings.sql`;
 `backend/db/queries/listings.sql`.
 
@@ -81,11 +82,11 @@ factories and products, `NewListing`); `backend/internal/catalog/repository.go`
 
 | Factory Method role | Go type | Notes |
 |---|---|---|
-| Product | `Listing` interface | `Type`, `Core`, `Prices`, `BuyNowPrice`, `ReserveMet` |
+| Product | `Listing` interface | `Type`, `Core`, `Prices`, and the embedded `SaleTerms` (`BuyNowPrice`, `ReserveMet`) |
 | ConcreteProduct | `*EnglishAuction`, `*ReserveAuction`, `*BuyItNow` | unexported fields, built only by their factory, so an invalid one can't exist |
 | Creator | `ListingFactory` interface | declares the factory method `New(core Core, p Prices) (Listing, error)` |
 | ConcreteCreator | `EnglishAuctionFactory`, `ReserveAuctionFactory`, `BuyItNowFactory` | each checks the prices its type needs and returns its product |
-| Client | `NewListing`, `PostgresRepository` | pick the creator for a `ListingType`; never name a concrete product |
+| Client | `NewListing`, `catalog.PostgresRepository`, `auction.PostgresRepository` | pick the creator for a `ListingType`; never name a concrete product |
 
 Go has no subclasses to override a method, so each ConcreteCreator is its own (empty) struct
 that implements the `ListingFactory` interface. The client keeps one creator per type in a map
@@ -133,9 +134,12 @@ func (ReserveAuctionFactory) New(core Core, p Prices) (Listing, error) {
 
 The products then differ in behaviour, not just data. `ReserveMet` compares the high bid with
 the reserve for a reserve auction and is always true for the other two (no reserve).
-`BuyNowPrice` gives the buy-now price only for Buy-It-Now. The auction module mirrors both rules
-on the auction it creates from the listing (`Details.Reserve`, `Details.BuyNow`), see the State
-section.
+`BuyNowPrice` gives the buy-now price only for Buy-It-Now. The auction module uses exactly these
+two methods: when it loads an auction, it makes the listing's product with `catalog.NewListing`
+and keeps it as `Details.Terms`, of the small interface `catalog.SaleTerms`. The auction states
+then ask `Terms.ReserveMet(highBid)` when bidding ends and `Terms.BuyNowPrice()` when someone
+buys. They never look at the type or at a reserve column, so a new listing type with its own
+reserve or buy-now rule needs no change in `auction`.
 
 **Storage.** One `listings` table holds the generic core, the `type` (enum `listing_type`) and
 three nullable price columns in **minor units** (`start_price_minor`, `reserve_minor`,
@@ -288,7 +292,9 @@ and the seller needs *every* problem reported at once, not the first one.
 
 **Where:** `backend/internal/vehicle/builder.go` (`CarListingBuilder`, `Build`);
 `backend/internal/vehicle/domain.go` (`Car`, `Location`, the enums, `CarListing`,
-`ValidationError`); `backend/internal/vehicle/regions.go` (`Regions`, `ChisinauSectors`).
+`ValidationError`); `backend/internal/vehicle/regions.go` (`Regions`, `ChisinauSectors`);
+`backend/internal/vehicle/service.go` (`build`, `PrefillFromVIN`: the Director) and
+`backend/internal/vehicle/requests.go` (`CarListingRequest.apply`).
 
 **How:**
 
@@ -296,7 +302,22 @@ and the seller needs *every* problem reported at once, not the first one.
 |---|---|---|
 | Builder / ConcreteBuilder | `*CarListingBuilder` | one builder for one product, so no separate Builder interface (it would have a single implementation) |
 | Product | `CarListing` | `Listing catalog.Listing` (generic core, made by the catalog's factory) + `Car` |
-| Director | the code that calls the steps in its order | planned: the sell-form service, the VIN autofill, relisting from a template. Tests act as director today |
+| Director | `vehicle.Service` (`build`, `PrefillFromVIN`) and `CarListingRequest.apply` | they know which steps to call and in which order; the builder knows how each part is made and checked |
+
+There is no type called Director: in the GoF roles the Director is whoever drives the builder, and
+here that is the service. It runs two constructions with the same builder. `build` (create and
+update) applies every field of the request and finishes the product. `PrefillFromVIN` applies only
+what the VIN decoder knows and stops there, so the form can show the values before the listing exists:
+
+```go
+func (s *Service) build(ctx context.Context, sellerID string, req CarListingRequest) (CarListing, error) {
+    b, err := s.newBuilder(ctx) // a builder on the current Cars category
+    if err != nil {
+        return CarListing{}, err
+    }
+    return req.apply(b).Seller(sellerID).Build()
+}
+```
 
 Each step records one value and returns the builder, so steps can be chained and called in any
 order. Nothing is validated yet, so a half-filled builder (step 2 of the form) is fine:
@@ -383,8 +404,9 @@ sector, catalog price rules…); `TestBuildPerListingType` (each sale type gives
   idiomatic Go for optional settings with defaults, but here almost every field is required,
   the values arrive over several requests rather than in one call, and there is nothing to
   default.
-- *A Director type now*: the step order belongs to the sell-form service and the VIN autofill,
-  which don't exist yet; an empty Director would only add ceremony.
+- *A separate Director type*: the two step sequences need the service's collaborators (the category
+  tree, the VIN decoder), so a Director would only wrap `vehicle.Service`. Relisting doesn't use the
+  builder at all: it copies a finished product (Prototype).
 
 ## Prototype — Creational
 **Problem:** an unsold car is usually listed again with the same sale type, prices, car,
@@ -407,7 +429,7 @@ concrete `Clone` methods); `backend/internal/vehicle/domain.go` (`CarListing.Clo
 |---|---|---|
 | Prototype | `catalog.Listing` interface, method `Clone() Listing` | declared next to the other methods every listing type has |
 | ConcretePrototype | `*EnglishAuction`, `*ReserveAuction`, `*BuyItNow` | each copies itself; every field is a value (`Core`, `money.Money`), so a struct copy is a deep copy |
-| Client | `vehicle.Service.Relist` (through `catalog.CloneForRelist`) | asks for a copy without knowing the concrete type |
+| Client | `vehicle.Service.Relist` (through `catalog.CloneForRelist`) | asks for a copy without knowing the concrete type. If copying the photos or the auction's answer fails, the new draft is deleted, even when the request was cancelled (`context.WithoutCancel`; `TestRelistInterrupted`) |
 
 ```go
 func (a *ReserveAuction) Clone() Listing { c := *a; return &c }
@@ -762,6 +784,8 @@ decorators). The other concrete decorators are **library code we don't rewrite**
 `github.com/go-chi/cors`. They are still the pattern: what we design is the chain (which
 decorators, in which order, with which settings), and every one of them follows the same
 `func(http.Handler) http.Handler` contract, so ours and the libraries' stack freely.
+This is the project's main Decorator example: it runs on every request. The listing promotions
+below show the object form of the pattern.
 
 **How:**
 
@@ -841,10 +865,13 @@ the same ID, which proves the order); `TestRequestIDFromProxy` (an ID from Caddy
   library fits: `SecurityHeaders` (three fixed headers) and `ExposeRequestID` (chi's `RequestID`
   doesn't send the ID back, and httplog doesn't log it).
 
-The listing-promotion half of this pattern (`catalog`: Featured, Highlighted, Urgent stacking
-fee and visibility) is **planned** and will be added to this section with its own diagram.
+The second example of this pattern, listing promotions, is in the next section.
 
 ## Decorator (promotions) — Structural
+**Status:** a domain example, proved by tests. No endpoint or screen uses it yet, because selling
+promotions needs a payment flow that is outside the MVP. The Decorator that runs in the
+application is the HTTP middleware above.
+
 **Problem:** sellers can pay to make a listing stand out: **Featured** (top of search and the
 home page), **Highlighted** (a coloured card) and **Urgent** (an "urgent" badge). Each one
 changes a few things about how the card looks and ranks, and adds its own fee, and a seller can
@@ -996,12 +1023,16 @@ The rules the facade applies across the subsystems:
 - **Fee first:** the fee gates the contacts and the checklist (`checkOpen`).
 - **Confirming:** needs steps 1–4 done, and only the second confirmation calls
   `auction.Service.Sell`. `Sell` does nothing on an auction that is already sold, so if closing
-  fails after the confirmations are stored, confirming again finishes it.
+  fails after the confirmations are stored, `RecoveryJob` finishes it within a minute (ADR 0016).
+  The three steps can't be one transaction, because each module commits its own.
 - **Webhooks:** checked by the provider's own verifier. A callback for a charge settled
   already, or a different amount, is logged and ignored. A paid charge that a newer one
   replaced (the buyer paid on an old page) becomes the fee if the fee is still unpaid
   (`SettleLateFee`); if it was paid already, the late charge is refunded through the same
   family's `Refunder`, so the buyer never pays twice.
+- **Closed deals:** when a moderator closes the deal, the paid fee is marked `refund_due` with the
+  cancellation, refunded through the family that took it (`RefundDue`, `refund.go`), and retried by
+  `RefundJob` until it is done. A buyer who backs out doesn't get it back (ADR 0018).
 - **Pending charges:** returned as they are (a double click starts no second payment), and
   replaced after `ChargeExpiry` (30 min).
 - **Second-chance buyer:** `Start` refuses (`ErrConflict`) when the auction's open order
@@ -1029,11 +1060,15 @@ fee Strategy:
   becomes the fee, and a charge paid after that is refunded in full (a resent callback
   doesn't refund twice). `TestStartOtherBuyersOpenOrder`: an `AuctionWon` for another buyer
   while an order is open is `ErrConflict`.
+- `TestClosedDealRefundsFee`: the refund stays due while the provider is down, then is made once, in
+  full. `TestRefundAlreadyMade`: one that was made but not recorded is only recorded.
 - `TestPayFeeRatesUnavailable`.
 - `TestWebhookHandling`: a failed payment is retried; callbacks sent to the wrong provider,
   with a mismatching amount, or repeated, change nothing.
 - `TestChecklistAndConfirm`: step order, confirming too early, the first confirmation doesn't
   sell, the second does, a failed closing is retried, and completing is idempotent.
+- `TestRecoveryJobOpenOrders` (`recovery_test.go`): a sale whose closing failed is completed, an order
+  on a deal that ended is cancelled, with the fee refunded or kept.
 - `TestBackOut`: only the buyer; the auction is told first (if it refuses, the order stays);
   the order is cancelled with its contacts hidden and the fee kept; a second-chance buyer gets
   a new order. `TestBuyerBackedOutEvent`: a moderator's back-out cancels the order through
@@ -1170,15 +1205,18 @@ wired in `backend/cmd/api/main.go`. First concrete observer:
 `backend/internal/user/verification.go` (`Service.SubscribeVerification` emails a verification
 code on `user.UserRegistered`); `backend/internal/user/password_reset.go`
 (`Service.SubscribePasswordReset` emails a reset code on `user.PasswordResetRequested`);
-`backend/internal/live/live.go` (`live.Subscribe` pushes `bidding.BidPlaced`,
-`auction.AuctionExtended` and `auction.AuctionEnded` to browsers through the WebSocket hub in
+`backend/internal/live/live.go` (`live.Subscribe` pushes
+`auction.AuctionStarted`, `bidding.BidPlaced`, `bidding.BidRetracted`, `auction.AuctionExtended`
+and `auction.AuctionEnded` to browsers through the WebSocket hub in
 `backend/internal/platform/ws/hub.go`); `backend/internal/notification/events.go`
-(`Service.Subscribe` stores an in-app notification per recipient on five bidding and auction
+(`Service.Subscribe` stores an in-app notification per recipient on eight bidding and auction
 events); `backend/internal/messaging/events.go` (`Service.Subscribe` opens, closes and flags deal
 threads on four auction events and checkout's `DealOverdue`; `Push` forwards `MessageSent` to
 the thread's WebSocket topic); `backend/internal/admin/events.go` (`Service.SubscribeEventLog`
 stores every event in `event_log` through `SubscribeEvery`). Subscribers whose work must not be lost wrap it in
-`eventbus.Retry` (`retry.go`), since the bus delivers each event once. `audit` is planned; each
+`eventbus.Retry` (`retry.go`), since the bus delivers each event once; for the events a sale
+depends on, sweeps also redo the work of an event lost in a crash
+([ADR 0016](adr/0016-recovery-sweeps-for-lost-events.md)). `audit` is planned; each
 module declares its events in its own `events.go`.
 
 **How:**
@@ -1188,7 +1226,7 @@ module declares its events in its own `events.go`.
 | Subject (interface) | `eventbus.Bus` = `Publisher` + `Subscriber` + `Shutdown` | modules depend only on `Publisher` or `Subscriber` |
 | ConcreteSubject | `*eventbus.InProcessBus` | keeps `subs map[string][]*subscription`; replaceable by a NATS-backed `Bus` |
 | Observer | `eventbus.Handler` — `func(ctx context.Context, e Event) error` | a function type instead of a one-method interface (idiomatic Go) |
-| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `BidPlaced`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `SecondChanceOffered` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`); planned: `audit` |
+| ConcreteObserver | a module's handler func, registered with `Subscribe` or the generic `On[E]` (one event type), or `SubscribeAll` / `OnAny` (several types, one queue) | `user.verification` (on `UserRegistered`), `user.reset_code` (on `PasswordResetRequested`), `live` (on `AuctionStarted`, `BidPlaced`, `BidRetracted`, `AuctionExtended`, `AuctionEnded` → `ws.Hub.Broadcast`), `notification` (on `BidPlaced`, `AuctionWon`, `AuctionSold`, `ReserveNotMet`, `NegotiationOfferMade`, `SecondChanceOffered`, `SecondChanceAccepted`, `AuctionUnsold` → in-app notifications), `checkout` (on `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold` → orders), `messaging` (on `ReserveNotMet`, `AuctionWon`, `BuyerBackedOut`, `AuctionUnsold`, `DealOverdue` → threads; on `MessageSent` → `ws.Hub.Broadcast`), `admin.event_log` (every event, via `SubscribeEvery` → `event_log`); planned: `audit` |
 | attach / notify | `Subscribe(eventName, subscriber, h)`, `SubscribeAll(eventNames, subscriber, h)`, `SubscribeEvery(subscriber, h)` (all events, whatever the name) / `Publish(ctx, e)` | detach is not needed: subscriptions live as long as the process |
 | state passed to observers | an `Event` value (`EventName() string`) | push model: the event carries its payload, observers don't call back into the subject |
 
@@ -1232,15 +1270,15 @@ topic names, decides which topics a browser may join (`live.AllowTopic`) and map
 messages without bidder IDs or the reserve.
 
 ```go
-// live (ConcreteObserver of the bus, one subscription for three events) → hub (Subject for browsers)
+// live (ConcreteObserver of the bus, one subscription for five events) → hub (Subject for browsers)
 eventbus.OnAny(sub, "live", func(_ context.Context, e eventbus.Event) error {
     switch e := e.(type) {
     case bidding.BidPlaced:
         return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
-    case auction.AuctionExtended: …
-    case auction.AuctionEnded: …
+    case auction.AuctionStarted, bidding.BidRetracted, auction.AuctionExtended, auction.AuctionEnded: …
     }
-}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+}, auction.AuctionStarted{}, bidding.BidPlaced{}, bidding.BidRetracted{},
+    auction.AuctionExtended{}, auction.AuctionEnded{})
 
 // ws.Hub.Broadcast: notify every connection subscribed to the topic, never block.
 for c := range h.topics[topic] {
@@ -1391,8 +1429,8 @@ Every transition records one domain event (`AuctionStarted`, `AuctionExtended`, 
 `TakeEvents()`, so the service publishes them only after the new state is committed.
 The auction doesn't read bids: `End` gets the result as an `Outcome` (high bidder, high bid)
 from the caller, and decides itself whether the hidden reserve was met
-(`HighBid ≥ Details.Reserve`; met whenever there is no reserve). The reserve never leaves the
-module, and events carry only `ReserveMet`. `Ended` is a state of its own. Bidding stops there, and `Settle`
+by asking the listing's product (`Details.Terms.ReserveMet(HighBid)`, see Factory Method). The
+reserve amount stays inside that product, and events carry only `ReserveMet`. `Ended` is a state of its own. Bidding stops there, and `Settle`
 picks the next state from the stored outcome, so after a crash between the two steps the
 auction is still in `ended` and can be settled again.
 
@@ -1578,7 +1616,7 @@ buyer fee (`checkout.FeeCalculator`).
 | Strategy | `FeeStrategy` interface | `Fee(price money.Money) (money.Money, error)`: price and fee in EUR |
 | ConcreteStrategy | `PercentFee{BasisPoints, Min, Max}`, `FlatFee{Amount}` | integer maths in minor units; a rate of 300 basis points = 3 %, rounded half up to the cent; a rate outside 0–10 000 is `ErrInvalidRate`, a price whose product would overflow is `ErrInvalidPrice` |
 | Context | `FeeSchedule` (picks the strategy for a category) and `Service.SaleFee` (uses it) | neither knows how a fee is calculated |
-| Client | whatever needs a fee | today the tests; the sell form's estimate and the deal summary next |
+| Client | `checkout.CheckoutFacade` (through its `FeeCalculator` port) | asks for the fee of a category and a price |
 
 The strategies are small value types; the schedule maps category slugs to them, so the
 choice is configuration, not code:
@@ -1616,7 +1654,7 @@ func (s *FeeSchedule) For(root Category, categoryID int32) (FeeStrategy, error) 
 
 Fees are charged in EUR, so a strategy takes an EUR price and returns
 `money.ErrCurrencyMismatch` for anything else: USD and MDL listings are converted first, by the
-exchange-rate service (Adapter + Proxy, planned). Amounts are placeholders until the business
+exchange-rate service (Adapter + Proxy). Amounts are placeholders until the business
 sets them.
 
 **Diagram:** `docs/diagrams/patterns/strategy-fees.puml`
@@ -1657,7 +1695,7 @@ needs the minimum next bid (the bid panel's "minimum bid", the validation chain'
 | Strategy | `IncrementStrategy` interface | `Increment(current money.Money) (money.Money, error)`: the step at the current high bid, in the same currency |
 | ConcreteStrategy | `TieredIncrement` (built by `NewTieredIncrement`), `FixedIncrement{Steps}` | tiered: per currency, a table of `Tier{From, Step}`; the highest tier with `From ≤ current` applies (at exactly a tier's `From`, that tier's step). Fixed: one step per currency. A currency without amounts is `ErrNoIncrement` |
 | Context | `IncrementSchedule` (picks the strategy for a category) and `MinimumBid` (uses it) | neither knows how a step is calculated |
-| Client | `MinimumIncrement` in the validation chain; the bid panel's minimum (planned) | |
+| Client | `MinimumIncrement` in the validation chain; `Service.History`, which sends the bid panel its minimum | |
 
 `NewTieredIncrement` checks the tables once, when the schedule is built. Each table must start
 at 0 (so every amount falls in a tier), have strictly increasing `From` values (given in any
@@ -1689,7 +1727,7 @@ car prices, the step `docs/design.md` shows:
 `IncrementSchedule.For(categoryPath []string)` walks the slug path from the category up
 (`sedan` → `cars` → `vehicles`), and the deepest slug with its own entry wins, as in
 `FeeSchedule`. It takes the slug path instead of catalog's tree, so `bidding` doesn't import
-`catalog`; the bidding service will get the path from catalog through a port. `MinimumBid` is
+`catalog`; its repository reads the path with the bids (`Sheet.CategoryPath`). `MinimumBid` is
 the rule the bid panel and the validation chain will share: the start price before the first
 bid, then the high bid plus the step (with an overflow check).
 
@@ -1720,15 +1758,15 @@ taking bids, the bidder has verified their email and phone, the bidder isn't the
 bidding), the amount reaches the minimum (start price, then high bid + increment), and a new
 account stays under its bid limit. The rules come from different places (auction state, the
 user, the increment Strategy, exchange rates), each rejects with its own message, and the list
-will grow (banned buyers, a deposit once payments exist). Written as one function with a row of
+grows (the ban for buyers who backed out was added later; a deposit may follow). Written as one function with a row of
 `if`s, every new rule edits it and the order is hidden in the code. The checks also have to stop
 at the first failure, so a bidder gets the most relevant reason ("the auction has ended", not
 "below the minimum").
 
 **Where:** `backend/internal/bidding/chain.go` (`BidHandler`, `link`, `Chain`, `DefaultChain`,
-the handlers `AuctionOpen`, `BidderVerified`, `NotSeller`, `MinimumIncrement`, `BidLimit`, the
+`BuyNowChain`, the handlers `AuctionOpen`, `BidderVerified`, `NotBackedOut`, `NotSeller`, `MinimumIncrement`, `BidLimit`, the
 request `BidAttempt` with `Bidder` and `AuctionSnapshot`, the errors `ErrAuctionNotOpen`,
-`ErrNotVerified`, `ErrOwnAuction`, `ErrWrongCurrency`, `ErrBelowMinimum`, `ErrOverLimit`).
+`ErrNotVerified`, `ErrBanned`, `ErrOwnAuction`, `ErrWrongCurrency`, `ErrBelowMinimum`, `ErrOverLimit`).
 
 **How:**
 
@@ -1736,9 +1774,9 @@ request `BidAttempt` with `Bidder` and `AuctionSnapshot`, the errors `ErrAuction
 |---|---|---|
 | Handler | `BidHandler` interface | `Handle(ctx, b BidAttempt) error` plus unexported `setNext`, so only this package's handlers can be linked |
 | successor link | `link` struct, embedded in every handler | holds `next`; `passOn` calls it, and the end of the chain (`next == nil`) accepts the bid |
-| ConcreteHandler | `AuctionOpen`, `BidderVerified`, `NotSeller`, `MinimumIncrement`, `BidLimit` | each checks one rule: reject with its error, or `passOn` |
-| building the chain | `Chain(handlers...)`, `DefaultChain(increments, rates)` | links the handlers in the order given and returns the first |
-| Client | `PlaceBid.Execute` (Command), inside `auction.Service.AcceptBid`'s locked transaction | |
+| ConcreteHandler | `AuctionOpen`, `BidderVerified`, `NotBackedOut`, `NotSeller`, `MinimumIncrement`, `BidLimit` | each checks one rule: reject with its error, or `passOn` |
+| building the chain | `Chain(handlers...)`, `DefaultChain(increments, rates)`, `BuyNowChain(rates)` | links the handlers in the order given and returns the first. A purchase uses the same handlers without `MinimumIncrement`: the price is the seller's |
+| Client | `PlaceBid.Execute` and `BuyNow.Execute` (Commands), inside the auction's locked transaction | |
 | Request | `BidAttempt` (`Bidder`, `AuctionSnapshot`, `Amount`, `At`) | passed by value, so a handler can't change what the next one sees |
 
 Go has no abstract base class, so the shared successor logic is an embedded struct, the same
@@ -1775,6 +1813,7 @@ already runs before the chain, so an ended auction answers `auction_not_open` th
 func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
     return Chain(
         &BidderVerified{},                           // email and phone verified
+        &NotBackedOut{},                             // never backed out of a won auction
         &NotSeller{},                                // not the seller's own car
         &AuctionOpen{},                              // active or extended, before EndsAt
         &MinimumIncrement{Increments: increments},   // same currency, ≥ MinimumBid (Strategy)
@@ -1783,13 +1822,18 @@ func DefaultChain(increments *IncrementSchedule, rates money.Rates) BidHandler {
 }
 ```
 
+`NotBackedOut` shows what the pattern is for: the ban
+([ADR 0019](adr/0019-buyers-who-back-out-are-banned-from-bidding.md)) was added as one new type and one
+line in each chain, and no other handler changed. It reads `Bidder.BackedOut`, which is loaded with the
+bidder's account in the bid's own transaction (`Execution.Account`), so it can't be out of date.
+
 `MinimumIncrement` uses the bid increment Strategy (`IncrementSchedule.For` + `MinimumBid`), so
 the two patterns meet here: the chain decides *whether* the amount is checked, the strategy
 *what* the minimum is. `BidLimit` converts the bid to EUR (`money.Rates`), so the limit is the
 same for EUR, USD and MDL listings. It applies until the bidder's first completed purchase.
-Deals aren't stored yet, so the caller passes `CompletedDeals = 0` and everyone is limited for
-now. There is no balance or deposit check: the platform doesn't take payments, and if it ever
-does, that is one more handler. The €100,000 limit is a placeholder: completed deals aren't stored yet, so every bidder counts as new, and a lower limit would block bidding on dearer cars.
+The bid handler reads `CompletedDeals` from checkout (the `Purchases` port, implemented by
+`CheckoutFacade.CompletedPurchases`) before the command takes the auction's lock. There is no balance or deposit check: the platform doesn't take payments, and if it ever
+does, that is one more handler. The €100,000 limit is a placeholder until the business sets it.
 
 The chain runs on an `AuctionSnapshot` read while the auction row is locked, so the high bid
 and the state can't change between the check and the bid. `AuctionOpen` repeats what
@@ -1802,7 +1846,7 @@ looked at, and the State pattern stays the last word.
 **Test:** `backend/internal/bidding/chain_test.go`: `TestHandlersAlone` runs every handler on
 its own with a spy as its next handler. A valid bid must reach the spy, and a rejected one must
 return that handler's error without calling it. The cases: active / extended / last second /
-scheduled / ended / at the end time; verified or not; seller or not; exactly the minimum, one
+scheduled / ended / at the end time; verified or not; backed out before or not; seller or not; exactly the minimum, one
 cent short, equal to the high bid, first bid at or below the start price, wrong currency;
 experienced buyer, new account at / above the limit, new account in MDL.
 `TestHandlerAtTheEndAccepts` (no next: accepted). `TestChainOrder` runs the full chain with a
@@ -1810,7 +1854,9 @@ spy at the end: a valid bid reaches it, and with several problems at once the fi
 the order rejects the bid (unverified before seller before ended auction before too low before
 over the limit) and nothing after it runs. `TestDefaultChain` (the service's chain; the
 "below the minimum" error names the minimum), `TestChainCanBeReordered` (the order comes from
-`Chain`, not from the handlers), `TestChainNeedsHandlers`.
+`Chain`, not from the handlers), `TestChainNeedsHandlers`. `service_test.go`:
+`TestBackedOutBuyerIsBanned` (Postgres: neither a bid nor a buy-now on any auction, and no
+second-chance offer).
 
 **Why this pattern:**
 - *One `Validate` function with a row of `if`s:* shortest today, but every new rule edits it,
@@ -1831,41 +1877,44 @@ over the limit) and nothing after it runs. `TestDefaultChain` (the service's cha
 platform needs every change to an auction's bids as a record it can show, audit and replay, not
 only the current bids table. Every change also has to be run the same way: under the auction's
 row lock, checked, saved together with its log entry in one transaction, and announced after
-the commit. Placing and retracting a bid have different checks and effects, but the running is
-the same.
+the commit. Placing a bid, retracting one and buying at the buy-now price have different checks and
+effects, but the running is the same.
 
-**Where:** `backend/internal/bidding/command.go` (`Command`, `PlaceBid`, `RetractBid`,
+**Where:** `backend/internal/bidding/command.go` (`Command`, `PlaceBid`, `RetractBid`, `BuyNow`,
 `Execution`, `Record`, `Kind`, `Book`, `Bid`, `RetractCutoff`), `backend/internal/bidding/service.go`
 (`Service.Execute`, `Service.Replay`, the `Auctions` port), `backend/internal/bidding/repository.go`
-(`Store`), `backend/internal/bidding/events.go` (`BidPlaced`, `BidRetracted`), migration
-`backend/db/migrations/00014_bids.sql` (tables `bids` and `bid_commands`).
+(`Repository`, `PostgresRepository`), `backend/internal/bidding/events.go` (`BidPlaced`, `BidRetracted`), migration
+`backend/db/migrations/00014_bids.sql` (tables `bids` and `bid_commands`) and
+`00027_buy_now_command.sql` (the `buy_now` kind).
 
 **How:**
 
 | Command role | Go type | Notes |
 |---|---|---|
 | Command | `Command` interface | `Execute(ctx, ex *Execution) (Record, eventbus.Event, error)`, `AuctionID()`, and unexported `lock` (which auction operation it runs under) |
-| ConcreteCommand | `PlaceBid{Auction, Bidder, Amount}`, `RetractBid{Auction, BidderID, BidID}` | each holds the request's data and knows its own checks and effect |
-| Receiver | `Book` (the auction's bids) and `Store` (writes them) | `Book.High()` is the standing high bid |
-| Invoker | `Service.Execute(ctx, cmd)` | locks, loads, runs `cmd.Execute`, saves bids + log, publishes; the same for every command |
-| Client | `bidding.Handler` (`handler.go`): `PlaceBid` for POST, `RetractBid` for DELETE `/api/auctions/{auctionID}/bids` | builds a command from the request and passes it to `Execute` |
+| ConcreteCommand | `PlaceBid{Auction, Bidder, Amount}`, `RetractBid{Auction, BidderID, BidID}`, `BuyNow{Auction, Buyer}` | each holds the request's data and knows its own checks and effect |
+| Receiver | `Book` (the auction's bids) | `Book.High()` is the standing high bid |
+| Invoker | `Service.Execute(ctx, cmd)` | locks, loads, runs `cmd.Execute`, saves bids + log (`Repository`), publishes; the same for every command |
+| Client | `bidding.Handler` (`handler.go`): `PlaceBid` for POST and `RetractBid` for DELETE `/api/auctions/{auctionID}/bids`, `BuyNow` for POST `…/buy-now` | builds a command from the request and passes it to `Execute` |
 | History | `Record` rows in `bid_commands`, `Service.Replay` | the executed command with its bid ID and time |
 
 The invoker is the same few lines for every command. The command chooses the lock: a placed bid
 goes through `auction.Service.AcceptBid`, which also runs the anti-sniping rule (ADR 0003). A
 retraction goes through `auction.Service.AcceptRetraction`, which takes the lock and, when no
-bid stands afterwards, marks the auction as having no bids again (`Auction.OnBidsWithdrawn`).
-Both lock the auction row with `SELECT … FOR UPDATE` before the command runs:
+bid stands afterwards, marks the auction as having no bids again (`Auction.OnBidsWithdrawn`). A
+purchase goes through `auction.Service.BuyNow`, which ends the auction after the command's checks.
+All three lock the auction row with `SELECT … FOR UPDATE` before the command runs:
 
 ```go
 func (s *Service) Execute(ctx context.Context, cmd Command) (Record, error) {
-    _, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, q dbgen.DBTX, l auction.Locked) error {
-        // … load the listing's context and the bid book in this transaction
-        ex := &Execution{Auction: l, StartPrice: …, CategoryPath: …, Book: book, Chain: s.chain, CheckBidder: …}
+    _, err := cmd.lock(s.auctions)(ctx, cmd.AuctionID(), func(ctx context.Context, tx uow.Tx, l auction.Locked) error {
+        sheet, err := s.repo.LockedSheet(ctx, tx, l.ID) // the bid book, start price, category
+        // …
+        ex := &Execution{Auction: l, Sheet: sheet, Chain: s.chain, BuyNowChain: s.buyNowChain, Account: …}
         if rec, event, err = cmd.Execute(ctx, ex); err != nil {
             return err // rolled back: nothing saved, nothing logged
         }
-        return s.store.save(ctx, q, rec) // the bid change and its bid_commands row
+        return s.repo.Save(ctx, tx, rec) // the bid change and its bid_commands row
     })
     // … after the commit: publish the event
 }
@@ -1878,6 +1927,11 @@ when someone else was outbid. `RetractBid.Execute` allows a retraction only for 
 standing bid, while the auction is open and until `RetractCutoff` (1 h, placeholder) before the
 end. The next standing bid becomes the high bid. When no bid stands any more, the buy-now
 price comes back. Otherwise anyone could switch buy-now off for good by bidding and retracting.
+`BuyNow.Execute` takes the price from the listing's terms, never from the request, runs
+`BuyNowChain` and records the purchase as the auction's last bid. The auction's state then decides
+whether buy-now is still available (`ErrBuyNowClosed` once someone has bid); if not, the whole
+transaction is rolled back. The command returns no event, because the auction announces the sale
+itself (`AuctionEnded` with `BoughtNow`, then `AuctionWon`).
 
 **Logged and replayable.** An executed command is stored as a `Record` (kind, auction, issuer,
 bid ID, amount, time) with a `seq` that gives the execution order. `Record.apply` is the
@@ -1887,8 +1941,8 @@ calls it for every logged command, from an empty book:
 ```go
 func (r Record) apply(b *Book) error {
     switch r.Kind {
-    case KindPlaceBid:   // append the bid (refuses an ID that is already there)
-    case KindRetractBid: // set RetractedAt (refuses a missing or already retracted bid)
+    case KindPlaceBid, KindBuyNow: // append the bid (refuses an ID that is already there)
+    case KindRetractBid:           // set RetractedAt (refuses a missing or already retracted bid)
     }
     …
 }
@@ -1896,7 +1950,7 @@ func (r Record) apply(b *Book) error {
 
 Execute and replay share the effect code, so replaying the log rebuilds exactly the `bids`
 table. The log is the history, and `bids` is the view that queries read: the high bid
-(`Store.HighBid`, which the auction module reads when an auction ends, through
+(`PostgresRepository.HighBid`, which the auction module reads when an auction ends, through
 `auction.Outcomes`) and the history. A rejected command isn't logged. It never executed, and
 its transaction is rolled back, the anti-sniping extension included.
 
@@ -1908,14 +1962,21 @@ its transaction is rolled back, the anti-sniping extension included.
     falling back after a retraction, and rejections that change nothing.
   - `TestRetractBid`: retracting the high bid or a lower one, before and at the cutoff, someone
     else's bid, a missing or already retracted bid, an ended auction.
+  - `TestBuyNow`: a purchase at the listing's price, no buy-now price, and each refusal of the
+    purchase chain.
   - `TestReplayRebuildsTheBook`: replaying the records of five executed commands gives the same
     bids.
   - `TestReplayRejectsABrokenLog`, `TestBookHigh`.
+- `backend/internal/bidding/execute_test.go` (no database): `TestExecuteInMemory` runs the invoker over an
+  in-memory `Repository`: an accepted bid is saved, logged and published once; a refused one, or one that
+  can't be saved, leaves nothing and publishes nothing.
 - `backend/internal/bidding/service_test.go` (Postgres):
   - `TestExecuteLogsAndReplays`: bids, a rejected bid and a retraction through the invoker. It
     checks the log and the events, that `Replay` equals the stored bids, and that the auction's
     high bid comes from the standing bids.
   - `TestExecuteWhenTheAuctionIsClosed`.
+  - `TestBuyNowEndpoint` (`handler_test.go`): a purchase ends the auction and replays from the log;
+    after a bid it is refused and leaves no bid behind.
   - `TestConcurrentBidsAreSerialized`: two identical opening bids. The first is held inside its
     locked transaction; the second waits, then sees it and is refused. This test fails when
     `FOR UPDATE` is removed from `GetAuctionForUpdate`.

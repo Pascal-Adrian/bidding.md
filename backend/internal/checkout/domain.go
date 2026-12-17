@@ -18,14 +18,14 @@ import (
 // Status is where an order is. Stored in orders.status (enum order_status).
 //
 //	awaiting_fee → (buyer fee paid) → in_progress → (both confirmed) → completed
-//	awaiting_fee, in_progress → (the buyer backed out) → cancelled
+//	awaiting_fee, in_progress → (the buyer backed out, or a moderator closed the deal) → cancelled
 type Status string
 
 const (
 	StatusAwaitingFee Status = "awaiting_fee"
 	StatusInProgress  Status = "in_progress"
 	StatusCompleted   Status = "completed"
-	StatusCancelled   Status = "cancelled" // the buyer backed out; contacts hidden, fee kept
+	StatusCancelled   Status = "cancelled" // the buyer backed out or the deal was closed; contacts hidden
 )
 
 // FeeStatus is where the buyer fee is. Stored in orders.fee_status (enum fee_status).
@@ -33,14 +33,18 @@ const (
 //	unpaid → pending → paid
 //	                 → failed → pending (a new charge) → …
 //	                 → refunded (paid after the order was cancelled, given back)
+//	paid → refund_due (a moderator closed the deal) → refunded
+//
+// A buyer who backs out doesn't get the fee back: it stays paid.
 type FeeStatus string
 
 const (
-	FeeUnpaid   FeeStatus = "unpaid"
-	FeePending  FeeStatus = "pending"
-	FeePaid     FeeStatus = "paid"
-	FeeFailed   FeeStatus = "failed"
-	FeeRefunded FeeStatus = "refunded"
+	FeeUnpaid    FeeStatus = "unpaid"
+	FeePending   FeeStatus = "pending"
+	FeePaid      FeeStatus = "paid"
+	FeeFailed    FeeStatus = "failed"
+	FeeRefundDue FeeStatus = "refund_due" // owed to the buyer; RefundJob retries until it is done
+	FeeRefunded  FeeStatus = "refunded"
 )
 
 // Role is which side of the sale the caller is on.
@@ -215,9 +219,12 @@ type Repository interface {
 	// SettleFee marks a pending charge paid (the order opens) or failed. ErrNotFound if there
 	// is no pending charge with this ID, or if it would mark a cancelled order's charge paid.
 	SettleFee(ctx context.Context, provider payment.Provider, ref string, status FeeStatus, now time.Time) (Order, error)
-	// RefundFee marks the pending charge of a cancelled order refunded (it was paid and the
-	// facade gave it back). ErrNotFound if there is no such charge.
+	// RefundFee marks the fee of a cancelled order refunded: the facade gave back a charge paid
+	// after the cancellation (pending) or a fee that was owed back (refund_due). ErrNotFound if
+	// there is no such charge.
 	RefundFee(ctx context.Context, provider payment.Provider, ref string, now time.Time) (Order, error)
+	// RefundsDue returns the orders whose fee is refund_due, the oldest cancellation first.
+	RefundsDue(ctx context.Context) ([]Order, error)
 	// SettleLateFee records fee (a replaced charge the buyer paid after all) as the order's paid
 	// fee, opening the order like SettleFee. ErrConflict if the fee is paid already or the order
 	// is cancelled.
@@ -232,8 +239,17 @@ type Repository interface {
 	// Cancel cancels buyerID's open order for the auction (awaiting_fee or in_progress);
 	// ErrConflict if there is none.
 	Cancel(ctx context.Context, auctionID, buyerID string, now time.Time) (Order, error)
-	// CancelOpen cancels the auction's open order, whoever the buyer; no open order is fine.
+	// CancelOpen cancels the auction's open order, whoever the buyer, and marks a paid fee
+	// refund_due in the same write; no open order is fine.
 	CancelOpen(ctx context.Context, auctionID string, now time.Time) error
+	// OrderBuyers returns the buyer of each auction's order that isn't cancelled, by auction ID.
+	// An auction without one is not in the map.
+	OrderBuyers(ctx context.Context, auctionIDs []string) (map[string]string, error)
+	// OpenOrders returns every order still being completed (awaiting_fee or in_progress), oldest
+	// first.
+	OpenOrders(ctx context.Context) ([]Order, error)
+	// CompletedPurchases counts buyerID's completed orders as the buyer.
+	CompletedPurchases(ctx context.Context, buyerID string) (int, error)
 	// MarkOverdue flags every open order past its deadline at now (once each) and returns them.
 	MarkOverdue(ctx context.Context, now time.Time) ([]Order, error)
 }

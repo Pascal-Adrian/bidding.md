@@ -48,10 +48,19 @@ type Broadcaster interface {
 
 // Message types, the "type" field of every message.
 const (
+	TypeAuctionStarted  = "auction_started"
 	TypeBidPlaced       = "bid_placed"
+	TypeBidRetracted    = "bid_retracted"
 	TypeAuctionExtended = "auction_extended"
 	TypeAuctionEnded    = "auction_ended"
 )
+
+// AuctionStartedMessage: bidding is open until EndsAt.
+type AuctionStartedMessage struct {
+	Type      string    `json:"type"`
+	AuctionID string    `json:"auctionId"`
+	EndsAt    time.Time `json:"endsAt"`
+}
 
 // BidPlacedMessage: a new high bid. Amounts are minor units of Currency. EndsAt is the end
 // after the bid (moved when the bid was in the last 2 minutes).
@@ -63,6 +72,16 @@ type BidPlacedMessage struct {
 	Currency  string    `json:"currency"`
 	PlacedAt  time.Time `json:"placedAt"`
 	EndsAt    time.Time `json:"endsAt"`
+}
+
+// BidRetractedMessage: a bid was withdrawn. It carries no new high bid on purpose: the price goes
+// down here, so a message that arrives after a newer bid_placed (the two are published by
+// different requests) would show a price that is too low. The browser refetches instead.
+type BidRetractedMessage struct {
+	Type        string    `json:"type"`
+	AuctionID   string    `json:"auctionId"`
+	BidID       string    `json:"bidId"`
+	RetractedAt time.Time `json:"retractedAt"`
 }
 
 // AuctionExtendedMessage: anti-sniping moved the end; the browser restarts its countdown.
@@ -86,7 +105,7 @@ type AuctionEndedMessage struct {
 
 // Subscribe registers the live updates on the bus. Call it once at startup.
 //
-// The three events share one subscription (eventbus.OnAny), so browsers get them in publish
+// The five events share one subscription (eventbus.OnAny), so browsers get them in publish
 // order. That isn't always commit order: the bid request publishes BidPlaced after its commit,
 // the scheduler AuctionEnded after its own, so a bid accepted just before the end can arrive
 // after auction_ended. auction_ended's highBid already includes it (the end is read under the
@@ -94,8 +113,21 @@ type AuctionEndedMessage struct {
 func Subscribe(sub eventbus.Subscriber, b Broadcaster) error {
 	return eventbus.OnAny(sub, subscriberName, func(_ context.Context, e eventbus.Event) error {
 		switch e := e.(type) {
+		case auction.AuctionStarted:
+			return b.Broadcast(AuctionTopic(e.AuctionID), AuctionStartedMessage{
+				Type:      TypeAuctionStarted,
+				AuctionID: e.AuctionID,
+				EndsAt:    e.EndsAt,
+			})
 		case bidding.BidPlaced:
 			return b.Broadcast(AuctionTopic(e.AuctionID), bidPlacedMessage(e))
+		case bidding.BidRetracted:
+			return b.Broadcast(AuctionTopic(e.AuctionID), BidRetractedMessage{
+				Type:        TypeBidRetracted,
+				AuctionID:   e.AuctionID,
+				BidID:       e.BidID,
+				RetractedAt: e.RetractedAt,
+			})
 		case auction.AuctionExtended:
 			return b.Broadcast(AuctionTopic(e.AuctionID), AuctionExtendedMessage{
 				Type:      TypeAuctionExtended,
@@ -107,7 +139,8 @@ func Subscribe(sub eventbus.Subscriber, b Broadcaster) error {
 		default:
 			return fmt.Errorf("live: unexpected event %T", e)
 		}
-	}, bidding.BidPlaced{}, auction.AuctionExtended{}, auction.AuctionEnded{})
+	}, auction.AuctionStarted{}, bidding.BidPlaced{}, bidding.BidRetracted{},
+		auction.AuctionExtended{}, auction.AuctionEnded{})
 }
 
 func bidPlacedMessage(e bidding.BidPlaced) BidPlacedMessage {

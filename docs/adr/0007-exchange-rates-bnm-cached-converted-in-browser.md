@@ -40,7 +40,7 @@ integer maths, EUR to the cent, lei rounded half up to 100 lei. Server-side uses
 | **BNM + caching proxy, conversion in the browser** (chosen) | One small endpoint; live bid amounts over the WebSocket convert with no extra fields; BNM is called about once an hour | The conversion rule exists twice (Go and TypeScript), so both must follow the documented rule |
 | Converted amounts (`priceEur`, `priceMdlApprox`) in every API response and WebSocket message | The browser does no maths | Every listing, search, bid-history and live message changes; WebSocket messages carry display data |
 | A commercial rates API (several currencies, real time) | Rich data | A dependency and an API key for something BNM gives for free; not the official rate Moldovans expect |
-| Fixed rates in config (`money.PlaceholderRates`) | No integration | Wrong within days; still used by catalog and bidding until they move to live rates |
+| Fixed rates in config (`money.PlaceholderRates`) | No integration | Wrong within days; kept only for the seed, tests and the first moments before BNM answers |
 | Cache in Postgres instead of memory | Survives restarts | Rates are one tiny document; after a restart the first request refetches in about 50 ms. Not worth a table |
 
 ## Consequences
@@ -49,9 +49,14 @@ integer maths, EUR to the cent, lei rounded half up to 100 lei. Server-side uses
   keeps its own cache, which is acceptable for one request an hour.
 - During a BNM outage prices stay visible with rates up to 72 h old. After that,
   `GET /api/rates` answers 503, and the web app should then show the original price without conversion.
-- **Not changed yet:** catalog's stored `listings.price_eur_minor` (search filters and sorts on
-  it) and bidding's new-account bid limit still use `money.PlaceholderRates`. Moving them to
-  live rates means refreshing the stored EUR prices when the rates change. That is a follow-up
-  step.
+- Catalog's stored `listings.price_eur_minor` (search filters and sorts on it) and bidding's
+  new-account bid limit convert with `money.SnapshotRates` (2026-12-16): the last official rates,
+  in memory. They can't ask the caching proxy directly, because a miss calls BNM: the bid limit
+  runs while the auction row is locked, and saving a listing must work while BNM is down.
+  `catalog.RatesJob` sets the snapshot at startup and every 10 minutes, and converts the stored
+  EUR prices again when the rates changed.
+- The snapshot keeps its last rates for as long as BNM is down, with no 72 h limit, and uses
+  `money.PlaceholderRates` until the first answer after a start. That is accepted: both uses are
+  approximate (a search filter, an abuse limit). Checkout's fee still fails without official rates.
 - The rule "EUR exact to the cent, lei rounded half up to 100 lei" is part of the API contract
   (`mdlRoundTo` in the response, the description in `api/openapi.yaml`).

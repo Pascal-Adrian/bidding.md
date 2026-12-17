@@ -91,6 +91,10 @@ RETURNING old.avatar_key::text;
 -- name: GetUserByID :one
 SELECT * FROM users WHERE id = @id;
 
+-- name: GetActiveUserByID :one
+-- Like GetUserByID, but a deleted account is not found.
+SELECT * FROM users WHERE id = @id AND deleted_at IS NULL;
+
 -- name: WatchListing :exec
 -- Watching an approved listing (one that has or will get an auction) twice changes nothing.
 INSERT INTO watchlist (user_id, listing_id)

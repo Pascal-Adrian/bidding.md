@@ -34,8 +34,8 @@ type notificationResponse struct {
 	AuctionID    string    `json:"auctionId"`
 	ListingID    string    `json:"listingId"`
 	ListingTitle string    `json:"listingTitle"`
-	Amount       int64     `json:"amount"` // minor units of currency
-	Currency     string    `json:"currency"`
+	Amount       int64     `json:"amount,omitzero"` // minor units of currency; absent for the unsold kinds
+	Currency     string    `json:"currency,omitzero"`
 	CreatedAt    time.Time `json:"createdAt"`
 	ReadAt       time.Time `json:"readAt,omitzero"` // absent while unread
 }

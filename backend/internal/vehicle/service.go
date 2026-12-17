@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
@@ -146,11 +147,14 @@ func (s *Service) Update(ctx context.Context, id, sellerID string, req CarListin
 	return s.withPhotos(ctx, updated)
 }
 
+// relistFinishTimeout limits the last steps of Relist, which run even if the request is gone.
+const relistFinishTimeout = 5 * time.Second
+
 // Relist lists the seller's unsold car again (Prototype): the listing and its car are cloned
 // into a new draft (CloneForRelist: same type, prices, car and description; new ID, no review,
 // no auction window), the photos are copied, and the old auction moves Unsold → Relisted.
 // The draft is created first and deleted again if the auction refuses (not unsold, or a
-// second click), so a refusal leaves nothing behind. The seller then reviews the draft in the
+// second click) or the request is interrupted, so a failure leaves nothing behind. The seller then reviews the draft in the
 // sell form, proposes a new window and submits it.
 func (s *Service) Relist(ctx context.Context, listingID, sellerID string) (CarListingView, error) {
 	if s.auctions == nil {
@@ -172,11 +176,15 @@ func (s *Service) Relist(ctx context.Context, listingID, sellerID string) (CarLi
 	}
 	newID := created.Listing.Core().ID
 	err = s.catalog.CopyPhotos(ctx, listingID, newID, sellerID)
+	// From here the request's cancellation is ignored (a closed tab, the API timeout): the old
+	// auction and the draft must end up matching, and the cleanup must run.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), relistFinishTimeout)
+	defer cancel()
 	if err == nil {
-		err = s.auctions.Relist(ctx, listingID, sellerID)
+		err = s.auctions.Relist(finishCtx, listingID, sellerID)
 	}
 	if err != nil {
-		if derr := s.catalog.DeleteListing(ctx, newID, sellerID); derr != nil {
+		if derr := s.catalog.DeleteListing(finishCtx, newID, sellerID); derr != nil {
 			return CarListingView{}, errors.Join(err, fmt.Errorf("vehicle: delete the relist draft %s: %w", newID, derr))
 		}
 		return CarListingView{}, err

@@ -9,62 +9,114 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
-// Store reads and writes bids and the command log (sqlc-backed). The methods that take q run
-// inside the auction's locked transaction; the others use the store's own connection.
-type Store struct {
-	db dbgen.DBTX
+// Repository is the storage the bidding service needs. PostgresRepository implements it; the
+// service's unit tests use one in memory. The methods that take tx run inside the auction's
+// locked transaction.
+type Repository interface {
+	// Sheet returns what a bid on the auction is checked against. auction.ErrNotFound if there
+	// is no such auction. LockedSheet is the same, read in tx.
+	Sheet(ctx context.Context, auctionID string) (Sheet, error)
+	LockedSheet(ctx context.Context, tx uow.Tx, auctionID string) (Sheet, error)
+	// LockBidder keeps the bidder's account from being deleted until tx ends, and returns its
+	// standing. The zero Account for an unknown bidder.
+	LockBidder(ctx context.Context, tx uow.Tx, bidderID string) (Account, error)
+	// Save stores an executed command: its effect on the bids, and its log entry.
+	Save(ctx context.Context, tx uow.Tx, rec Record) error
+	// Records returns the auction's command log, in execution order.
+	Records(ctx context.Context, auctionID string) ([]Record, error)
 }
 
-func NewStore(db dbgen.DBTX) *Store { return &Store{db: db} }
-
-// bidContext is what a bid is checked against besides the auction: the listing's currency,
-// start price and category path.
-type bidContext struct {
-	currency     money.Currency
-	startPrice   money.Money
-	categoryPath []string
+// Sheet is an auction as bidding stores it: its bids (retracted ones included, in the order
+// placed), start price and category path.
+type Sheet struct {
+	Book         *Book
+	StartPrice   money.Money
+	CategoryPath []string // slugs from the root, e.g. vehicles, cars, sedan
 }
 
-func (s *Store) context(ctx context.Context, q dbgen.DBTX, auctionID pgtype.UUID) (bidContext, error) {
-	row, err := dbgen.New(q).GetBidContext(ctx, auctionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return bidContext{}, auction.ErrNotFound
-	}
+// Account is a bidder's standing, read when they bid.
+type Account struct {
+	Active    bool // the account exists and isn't deleted
+	BackedOut bool // they backed out of an auction they had won
+}
+
+// PostgresRepository implements Repository, and auction.Outcomes, with the sqlc queries in
+// db/queries/bids.sql.
+type PostgresRepository struct {
+	q *dbgen.Queries
+}
+
+// NewPostgresRepository works on a pool, a single connection or a transaction (all dbgen.DBTX).
+func NewPostgresRepository(conn dbgen.DBTX) *PostgresRepository {
+	return &PostgresRepository{q: dbgen.New(conn)}
+}
+
+var (
+	_ Repository       = (*PostgresRepository)(nil)
+	_ auction.Outcomes = (*PostgresRepository)(nil)
+)
+
+func (r *PostgresRepository) Sheet(ctx context.Context, auctionID string) (Sheet, error) {
+	return sheet(ctx, r.q, auctionID)
+}
+
+func (r *PostgresRepository) LockedSheet(ctx context.Context, tx uow.Tx, auctionID string) (Sheet, error) {
+	return sheet(ctx, db.Queries(tx), auctionID)
+}
+
+func sheet(ctx context.Context, q *dbgen.Queries, auctionID string) (Sheet, error) {
+	id, err := parseUUIDs(auctionID)
 	if err != nil {
-		return bidContext{}, fmt.Errorf("bidding: bid context: %w", err)
+		return Sheet{}, err
+	}
+	row, err := bidContext(ctx, q, id[0])
+	if err != nil {
+		return Sheet{}, err
 	}
 	cur := money.Currency(row.Currency)
-	return bidContext{
-		currency:     cur,
-		startPrice:   money.Money{Amount: row.StartPriceMinor.Int64, Currency: cur},
-		categoryPath: row.CategoryPath,
-	}, nil
+	b, err := book(ctx, q, id[0], cur)
+	if err != nil {
+		return Sheet{}, err
+	}
+	return Sheet{Book: b, StartPrice: money.Money{Amount: row.StartPriceMinor.Int64, Currency: cur},
+		CategoryPath: row.CategoryPath}, nil
 }
 
-// lockBidder read-locks the bidder's users row in the transaction q (LockBidder in bids.sql)
-// and reports whether the account still exists (not deleted). An unknown bidder doesn't.
-func (s *Store) lockBidder(ctx context.Context, q dbgen.DBTX, bidderID string) (bool, error) {
+func bidContext(ctx context.Context, q *dbgen.Queries, auctionID pgtype.UUID) (dbgen.GetBidContextRow, error) {
+	row, err := q.GetBidContext(ctx, auctionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.GetBidContextRow{}, auction.ErrNotFound
+	}
+	if err != nil {
+		return dbgen.GetBidContextRow{}, fmt.Errorf("bidding: bid context: %w", err)
+	}
+	return row, nil
+}
+
+func (r *PostgresRepository) LockBidder(ctx context.Context, tx uow.Tx, bidderID string) (Account, error) {
 	id, err := parseUUIDs(bidderID)
 	if err != nil {
-		return false, nil
+		return Account{}, nil // no such account
 	}
-	ok, err := dbgen.New(q).LockBidder(ctx, id[0])
+	row, err := db.Queries(tx).LockBidder(ctx, id[0])
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return Account{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("bidding: lock bidder: %w", err)
+		return Account{}, fmt.Errorf("bidding: lock bidder: %w", err)
 	}
-	return ok, nil
+	return Account{Active: row.Active, BackedOut: row.BackedOut}, nil
 }
 
 // book loads every bid of the auction, retracted ones included, in the order placed.
-func (s *Store) book(ctx context.Context, q dbgen.DBTX, auctionID pgtype.UUID, cur money.Currency) (*Book, error) {
-	rows, err := dbgen.New(q).ListAuctionBids(ctx, auctionID)
+func book(ctx context.Context, q *dbgen.Queries, auctionID pgtype.UUID, cur money.Currency) (*Book, error) {
+	rows, err := q.ListAuctionBids(ctx, auctionID)
 	if err != nil {
 		return nil, fmt.Errorf("bidding: list bids: %w", err)
 	}
@@ -79,18 +131,17 @@ func (s *Store) book(ctx context.Context, q dbgen.DBTX, auctionID pgtype.UUID, c
 	return b, nil
 }
 
-// save writes an executed command: its effect on the bids table, then its log entry.
-func (s *Store) save(ctx context.Context, q dbgen.DBTX, rec Record) error {
+func (r *PostgresRepository) Save(ctx context.Context, tx uow.Tx, rec Record) error {
 	ids, err := parseUUIDs(rec.AuctionID, rec.IssuedBy, rec.BidID)
 	if err != nil {
 		return err
 	}
 	auctionID, issuedBy, bidID := ids[0], ids[1], ids[2]
 	at := pgtype.Timestamptz{Time: rec.At, Valid: true}
-	queries := dbgen.New(q)
+	queries := db.Queries(tx)
 	var amount pgtype.Int8
 	switch rec.Kind {
-	case KindPlaceBid:
+	case KindPlaceBid, KindBuyNow:
 		amount = pgtype.Int8{Int64: rec.Amount.Amount, Valid: true}
 		err = queries.InsertBid(ctx, dbgen.InsertBidParams{ID: bidID, AuctionID: auctionID,
 			BidderID: issuedBy, AmountMinor: rec.Amount.Amount, PlacedAt: at})
@@ -114,56 +165,43 @@ func (s *Store) save(ctx context.Context, q dbgen.DBTX, rec Record) error {
 	return nil
 }
 
-// Records returns the auction's command log, in execution order.
-func (s *Store) Records(ctx context.Context, auctionID string) ([]Record, error) {
+func (r *PostgresRepository) Records(ctx context.Context, auctionID string) ([]Record, error) {
 	id, err := parseUUIDs(auctionID)
 	if err != nil {
 		return nil, err
 	}
-	c, err := s.context(ctx, s.db, id[0])
+	c, err := bidContext(ctx, r.q, id[0])
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbgen.New(s.db).ListBidCommands(ctx, id[0])
+	rows, err := r.q.ListBidCommands(ctx, id[0])
 	if err != nil {
 		return nil, fmt.Errorf("bidding: list commands: %w", err)
 	}
 	recs := make([]Record, len(rows))
-	for i, r := range rows {
-		recs[i] = Record{Seq: r.Seq, Kind: Kind(r.Kind), AuctionID: r.AuctionID.String(),
-			IssuedBy: r.IssuedBy.String(), BidID: r.BidID.String(), At: r.ExecutedAt.Time.UTC()}
-		if r.AmountMinor.Valid {
-			recs[i].Amount = money.Money{Amount: r.AmountMinor.Int64, Currency: c.currency}
+	for i, row := range rows {
+		recs[i] = Record{Seq: row.Seq, Kind: Kind(row.Kind), AuctionID: row.AuctionID.String(),
+			IssuedBy: row.IssuedBy.String(), BidID: row.BidID.String(), At: row.ExecutedAt.Time.UTC()}
+		if row.AmountMinor.Valid {
+			recs[i].Amount = money.Money{Amount: row.AmountMinor.Int64, Currency: money.Currency(c.Currency)}
 		}
 	}
 	return recs, nil
 }
 
-// Book returns the auction's bids as stored.
-func (s *Store) Book(ctx context.Context, auctionID string) (*Book, error) {
-	id, err := parseUUIDs(auctionID)
-	if err != nil {
-		return nil, err
-	}
-	c, err := s.context(ctx, s.db, id[0])
-	if err != nil {
-		return nil, err
-	}
-	return s.book(ctx, s.db, id[0], c.currency)
-}
-
 // HighBid implements auction.Outcomes: the high bid when the auction ends, read in the
-// auction's locked transaction q.
-func (s *Store) HighBid(ctx context.Context, q dbgen.DBTX, auctionID string) (auction.Outcome, error) {
+// auction's locked transaction tx.
+func (r *PostgresRepository) HighBid(ctx context.Context, tx uow.Tx, auctionID string) (auction.Outcome, error) {
 	id, err := parseUUIDs(auctionID)
 	if err != nil {
 		return auction.Outcome{}, err
 	}
-	c, err := s.context(ctx, q, id[0])
+	q := db.Queries(tx)
+	c, err := bidContext(ctx, q, id[0])
 	if err != nil {
 		return auction.Outcome{}, err
 	}
-	row, err := dbgen.New(q).GetHighBid(ctx, id[0])
+	row, err := q.GetHighBid(ctx, id[0])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auction.Outcome{}, nil // no standing bid
 	}
@@ -171,21 +209,22 @@ func (s *Store) HighBid(ctx context.Context, q dbgen.DBTX, auctionID string) (au
 		return auction.Outcome{}, fmt.Errorf("bidding: high bid: %w", err)
 	}
 	return auction.Outcome{HighBidderID: row.BidderID.String(),
-		HighBid: money.Money{Amount: row.AmountMinor, Currency: c.currency}}, nil
+		HighBid: money.Money{Amount: row.AmountMinor, Currency: money.Currency(c.Currency)}}, nil
 }
 
 // NextBid implements auction.Outcomes: the best standing bid from a bidder not in exclude
-// (who a second-chance offer goes to), read in the auction's locked transaction q.
-func (s *Store) NextBid(ctx context.Context, q dbgen.DBTX, auctionID string, exclude []string) (auction.Outcome, error) {
+// (who a second-chance offer goes to), read in the auction's locked transaction tx.
+func (r *PostgresRepository) NextBid(ctx context.Context, tx uow.Tx, auctionID string, exclude []string) (auction.Outcome, error) {
 	ids, err := parseUUIDs(append([]string{auctionID}, exclude...)...)
 	if err != nil {
 		return auction.Outcome{}, err
 	}
-	c, err := s.context(ctx, q, ids[0])
+	q := db.Queries(tx)
+	c, err := bidContext(ctx, q, ids[0])
 	if err != nil {
 		return auction.Outcome{}, err
 	}
-	row, err := dbgen.New(q).GetNextBid(ctx, dbgen.GetNextBidParams{AuctionID: ids[0], Exclude: ids[1:]})
+	row, err := q.GetNextBid(ctx, dbgen.GetNextBidParams{AuctionID: ids[0], Exclude: ids[1:]})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auction.Outcome{}, nil // nobody left
 	}
@@ -193,7 +232,7 @@ func (s *Store) NextBid(ctx context.Context, q dbgen.DBTX, auctionID string, exc
 		return auction.Outcome{}, fmt.Errorf("bidding: next bid: %w", err)
 	}
 	return auction.Outcome{HighBidderID: row.BidderID.String(),
-		HighBid: money.Money{Amount: row.AmountMinor, Currency: c.currency}}, nil
+		HighBid: money.Money{Amount: row.AmountMinor, Currency: money.Currency(c.Currency)}}, nil
 }
 
 func parseUUIDs(ss ...string) ([]pgtype.UUID, error) {

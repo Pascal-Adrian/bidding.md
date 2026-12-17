@@ -13,7 +13,8 @@ import (
 
 const cancelOpenOrder = `-- name: CancelOpenOrder :execrows
 UPDATE orders
-SET status = 'cancelled', cancelled_at = $1, updated_at = $1
+SET status = 'cancelled', cancelled_at = $1, updated_at = $1,
+    fee_status = CASE WHEN fee_status = 'paid' THEN 'refund_due'::fee_status ELSE fee_status END
 WHERE auction_id = $2 AND status IN ('awaiting_fee', 'in_progress')
 `
 
@@ -23,6 +24,7 @@ type CancelOpenOrderParams struct {
 }
 
 // The auction ended unsold while an order was open (a moderator closed the deal): cancel it.
+// The deal didn't fail because of the buyer, so a paid fee is owed back (refund_due).
 func (q *Queries) CancelOpenOrder(ctx context.Context, arg CancelOpenOrderParams) (int64, error) {
 	result, err := q.db.Exec(ctx, cancelOpenOrder, arg.Now, arg.AuctionID)
 	if err != nil {
@@ -219,6 +221,18 @@ func (q *Queries) ConfirmSeller(ctx context.Context, arg ConfirmSellerParams) (O
 		&i.OverdueAt,
 	)
 	return i, err
+}
+
+const countCompletedPurchases = `-- name: CountCompletedPurchases :one
+SELECT count(*) FROM orders WHERE buyer_id = $1 AND status = 'completed'
+`
+
+// How many sales the user completed as the buyer (bidding's new-account limit).
+func (q *Queries) CountCompletedPurchases(ctx context.Context, buyerID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countCompletedPurchases, buyerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const createOrder = `-- name: CreateOrder :one
@@ -501,6 +515,141 @@ func (q *Queries) GetOrderDetailsByAuction(ctx context.Context, arg GetOrderDeta
 	return i, err
 }
 
+const listOpenOrders = `-- name: ListOpenOrders :many
+SELECT id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at FROM orders WHERE status IN ('awaiting_fee', 'in_progress') ORDER BY created_at, id
+`
+
+// Every order still being completed, oldest first (RecoveryJob).
+func (q *Queries) ListOpenOrders(ctx context.Context) ([]Order, error) {
+	rows, err := q.db.Query(ctx, listOpenOrders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Order
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuctionID,
+			&i.ListingID,
+			&i.BuyerID,
+			&i.SellerID,
+			&i.PriceMinor,
+			&i.Currency,
+			&i.Status,
+			&i.FeeStatus,
+			&i.FeeMinor,
+			&i.FeeCurrency,
+			&i.FeeProvider,
+			&i.FeeRef,
+			&i.FeeRedirectUrl,
+			&i.FeeChargedAt,
+			&i.FeePaidAt,
+			&i.BuyerSteps,
+			&i.SellerSteps,
+			&i.BuyerConfirmedAt,
+			&i.SellerConfirmedAt,
+			&i.DeadlineAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+			&i.CancelledAt,
+			&i.OverdueAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOrderBuyers = `-- name: ListOrderBuyers :many
+SELECT auction_id, buyer_id FROM orders
+WHERE auction_id = ANY($1::uuid[]) AND status <> 'cancelled'
+`
+
+type ListOrderBuyersRow struct {
+	AuctionID pgtype.UUID
+	BuyerID   pgtype.UUID
+}
+
+// Who holds the order (not a cancelled one) of each of these auctions; none = no row.
+func (q *Queries) ListOrderBuyers(ctx context.Context, auctionIds []pgtype.UUID) ([]ListOrderBuyersRow, error) {
+	rows, err := q.db.Query(ctx, listOrderBuyers, auctionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOrderBuyersRow
+	for rows.Next() {
+		var i ListOrderBuyersRow
+		if err := rows.Scan(&i.AuctionID, &i.BuyerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRefundsDue = `-- name: ListRefundsDue :many
+SELECT id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at FROM orders WHERE fee_status = 'refund_due' ORDER BY cancelled_at
+`
+
+// Cancelled orders whose paid fee must still be given back, oldest first.
+func (q *Queries) ListRefundsDue(ctx context.Context) ([]Order, error) {
+	rows, err := q.db.Query(ctx, listRefundsDue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Order
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuctionID,
+			&i.ListingID,
+			&i.BuyerID,
+			&i.SellerID,
+			&i.PriceMinor,
+			&i.Currency,
+			&i.Status,
+			&i.FeeStatus,
+			&i.FeeMinor,
+			&i.FeeCurrency,
+			&i.FeeProvider,
+			&i.FeeRef,
+			&i.FeeRedirectUrl,
+			&i.FeeChargedAt,
+			&i.FeePaidAt,
+			&i.BuyerSteps,
+			&i.SellerSteps,
+			&i.BuyerConfirmedAt,
+			&i.SellerConfirmedAt,
+			&i.DeadlineAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+			&i.CancelledAt,
+			&i.OverdueAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markOrdersOverdue = `-- name: MarkOrdersOverdue :many
 UPDATE orders
 SET overdue_at = $1, updated_at = $1
@@ -560,7 +709,7 @@ func (q *Queries) MarkOrdersOverdue(ctx context.Context, now pgtype.Timestamptz)
 const refundOrderFee = `-- name: RefundOrderFee :one
 UPDATE orders
 SET fee_status = 'refunded', updated_at = $1
-WHERE fee_provider = $2 AND fee_ref = $3 AND fee_status = 'pending' AND status = 'cancelled'
+WHERE fee_provider = $2 AND fee_ref = $3 AND fee_status IN ('pending', 'refund_due') AND status = 'cancelled'
 RETURNING id, auction_id, listing_id, buyer_id, seller_id, price_minor, currency, status, fee_status, fee_minor, fee_currency, fee_provider, fee_ref, fee_redirect_url, fee_charged_at, fee_paid_at, buyer_steps, seller_steps, buyer_confirmed_at, seller_confirmed_at, deadline_at, created_at, updated_at, completed_at, cancelled_at, overdue_at
 `
 
@@ -570,8 +719,9 @@ type RefundOrderFeeParams struct {
 	Ref      pgtype.Text
 }
 
-// The pending charge of a cancelled order was paid and the facade refunded it.
-// No row = no such pending charge on a cancelled order (recorded already).
+// The facade gave back a cancelled order's fee: a pending charge that was paid after the
+// cancellation, or a paid fee that was owed back (refund_due).
+// No row = no such charge on a cancelled order (recorded already).
 func (q *Queries) RefundOrderFee(ctx context.Context, arg RefundOrderFeeParams) (Order, error) {
 	row := q.db.QueryRow(ctx, refundOrderFee, arg.Now, arg.Provider, arg.Ref)
 	var i Order

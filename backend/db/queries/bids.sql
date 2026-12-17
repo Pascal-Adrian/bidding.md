@@ -45,10 +45,12 @@ LIMIT 1;
 
 -- name: GetNextBid :one
 -- The best standing bid from a bidder not in @exclude (buyers who backed out, the seller): who
--- a second-chance offer goes to, at their highest bid. The earlier one on a tie.
+-- a second-chance offer goes to, at their highest bid. The earlier one on a tie. Nobody banned
+-- from bidding either: a bidder who backed out of any auction (ADR 0019).
 SELECT bidder_id, amount_minor FROM bids
-WHERE auction_id = @auction_id AND retracted_at IS NULL
+WHERE bids.auction_id = @auction_id AND retracted_at IS NULL
   AND NOT (bidder_id = ANY (@exclude::uuid[]))
+  AND NOT EXISTS (SELECT 1 FROM auction_backouts b WHERE b.buyer_id = bids.bidder_id)
 ORDER BY amount_minor DESC, placed_at, id
 LIMIT 1;
 
@@ -57,8 +59,10 @@ LIMIT 1;
 -- still exists (not deleted; verification comes from the session). Account deletion locks the
 -- same row FOR UPDATE and then counts leading bids, so the two are serialized: a bid either commits
 -- first (and blocks the deletion) or waits and sees the deleted account (and is refused).
--- No row: false.
-SELECT (u.deleted_at IS NULL)::boolean AS bidder_active
+-- Also tells whether they ever backed out of a won auction (auction_backouts, written by the
+-- auction module): such a buyer is banned from bidding (ADR 0019). No row: unknown bidder.
+SELECT (u.deleted_at IS NULL)::boolean AS active,
+       EXISTS (SELECT 1 FROM auction_backouts b WHERE b.buyer_id = u.id)::boolean AS backed_out
 FROM users u
 WHERE u.id = @id
 FOR SHARE;

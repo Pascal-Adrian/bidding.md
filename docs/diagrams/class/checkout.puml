@@ -16,12 +16,14 @@ package checkout {
     -logger *slog.Logger
     -now() time.Time
     +Start(ctx, e auction.AuctionWon) (Order, error)
+    +CompletedPurchases(ctx, userID) (int, error)
     +Order(ctx, auctionID, userID) (View, error)
     +PayFee(ctx, orderID, userID, provider) (Fee, error)
     +HandleWebhook(ctx, provider, header, body) error
     +SetStep(ctx, orderID, userID, n int, done bool) (View, error)
     +Confirm(ctx, orderID, userID) (View, error)
     +BackOut(ctx, orderID, userID) (View, error)
+    +RefundDue(ctx) error
     +Subscribe(sub eventbus.Subscriber) error
     -complete(ctx, o Order) (Order, error)
     -settleReplaced(ctx, factory, ev, log) error
@@ -81,6 +83,7 @@ package checkout {
     pending
     paid
     failed
+    refund_due
     refunded
   }
   enum Role <<string>> {
@@ -95,13 +98,17 @@ package checkout {
     +StartFee(ctx, id, fee, now) (Order, error)
     +SettleFee(ctx, provider, ref, status, now) (Order, error)
     +RefundFee(ctx, provider, ref, now) (Order, error)
+    +RefundsDue(ctx) ([]Order, error)
     +SettleLateFee(ctx, id, fee, now) (Order, error)
     +SetStep(ctx, id, role, n, done, now) (Order, error)
     +Confirm(ctx, id, role, now) (Order, error)
     +Complete(ctx, id, now) (Order, error)
     +Cancel(ctx, auctionID, buyerID, now) (Order, error)
     +CancelOpen(ctx, auctionID, now) error
+    +CompletedPurchases(ctx, buyerID) (int, error)
     +MarkOverdue(ctx, now) ([]Order, error)
+    +OrderBuyers(ctx, auctionIDs) (map[string]string, error)
+    +OpenOrders(ctx) ([]Order, error)
   }
   class OverdueJob {
     -orders Repository
@@ -110,6 +117,23 @@ package checkout {
     -now() time.Time
     +Run(ctx)
     +Sweep(ctx)
+  }
+  class RecoveryJob {
+    -facade *CheckoutFacade
+    -auctions DealAuctions
+    -interval time.Duration
+    +Run(ctx)
+    +Sweep(ctx) error
+  }
+  class RefundJob {
+    -facade *CheckoutFacade
+    -interval time.Duration
+    +Run(ctx)
+  }
+  interface DealAuctions <<interface>> {
+    +Won(ctx) ([]auction.AuctionWon, error)
+    +AnnounceWon(ctx, auctionID, buyerID) (bool, error)
+    +EndedDeals(ctx, auctionIDs) ([]auction.EndedDeal, error)
   }
   class DealOverdue <<event>> {
     +OrderID, AuctionID, ListingID string
@@ -144,6 +168,9 @@ package payment {
 CheckoutFacade --> Repository
 OverdueJob --> Repository
 OverdueJob ..> DealOverdue : publishes
+RecoveryJob --> CheckoutFacade : Start, complete,\ncancel, RefundDue
+RefundJob --> CheckoutFacade : RefundDue
+RecoveryJob --> DealAuctions : implemented by\nauction.Service
 CheckoutFacade --> FeeCalculator
 CheckoutFacade --> Converter
 CheckoutFacade --> Sales

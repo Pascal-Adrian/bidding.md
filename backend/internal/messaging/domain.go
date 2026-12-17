@@ -158,6 +158,8 @@ type Repository interface {
 	ThreadsFor(ctx context.Context, userID string) ([]Thread, error)
 	// AllThreads returns every thread for moderators, newest first (at most 100), with Reports.
 	AllThreads(ctx context.Context, f AdminFilter) ([]Thread, error)
+	// ThreadsOfAuctions returns every thread of these auctions, closed ones included.
+	ThreadsOfAuctions(ctx context.Context, auctionIDs []string) ([]Thread, error)
 	// CloseThreads makes the auction's open threads read-only: buyerID's, or all with "".
 	CloseThreads(ctx context.Context, auctionID, buyerID string, now time.Time) error
 	// FlagOverdue marks the thread of auctionID and buyerID overdue (once).
@@ -187,10 +189,11 @@ type Deals interface {
 	BackOut(ctx context.Context, auctionID, buyerID string) error
 	OfferSecondChance(ctx context.Context, auctionID string) error
 	ExtendNegotiation(ctx context.Context, auctionID string, by time.Duration) error
-	MarkUnsold(ctx context.Context, auctionID string) error
+	MarkUnsold(ctx context.Context, auctionID, buyerID string) error
 }
 
-// Accounts is the user module's sanction API; *user.Service implements it.
+// Accounts is the user module's sanction API; *user.Service implements it. Its refusals
+// (user.ErrAdminAccount, user.ErrNotFound) reach the handler unchanged.
 type Accounts interface {
 	Suspend(ctx context.Context, userID string, until time.Time) error
 }

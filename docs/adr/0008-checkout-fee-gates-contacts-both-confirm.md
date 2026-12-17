@@ -74,7 +74,9 @@ The `checkout` module coordinates the sale behind one Facade (`checkout.Checkout
     `OverdueJob` publishes `DealOverdue`, messaging flags the thread, ADR 0010);
   - ~~the buyer backing out~~: done in [ADR 0009](0009-deals-after-bidding.md) (the order is
     cancelled on `BuyerBackedOut`; a second-chance buyer gets a new order);
-  - refunds (the `Refunder` exists but nothing calls it).
+  - ~~refunds~~: done for a charge paid twice or after a cancellation, and in
+    [ADR 0018](0018-refund-the-fee-when-a-moderator-closes-a-deal.md) for a deal closed by a
+    moderator.
 - With the mock providers, a restart forgets pending charges; the 30-minute reuse window limits
   that to one retry by the buyer.
 - Real providers will need merchant secrets from env vars and a public webhook URL behind Caddy.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 )
 
@@ -26,7 +27,7 @@ func newCarRouter(t *testing.T, d testDB) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := catalog.NewService(catalog.NewPostgresRepository(d.tx), disk, nil, logger) // no events here
+	cat := catalog.NewService(catalog.NewPostgresRepository(d.tx, money.PlaceholderRates()), disk, nil, logger) // no events here
 	svc := NewService(&stubDecoder{}, newTestRepo(d.tx), cat)
 	h := NewHandler(svc, logger)
 

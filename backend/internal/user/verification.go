@@ -55,8 +55,21 @@ func (s *Service) SubscribeVerification(sub eventbus.Subscriber) error {
 	return eventbus.On(sub, "user.verification", func(ctx context.Context, e UserRegistered) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // the bus gives no deadline
 		defer cancel()
-		return s.sendEmailCode(ctx, e.UserID, e.Email)
+		return s.emailCode(ctx, e.UserID, s.sendEmailCode)
 	})
+}
+
+// emailCode is what both code subscribers do: look up the account's email (events carry only the
+// user ID) and send a code to it. An account deleted in the meantime gets nothing.
+func (s *Service) emailCode(ctx context.Context, userID string, send func(ctx context.Context, userID, email string) error) error {
+	u, err := s.repo.ActiveUserByID(ctx, userID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return send(ctx, u.ID, u.Email)
 }
 
 // SendEmailCode emails a new code to u, replacing any earlier one.

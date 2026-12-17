@@ -145,6 +145,7 @@ function OrderView({ order, thread }: { order: Order; thread?: Thread }) {
       {order.status === 'cancelled' && (
         <p role="status" className="rounded-xl bg-surface p-4 text-ink-2">
           {t('complete.cancelled')}
+          <RefundNote order={order} />
         </p>
       )}
 
@@ -157,6 +158,19 @@ function OrderView({ order, thread }: { order: Order; thread?: Thread }) {
 
       {thread && <MessagesSection thread={thread} />}
     </Layout>
+  )
+}
+
+// RefundNote tells the buyer of a closed deal that the platform fee goes back to them.
+function RefundNote({ order: { fee, role } }: { order: Order }) {
+  if (role !== 'buyer' || (fee.status !== 'refund_due' && fee.status !== 'refunded')) {
+    return null
+  }
+  const amount = fee.amount !== undefined && fee.currency ? formatAmount({ amountMinor: fee.amount, currency: fee.currency }) : ''
+  return (
+    <span className="block pt-1 font-semibold text-ink">
+      {t(fee.status === 'refunded' ? 'complete.fee.refunded' : 'complete.fee.refundDue', { amount })}
+    </span>
   )
 }
 

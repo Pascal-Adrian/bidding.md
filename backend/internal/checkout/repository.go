@@ -96,6 +96,46 @@ func (r *PostgresRepository) CancelOpen(ctx context.Context, auctionID string, n
 	return nil
 }
 
+func (r *PostgresRepository) OrderBuyers(ctx context.Context, auctionIDs []string) (map[string]string, error) {
+	ids, err := parseUUIDs(auctionIDs...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.q.ListOrderBuyers(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("checkout: order buyers: %w", err)
+	}
+	buyers := make(map[string]string, len(rows))
+	for _, row := range rows {
+		buyers[row.AuctionID.String()] = row.BuyerID.String()
+	}
+	return buyers, nil
+}
+
+func (r *PostgresRepository) OpenOrders(ctx context.Context) ([]Order, error) {
+	rows, err := r.q.ListOpenOrders(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("checkout: open orders: %w", err)
+	}
+	orders := make([]Order, len(rows))
+	for i, row := range rows {
+		orders[i] = toOrder(row)
+	}
+	return orders, nil
+}
+
+func (r *PostgresRepository) CompletedPurchases(ctx context.Context, buyerID string) (int, error) {
+	id, err := parseUUID(buyerID)
+	if err != nil {
+		return 0, nil // no such user, so no purchases
+	}
+	n, err := r.q.CountCompletedPurchases(ctx, id)
+	if err != nil {
+		return 0, fmt.Errorf("checkout: count completed purchases: %w", err)
+	}
+	return int(n), nil
+}
+
 func (r *PostgresRepository) MarkOverdue(ctx context.Context, now time.Time) ([]Order, error) {
 	rows, err := r.q.MarkOrdersOverdue(ctx, timestamptz(now))
 	if err != nil {
@@ -151,6 +191,18 @@ func (r *PostgresRepository) RefundFee(ctx context.Context, provider payment.Pro
 		return Order{}, notFound(err, "refund fee")
 	}
 	return toOrder(row), nil
+}
+
+func (r *PostgresRepository) RefundsDue(ctx context.Context) ([]Order, error) {
+	rows, err := r.q.ListRefundsDue(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("checkout: refunds due: %w", err)
+	}
+	orders := make([]Order, len(rows))
+	for i, row := range rows {
+		orders[i] = toOrder(row)
+	}
+	return orders, nil
 }
 
 func (r *PostgresRepository) SettleLateFee(ctx context.Context, id string, fee Fee, now time.Time) (Order, error) {

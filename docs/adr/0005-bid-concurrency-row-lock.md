@@ -51,7 +51,7 @@ changes of the same auction wait for the lock; changes of other auctions don't.
   under the lock. `bidding` therefore calls `auction` synchronously and runs inside its
   transaction. Each side depends only on a port it can name: `bidding.Auctions` (implemented
   by `auction.Service`: `AcceptBid`, `AcceptRetraction`) and `auction.Outcomes` (implemented by
-  `bidding.Store`: the high bid at the end). `main` wires them. `bidding` also reads the
+  `bidding.PostgresRepository`: the high bid at the end). `main` wires them. `bidding` also reads the
   listing's start price and category path in that transaction (`GetBidContext`), so the
   listing can't change between the check and the bid. This is the only synchronous path
   between modules. Reactions to bids (notifications, the ws hub, search) still go through

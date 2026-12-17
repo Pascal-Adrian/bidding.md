@@ -3,9 +3,8 @@ import { t, type MessageKey } from '@/lib/i18n'
 import { formatStart, formatTimer } from '@/lib/timer'
 
 export type AuctionClock = {
-  // What the page shows now. The server's phase lags a little at the start (AuctionStarted
-  // isn't pushed over /ws yet) and at the end (AuctionEnded arrives after the scheduler runs),
-  // so the clock also looks at the times.
+  // What the page shows now. The server's phase lags a little at the start and at the end (auction_started and
+  // auction_ended arrive after the scheduler runs), so the clock also looks at the times.
   phase: 'upcoming' | 'live' | 'ended'
   label: MessageKey
   text: string

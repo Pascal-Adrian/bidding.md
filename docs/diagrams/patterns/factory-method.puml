@@ -2,7 +2,8 @@
 ' Factory Method pattern in bidding.md: backend/internal/catalog/listing.go.
 ' Roles: Product = Listing, ConcreteProduct = EnglishAuction / ReserveAuction / BuyItNow,
 ' Creator = ListingFactory (factory method New), ConcreteCreator = one factory per type,
-' Client = NewListing (picks the creator by ListingType) and PostgresRepository (rebuilds rows).
+' Client = NewListing (picks the creator by ListingType), catalog's PostgresRepository (rebuilds
+' rows) and auction's, which keeps the product as SaleTerms.
 ' Go → UML: interface → «interface», struct → class, empty struct factory → class.
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -28,6 +29,8 @@ interface "Listing" as Product <<interface>> <<Product>> {
   +Type() ListingType
   +Core() Core
   +Prices() Prices
+}
+interface "SaleTerms" as Terms <<interface>> {
   +BuyNowPrice() (money.Money, bool)
   +ReserveMet(highBid money.Money) (bool, error)
 }
@@ -54,7 +57,14 @@ class "PostgresRepository" as Repo <<Client>> {
   +CreateListing(ctx, l Listing) (Listing, error)
   +ListingByID(ctx, id string) (Listing, error)
 }
+class "auction.PostgresRepository" as AuctionRepo <<Client>> {
+  -toAuction(row, listing) (*Auction, error)
+}
+class "auction.Details" as Details {
+  +Terms catalog.SaleTerms
+}
 
+Product *-- Terms : embeds
 EF ..|> Creator
 RF ..|> Creator
 BF ..|> Creator
@@ -70,14 +80,17 @@ Creator ..> Product : returns
 Client o-- "3" Creator : picks by type
 Repo ..> Client : rebuilds rows through
 Repo ..> Product : stores
+AuctionRepo ..> Client : makes the listing's product
+AuctionRepo ..> Details : builds
+Details --> Terms : asks the rules
 
 note bottom of RF
   start > 0, reserve > start,
   no buy-now price
 end note
 note bottom of BF
-  buy-now > 0,
-  no start, no reserve
+  start > 0, buy-now > start,
+  no reserve
 end note
 note bottom of EF
   start > 0,

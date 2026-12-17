@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/catalog"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
@@ -29,9 +30,28 @@ const (
 // eur is an amount in EUR minor units.
 func eur(amount int64) money.Money { return money.Money{Amount: amount, Currency: money.EUR} }
 
-// newDetails is a new EUR auction of seller over the test window; set Reserve or BuyNow on it.
+// newDetails is a new EUR auction of seller over the test window, without a reserve; set other
+// Terms on it with termsOf.
 func newDetails() Details {
-	return Details{ListingID: "listing-1", SellerID: seller, Currency: money.EUR, StartsAt: startsAt, EndsAt: endsAt}
+	return Details{ListingID: "listing-1", SellerID: seller, Currency: money.EUR, StartsAt: startsAt, EndsAt: endsAt,
+		Terms: termsOf(money.EUR, 0, 0)}
+}
+
+// termsOf is a listing with these prices (0 = none), made by catalog's factory like a stored one.
+func termsOf(c money.Currency, reserve, buyNow int64) catalog.SaleTerms {
+	typ := catalog.TypeEnglishAuction
+	switch {
+	case reserve > 0:
+		typ = catalog.TypeReserveAuction
+	case buyNow > 0:
+		typ = catalog.TypeBuyItNow
+	}
+	l, err := catalog.NewListing(typ, catalog.Core{SellerID: seller, CategoryID: 1, Title: "Car"},
+		catalog.Prices{Currency: c, Start: 1, Reserve: reserve, BuyNow: buyNow})
+	if err != nil {
+		panic(err)
+	}
+	return l
 }
 
 // buyNowPrice is the buy-now price of the buy-now test auction (€20 000).
@@ -41,7 +61,7 @@ const buyNowPrice = 2_000_000
 func newAuction(t *testing.T) *Auction {
 	t.Helper()
 	d := newDetails()
-	d.Reserve = eur(reserveMinor)
+	d.Terms = termsOf(money.EUR, reserveMinor, 0)
 	a, err := NewScheduled(d)
 	if err != nil {
 		t.Fatalf("NewScheduled: %v", err)
@@ -135,7 +155,7 @@ func auctionIn(t *testing.T, s StateName) *Auction {
 func buyNowAuctionIn(t *testing.T, s StateName) *Auction {
 	t.Helper()
 	d := newDetails()
-	d.BuyNow = eur(buyNowPrice)
+	d.Terms = termsOf(money.EUR, 0, buyNowPrice)
 	a, err := NewScheduled(d)
 	if err != nil {
 		t.Fatalf("NewScheduled: %v", err)
@@ -238,29 +258,27 @@ func TestNewScheduled(t *testing.T) {
 		name            string
 		listing, seller string
 		currency        money.Currency
-		reserve, buyNow int64
+		terms           catalog.SaleTerms
 		starts, ends    time.Time
 		wantErr         bool
 	}{
-		{"valid", "l", "s", money.MDL, 0, 0, startsAt, endsAt, false},
-		{"with a reserve", "l", "s", money.EUR, 500_000, 0, startsAt, endsAt, false},
-		{"with a buy-now price", "l", "s", money.EUR, 0, 900_000, startsAt, endsAt, false},
-		{"reserve and buy-now", "l", "s", money.EUR, 500_000, 900_000, startsAt, endsAt, true},
-		{"negative reserve", "l", "s", money.EUR, -1, 0, startsAt, endsAt, true},
-		{"negative buy-now", "l", "s", money.EUR, 0, -1, startsAt, endsAt, true},
-		{"no listing", "", "s", money.EUR, 0, 0, startsAt, endsAt, true},
-		{"no seller", "l", "", money.EUR, 0, 0, startsAt, endsAt, true},
-		{"unknown currency", "l", "s", "GBP", 0, 0, startsAt, endsAt, true},
-		{"no start", "l", "s", money.EUR, 0, 0, time.Time{}, endsAt, true},
-		{"ends at start", "l", "s", money.EUR, 0, 0, startsAt, startsAt, true},
-		{"ends before start", "l", "s", money.EUR, 0, 0, endsAt, startsAt, true},
+		{"valid", "l", "s", money.MDL, termsOf(money.MDL, 0, 0), startsAt, endsAt, false},
+		{"with a reserve", "l", "s", money.EUR, termsOf(money.EUR, 500_000, 0), startsAt, endsAt, false},
+		{"with a buy-now price", "l", "s", money.EUR, termsOf(money.EUR, 0, 900_000), startsAt, endsAt, false},
+		{"no terms", "l", "s", money.EUR, nil, startsAt, endsAt, true},
+		{"terms in another currency", "l", "s", money.EUR, termsOf(money.USD, 500_000, 0), startsAt, endsAt, true},
+		{"no listing", "", "s", money.EUR, termsOf(money.EUR, 0, 0), startsAt, endsAt, true},
+		{"no seller", "l", "", money.EUR, termsOf(money.EUR, 0, 0), startsAt, endsAt, true},
+		{"unknown currency", "l", "s", "GBP", termsOf(money.EUR, 0, 0), startsAt, endsAt, true},
+		{"no start", "l", "s", money.EUR, termsOf(money.EUR, 0, 0), time.Time{}, endsAt, true},
+		{"ends at start", "l", "s", money.EUR, termsOf(money.EUR, 0, 0), startsAt, startsAt, true},
+		{"ends before start", "l", "s", money.EUR, termsOf(money.EUR, 0, 0), endsAt, startsAt, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a, err := NewScheduled(Details{
 				ListingID: tt.listing, SellerID: tt.seller, Currency: tt.currency, StartsAt: tt.starts, EndsAt: tt.ends,
-				Reserve: money.Money{Amount: tt.reserve, Currency: tt.currency},
-				BuyNow:  money.Money{Amount: tt.buyNow, Currency: tt.currency},
+				Terms: tt.terms,
 			})
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalid) {
@@ -326,7 +344,7 @@ func TestBuyNow(t *testing.T) {
 		{"at the end", buyNowFixture, time.Time{}, highBidder, endsAt, ErrBiddingClosed},
 		{"the seller", buyNowFixture, time.Time{}, seller, during, ErrInvalid},
 		{"no buyer", buyNowFixture, time.Time{}, "", during, ErrInvalid},
-		{"no buy-now price", func(t *testing.T) *Auction { return auctionIn(t, StateActive) }, time.Time{}, highBidder, during, ErrInvalid},
+		{"no buy-now price", func(t *testing.T) *Auction { return auctionIn(t, StateActive) }, time.Time{}, highBidder, during, ErrNoBuyNow},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -637,6 +655,34 @@ func TestNegotiation(t *testing.T) {
 				if !ok || unsold.Reason != UnsoldDeclined || unsold.ByID != tt.steps[len(tt.steps)-1].by {
 					t.Errorf("event %+v, want AuctionUnsold declined by the last caller", last)
 				}
+			}
+		})
+	}
+}
+
+// TestMarkUnsoldNamesTheBuyer: a closed deal's event names the other party, so they can be told:
+// as the buyer if they had won, and nobody once the buyer had backed out.
+func TestMarkUnsoldNamesTheBuyer(t *testing.T) {
+	tests := []struct {
+		state StateName
+		buyer string
+		won   bool
+	}{
+		{StateAwaitingCompletion, highBidder, true},
+		{StateNegotiation, highBidder, false},
+		{StateBuyerBackedOut, "", false},
+		{StateSecondChanceOffer, nextBidder, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.state), func(t *testing.T) {
+			a := auctionIn(t, tt.state)
+			now := endsAt.Add(6 * time.Hour)
+			if err := a.MarkUnsold(now); err != nil {
+				t.Fatal(err)
+			}
+			want := AuctionUnsold{Ref: a.ref(), Reason: UnsoldClosed, BuyerID: tt.buyer, Won: tt.won, At: now}
+			if got := a.TakeEvents()[0]; got != want {
+				t.Errorf("event %+v, want %+v", got, want)
 			}
 		})
 	}

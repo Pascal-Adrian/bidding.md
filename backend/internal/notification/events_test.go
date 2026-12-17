@@ -27,6 +27,13 @@ func base(kind Kind) Notification {
 	return Notification{Kind: kind, AuctionID: "auction-1", ListingID: "listing-1", Amount: euro, CreatedAt: at}
 }
 
+// unsoldBase is base for the kinds without an amount.
+func unsoldBase(kind Kind) Notification {
+	n := base(kind)
+	n.Amount = money.Money{}
+	return n
+}
+
 func TestEventMappings(t *testing.T) {
 	tests := []struct {
 		name string
@@ -68,6 +75,62 @@ func TestEventMappings(t *testing.T) {
 			name: "second chance: the next bidder",
 			got:  fromSecondChanceOffered(auction.SecondChanceOffered{Ref: ref, BidderID: "ion", Amount: euro, At: at}),
 			want: []Notification{as(base(KindSecondChanceOffer), "ion", RoleBidder)},
+		},
+		{
+			name: "second chance below the reserve: the seller must accept too",
+			got: fromSecondChanceOffered(auction.SecondChanceOffered{Ref: ref, BidderID: "ion", Amount: euro,
+				SellerMustAccept: true, At: at}),
+			want: []Notification{as(base(KindSecondChanceOffer), "ion", RoleBidder), as(base(KindSecondChanceOffer), "seller", RoleSeller)},
+		},
+		{
+			name: "second chance accepted by the bidder: the seller's turn",
+			got:  fromSecondChanceAccepted(auction.SecondChanceAccepted{Ref: ref, BidderID: "ion", ByID: "ion", Amount: euro, At: at}),
+			want: []Notification{as(base(KindSecondChanceAccepted), "seller", RoleSeller)},
+		},
+		{
+			name: "second chance accepted by the seller: the bidder's turn",
+			got:  fromSecondChanceAccepted(auction.SecondChanceAccepted{Ref: ref, BidderID: "ion", ByID: "seller", Amount: euro, At: at}),
+			want: []Notification{as(base(KindSecondChanceAccepted), "ion", RoleBidder)},
+		},
+		{
+			name: "offer by the high bidder: the seller",
+			got:  fromNegotiationOfferMade(auction.NegotiationOfferMade{Ref: ref, HighBidderID: "ana", ByID: "ana", Amount: euro, At: at}),
+			want: []Notification{as(base(KindNegotiationOffer), "seller", RoleSeller)},
+		},
+		{
+			name: "counter-offer by the seller: the high bidder",
+			got:  fromNegotiationOfferMade(auction.NegotiationOfferMade{Ref: ref, HighBidderID: "ana", ByID: "seller", Amount: euro, At: at}),
+			want: []Notification{as(base(KindNegotiationOffer), "ana", RoleBidder)},
+		},
+		{
+			name: "no bids: the seller",
+			got:  fromAuctionUnsold(auction.AuctionUnsold{Ref: ref, Reason: auction.UnsoldNoBids, At: at}),
+			want: []Notification{as(unsoldBase(KindAuctionUnsold), "seller", RoleSeller)},
+		},
+		{
+			name: "declined by the bidder: only the seller",
+			got:  fromAuctionUnsold(auction.AuctionUnsold{Ref: ref, Reason: auction.UnsoldDeclined, BuyerID: "ana", ByID: "ana", At: at}),
+			want: []Notification{as(unsoldBase(KindDealDeclined), "seller", RoleSeller)},
+		},
+		{
+			name: "declined by the seller: only the bidder",
+			got:  fromAuctionUnsold(auction.AuctionUnsold{Ref: ref, Reason: auction.UnsoldDeclined, BuyerID: "ana", ByID: "seller", At: at}),
+			want: []Notification{as(unsoldBase(KindDealDeclined), "ana", RoleBidder)},
+		},
+		{
+			name: "expired: both",
+			got:  fromAuctionUnsold(auction.AuctionUnsold{Ref: ref, Reason: auction.UnsoldExpired, BuyerID: "ana", At: at}),
+			want: []Notification{as(unsoldBase(KindDealExpired), "seller", RoleSeller), as(unsoldBase(KindDealExpired), "ana", RoleBidder)},
+		},
+		{
+			name: "a won deal closed: both, the buyer as the buyer",
+			got:  fromAuctionUnsold(auction.AuctionUnsold{Ref: ref, Reason: auction.UnsoldClosed, BuyerID: "ana", Won: true, At: at}),
+			want: []Notification{as(unsoldBase(KindDealClosed), "seller", RoleSeller), as(unsoldBase(KindDealClosed), "ana", RoleBuyer)},
+		},
+		{
+			name: "closed after the buyer backed out: the seller",
+			got:  fromAuctionUnsold(auction.AuctionUnsold{Ref: ref, Reason: auction.UnsoldClosed, At: at}),
+			want: []Notification{as(unsoldBase(KindDealClosed), "seller", RoleSeller)},
 		},
 	}
 	for _, tt := range tests {
@@ -319,6 +382,10 @@ func TestPrefsWants(t *testing.T) {
 		{"buyer won can't be switched off", Prefs{}, KindAuctionWon, RoleBuyer, true},
 		{"second chance can't be switched off", Prefs{}, KindSecondChanceOffer, RoleBidder, true},
 		{"bidder below reserve can't be switched off", Prefs{}, KindReserveNotMet, RoleBidder, true},
+		{"seller results off: unsold", Prefs{Outbid: true}, KindAuctionUnsold, RoleSeller, false},
+		{"seller results off: deal closed", Prefs{Outbid: true}, KindDealClosed, RoleSeller, false},
+		{"buyer is told the deal closed", Prefs{}, KindDealClosed, RoleBuyer, true},
+		{"an offer to the seller can't be switched off", Prefs{}, KindNegotiationOffer, RoleSeller, true},
 		{"deleted account gets nothing", Prefs{Outbid: true, Results: true, Deleted: true}, KindAuctionWon, RoleBuyer, false},
 	}
 	for _, tt := range tests {

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 )
 
 // testPhoto is a photo row for repository tests; no file is stored.
@@ -98,7 +100,7 @@ func committedListing(t *testing.T) (pool *pgxpool.Pool, repo *PostgresRepositor
 	if err := pool.QueryRow(ctx, `SELECT id FROM categories WHERE slug = 'sedan'`).Scan(&sedanID); err != nil {
 		t.Fatal(err)
 	}
-	repo = NewPostgresRepository(pool)
+	repo = NewPostgresRepository(pool, money.PlaceholderRates())
 	l, err := NewListing(TypeEnglishAuction, Core{SellerID: sellerID, CategoryID: sedanID, Title: "2018 Skoda Octavia"}, Prices{Start: 500000})
 	if err != nil {
 		t.Fatal(err)

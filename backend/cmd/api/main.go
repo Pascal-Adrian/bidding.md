@@ -102,9 +102,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	catalogSvc := catalog.NewService(catalog.NewPostgresRepository(pool), media, bus, logger)
+	// Official exchange rates: the BNM adapter behind the caching proxy. GET /api/rates and
+	// checkout ask it directly; saving listings and the bid limit convert with the snapshot,
+	// which RatesJob keeps current, so they never wait for BNM.
+	rates := money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, &http.Client{Timeout: bnmTimeout}), cfg.RatesTTL)
+	snapshot := &money.SnapshotRates{}
+	listings := catalog.NewPostgresRepository(pool, snapshot)
+	catalogSvc := catalog.NewService(listings, media, bus, logger)
 	// No VIN provider yet: the mock adapter answers for a few sample VINs.
-	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore), catalogSvc)
+	vehicles := vehicle.NewService(vinmock.NewAdapter(vinmock.NewClient()), vehicle.NewPostgresRepository(pool, carListingStore(snapshot)), catalogSvc)
 	accounts := user.NewAccountService(users, user.NewPostgresRepository(pool), media)
 	// Admin: the moderation screens' read side, suspend/reactivate through the user module,
 	// and the event log, which subscribes to every event (SubscribeEvery). Nothing publishes
@@ -115,17 +121,17 @@ func run(ctx context.Context) error {
 	}
 
 	// Auctions: created on ListingApproved, started and ended by the scheduler. When one ends,
-	// the bid store reports its high bid. Bids are commands run by the bidding service under
+	// the bidding repository reports its high bid. Bids are commands run by the bidding service under
 	// the auction's row lock.
-	bidStore := bidding.NewStore(pool)
-	auctions := auction.NewService(auction.NewPostgresRepository(pool), bidStore, bus, logger)
+	bidRepo := bidding.NewPostgresRepository(pool)
+	auctions := auction.NewService(auction.NewPostgresRepository(pool), bidRepo, bus, logger)
 	if err := auctions.SubscribeListingApproved(bus); err != nil {
 		return err
 	}
 	vehicles.WithAuctions(relistAuctions{auctions}) // Relist moves the old auction to Relisted
 	increments := bidding.DefaultIncrementSchedule()
-	bids := bidding.NewService(auctions, bidStore,
-		bidding.DefaultChain(increments, money.PlaceholderRates()), increments, bus, logger)
+	bids := bidding.NewService(auctions, bidRepo,
+		bidding.DefaultChain(increments, snapshot), bidding.BuyNowChain(snapshot), increments, bus, logger)
 	// Deal messaging: a thread per finished auction and buyer (opened from auction events);
 	// moderators' actions go through the auction State machine and the user module.
 	messages := messaging.NewService(messaging.NewPostgresRepository(pool), auctions, users, bus, logger)
@@ -169,16 +175,6 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	// Official exchange rates: the BNM adapter behind the caching proxy, for GET /api/rates.
-	// Warmed in the background so the first visitor doesn't wait for BNM; a failure here is
-	// only logged (the proxy tries again on the next request).
-	rates := money.NewCachedRates(bnm.NewAdapter(cfg.BNMURL, &http.Client{Timeout: bnmTimeout}), cfg.RatesTTL)
-	go func() {
-		if _, err := rates.Latest(ctx); err != nil {
-			logger.Warn("exchange rates not loaded at startup", "err", err)
-		}
-	}()
-
 	// Payment providers: all three families are mocks for now. They sign their webhooks with a
 	// secret made at startup, which the in-process mock clients share with their verifiers.
 	paymentSecret := make([]byte, 32)
@@ -211,12 +207,26 @@ func run(ctx context.Context) error {
 	// what came due while the server was down, and the bus drops events nobody has subscribed
 	// to yet (an auction that ended during a restart would notify no one). The auction
 	// scheduler starts and ends auctions and expires deals; the overdue job reports deals not
-	// completed within 7 days (DealOverdue).
+	// completed within 7 days (DealOverdue). The scheduler and the two recovery jobs also redo the
+	// work of events lost in a crash (ADR 0016).
 	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
 	var jobs sync.WaitGroup
 	jobs.Go(func() { auction.NewScheduler(auctions, auction.DefaultSweepInterval, logger).Run(schedulerCtx) })
 	jobs.Go(func() {
 		checkout.NewOverdueJob(orders, bus, checkout.DefaultOverdueInterval, logger).Run(schedulerCtx)
+	})
+	jobs.Go(func() {
+		checkout.NewRecoveryJob(checkoutFacade, auctions, checkout.DefaultRecoveryInterval).Run(schedulerCtx)
+	})
+	jobs.Go(func() {
+		checkout.NewRefundJob(checkoutFacade, checkout.DefaultRefundInterval).Run(schedulerCtx)
+	})
+	jobs.Go(func() {
+		messaging.NewRecoveryJob(messages, auctions, checkoutFacade, messaging.DefaultRecoveryInterval).Run(schedulerCtx)
+	})
+	// Runs at once, so it also warms the rates cache before the first visitor.
+	jobs.Go(func() {
+		catalog.NewRatesJob(rates, snapshot, listings, catalog.DefaultRatesInterval, logger).Run(schedulerCtx)
 	})
 	// Stops the jobs and waits for a transition in flight. Called before the bus drains;
 	// deferred too, so an early return still stops them before the pool closes.
@@ -250,7 +260,7 @@ func run(ctx context.Context) error {
 		Admin:         admin.NewHandler(admins, logger),
 		Vehicles:      vehicle.NewHandler(vehicles, logger),
 		Search:        search.NewHandler(searchSvc, logger),
-		Bidding:       bidding.NewHandler(bids, logger),
+		Bidding:       bidding.NewHandler(bids, checkoutFacade, logger),
 		Notifications: notification.NewHandler(notifications, logger),
 		Media:         media.Handler(),
 		WS:            hub,
@@ -338,8 +348,8 @@ func run(ctx context.Context) error {
 // newLogger returns a JSON logger in production and a human-readable text logger in development.
 // carListingStore connects the vehicle module's ListingStore port to catalog's repository, on
 // the pool or on the transaction vehicle writes the cars row in.
-func carListingStore(db vehicle.DB) vehicle.ListingStore {
-	return catalog.NewPostgresRepository(db)
+func carListingStore(rates money.Rates) vehicle.ListingStoreOn {
+	return func(db vehicle.DB) vehicle.ListingStore { return catalog.NewPostgresRepository(db, rates) }
 }
 
 func newLogger(cfg config.Config) *slog.Logger {

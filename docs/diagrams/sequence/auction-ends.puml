@@ -1,6 +1,6 @@
 @startuml auction-ends
 ' An auction ends: the scheduler's timer fires at EndsAt. Code: internal/auction/{scheduler,
-' service,repository,state}.go, internal/bidding/repository.go (Store.HighBid). ADR 0003, 0005.
+' service,repository,state}.go, internal/bidding/repository.go (PostgresRepository.HighBid). ADR 0003, 0005.
 skinparam shadowing false
 skinparam sequenceMessageAlign left
 autonumber
@@ -8,7 +8,7 @@ autonumber
 participant "Scheduler\n(sweep every 30 s,\none AfterFunc per auction)" as Sch
 participant "auction.Service" as Svc
 participant "Auction\n(State pattern)" as A
-participant "bidding.Store\n(auction.Outcomes)" as Store
+participant "bidding.PostgresRepository\n(auction.Outcomes)" as Store
 database "Postgres" as DB
 participant "eventbus" as Bus
 

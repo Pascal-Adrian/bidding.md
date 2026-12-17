@@ -125,6 +125,44 @@ func (q *Queries) GetListing(ctx context.Context, id pgtype.UUID) (Listing, erro
 	return i, err
 }
 
+const listForeignPrices = `-- name: ListForeignPrices :many
+SELECT id, currency, start_price_minor, price_eur_minor FROM listings
+WHERE currency <> 'EUR' AND start_price_minor IS NOT NULL
+`
+
+type ListForeignPricesRow struct {
+	ID              pgtype.UUID
+	Currency        CurrencyCode
+	StartPriceMinor pgtype.Int8
+	PriceEurMinor   int64
+}
+
+// Every listing not priced in EUR, with its stored EUR price (RatesJob converts them again).
+func (q *Queries) ListForeignPrices(ctx context.Context) ([]ListForeignPricesRow, error) {
+	rows, err := q.db.Query(ctx, listForeignPrices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListForeignPricesRow
+	for rows.Next() {
+		var i ListForeignPricesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Currency,
+			&i.StartPriceMinor,
+			&i.PriceEurMinor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listListingsBySeller = `-- name: ListListingsBySeller :many
 SELECT id, seller_id, category_id, type, title, description, currency, start_price_minor, reserve_minor, buy_now_minor, created_at, status, rejection_reason, submitted_at, reviewed_at, reviewed_by, updated_at, price_eur_minor, auction_starts_at, auction_ends_at FROM listings WHERE seller_id = $1 ORDER BY created_at DESC
 `
@@ -356,6 +394,36 @@ func (q *Queries) SubmitListing(ctx context.Context, arg SubmitListingParams) (L
 		&i.AuctionEndsAt,
 	)
 	return i, err
+}
+
+const updateEURPrices = `-- name: UpdateEURPrices :execrows
+UPDATE listings l
+SET price_eur_minor = u.eur
+FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::text[]) AS currency,
+             unnest($3::bigint[]) AS start, unnest($4::bigint[]) AS eur) u
+WHERE l.id = u.id AND l.currency::text = u.currency AND l.start_price_minor = u.start
+`
+
+type UpdateEURPricesParams struct {
+	Ids        []pgtype.UUID
+	Currencies []string
+	Starts     []int64
+	Eurs       []int64
+}
+
+// Stores new EUR prices in one statement: element i of each array is one listing. A listing
+// whose price was edited since it was read is left alone: the edit converted it already.
+func (q *Queries) UpdateEURPrices(ctx context.Context, arg UpdateEURPricesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateEURPrices,
+		arg.Ids,
+		arg.Currencies,
+		arg.Starts,
+		arg.Eurs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateListing = `-- name: UpdateListing :one

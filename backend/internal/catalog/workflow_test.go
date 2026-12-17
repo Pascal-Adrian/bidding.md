@@ -19,6 +19,7 @@ import (
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/auth"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/imageproc/imagetest"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/storage"
 )
 
@@ -72,7 +73,7 @@ func newFixture(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo := NewPostgresRepository(tx)
+	repo := NewPostgresRepository(tx, money.PlaceholderRates())
 	bus := &recordingPublisher{}
 	return fixture{
 		svc:        NewService(repo, disk, bus, slog.New(slog.NewTextHandler(io.Discard, nil))),

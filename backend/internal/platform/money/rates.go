@@ -8,8 +8,8 @@ import (
 )
 
 // Rates converts an amount to EUR, the currency everything is displayed and compared in.
-// Converter implements it with live BNM rates (exchange.go); FixedRates is the offline stand-in
-// that catalog and bidding still use.
+// Converter implements it by asking for the live BNM rates (exchange.go), SnapshotRates with the
+// last ones it was given (snapshot.go), FixedRates with rates that never change (tests, seed).
 type Rates interface {
 	ToEUR(ctx context.Context, m Money) (Money, error)
 }

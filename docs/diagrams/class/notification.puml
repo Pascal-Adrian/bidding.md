@@ -13,7 +13,13 @@ package notification {
     auction_won
     auction_sold
     reserve_not_met
+    negotiation_offer
     second_chance_offer
+    second_chance_accepted
+    auction_unsold
+    deal_declined
+    deal_expired
+    deal_closed
   }
   enum Role <<string>> {
     bidder
@@ -76,7 +82,10 @@ package notification {
     fromAuctionWon(auction.AuctionWon) []Notification
     fromAuctionSold(auction.AuctionSold) []Notification
     fromReserveNotMet(auction.ReserveNotMet) []Notification
+    fromNegotiationOfferMade(auction.NegotiationOfferMade) []Notification
     fromSecondChanceOffered(auction.SecondChanceOffered) []Notification
+    fromSecondChanceAccepted(auction.SecondChanceAccepted) []Notification
+    fromAuctionUnsold(auction.AuctionUnsold) []Notification
   }
   class "on[E Event]" as On <<generic func>> {
     on(s, sub, func(E) []Notification) error
@@ -95,12 +104,15 @@ package "bidding / auction" as events {
   class "auction.AuctionWon" as AuctionWon
   class "auction.AuctionSold" as AuctionSold
   class "auction.ReserveNotMet" as ReserveNotMet
+  class "auction.NegotiationOfferMade" as NegotiationOfferMade
   class "auction.SecondChanceOffered" as SecondChanceOffered
+  class "auction.SecondChanceAccepted" as SecondChanceAccepted
+  class "auction.AuctionUnsold" as AuctionUnsold
 }
 
 note bottom of PostgresRepository
   db/queries/notifications.sql
-  table notifications (migration 00015);
+  table notifications (migrations 00015, 00030);
   reads listings.title read-only (ADR 0001)
 end note
 
@@ -121,5 +133,8 @@ Mappings ..> BidPlaced
 Mappings ..> AuctionWon
 Mappings ..> AuctionSold
 Mappings ..> ReserveNotMet
+Mappings ..> NegotiationOfferMade
 Mappings ..> SecondChanceOffered
+Mappings ..> SecondChanceAccepted
+Mappings ..> AuctionUnsold
 @enduml

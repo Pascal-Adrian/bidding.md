@@ -17,9 +17,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/auction"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/db/dbgen"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/eventbus"
 	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/money"
+	"github.com/Pascal-Adrian/bidding.md/backend/internal/platform/uow"
 )
 
 // These tests need Postgres (DATABASE_URL) and are skipped without it.
@@ -46,7 +48,7 @@ func (b *recordingBus) names() []string {
 	return names
 }
 
-func databaseURL(t *testing.T) string {
+func databaseURL(t testing.TB) string {
 	t.Helper()
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {
@@ -84,12 +86,12 @@ type running struct {
 // startAuction inserts users and an approved English auction listing of a sedan (start
 // €5 000), and starts its auction: it began an hour ago and ends in three hours (real time,
 // so the auction service's clock agrees).
-func startAuction(t *testing.T, db dbgen.DBTX, auctions *auction.Service) running {
+func startAuction(t testing.TB, db dbgen.DBTX, auctions *auction.Service) running {
 	return startAuctionOf(t, db, auctions, "english_auction", nil)
 }
 
 // startAuctionOf is startAuction for a listing type, with an optional buy-now price.
-func startAuctionOf(t *testing.T, db dbgen.DBTX, auctions *auction.Service, listingType string, buyNowMinor *int64) running {
+func startAuctionOf(t testing.TB, db dbgen.DBTX, auctions *auction.Service, listingType string, buyNowMinor *int64) running {
 	t.Helper()
 	ctx := context.Background()
 	tag := strings.ToLower(rand.Text())
@@ -121,11 +123,17 @@ func startAuctionOf(t *testing.T, db dbgen.DBTX, auctions *auction.Service, list
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-func newServices(db auction.DB, bus eventbus.Publisher) (*Service, *auction.Service, *Store) {
-	store := NewStore(db)
-	auctions := auction.NewService(auction.NewPostgresRepository(db), store, bus, discardLogger())
+func newServices(conn auction.DB, bus eventbus.Publisher) (*Service, *auction.Service, *PostgresRepository) {
+	store := NewPostgresRepository(conn)
+	auctions := auction.NewService(auction.NewPostgresRepository(conn), store, bus, discardLogger())
 	chain := DefaultChain(DefaultIncrementSchedule(), money.PlaceholderRates())
-	return NewService(auctions, store, chain, DefaultIncrementSchedule(), bus, discardLogger()), auctions, store
+	return NewService(auctions, store, chain, BuyNowChain(money.PlaceholderRates()), DefaultIncrementSchedule(), bus, discardLogger()), auctions, store
+}
+
+// storedBook is the auction's bids as stored.
+func storedBook(ctx context.Context, repo Repository, auctionID string) (*Book, error) {
+	sheet, err := repo.Sheet(ctx, auctionID)
+	return sheet.Book, err
 }
 
 // TestExecuteLogsAndReplays drives the invoker against Postgres: bids and a retraction are
@@ -173,7 +181,7 @@ func TestExecuteLogsAndReplays(t *testing.T) {
 		t.Errorf("events = %v, want %v", got, want)
 	}
 
-	stored, err := store.Book(ctx, r.auctionID)
+	stored, err := storedBook(ctx, store, r.auctionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +193,7 @@ func TestExecuteLogsAndReplays(t *testing.T) {
 		t.Errorf("replayed\n%+v\nstored\n%+v", replayed.Bids, stored.Bids)
 	}
 
-	o, err := store.HighBid(ctx, tx, r.auctionID)
+	o, err := store.HighBid(ctx, db.Tx(tx), r.auctionID)
 	if err != nil || o.HighBidderID != cid.ID || o.HighBid != eur(5_100_00) {
 		t.Errorf("HighBid = %+v, %v; want cid at €5 100", o, err)
 	}
@@ -201,7 +209,7 @@ func TestExecuteLogsAndReplays(t *testing.T) {
 		{"cid and ana excluded: nobody left", []string{cid.ID, ana.ID}, auction.Outcome{}},
 	}
 	for _, tt := range tests {
-		if got, err := store.NextBid(ctx, tx, r.auctionID, tt.exclude); err != nil || got != tt.want {
+		if got, err := store.NextBid(ctx, db.Tx(tx), r.auctionID, tt.exclude); err != nil || got != tt.want {
 			t.Errorf("NextBid, %s: %+v, %v; want %+v", tt.name, got, err, tt.want)
 		}
 	}
@@ -265,7 +273,7 @@ func TestConcurrentBidsAreSerialized(t *testing.T) {
 	defer unblock() // on a failed check too, so the held connection goes back to the pool
 	chain := Chain(&BidderVerified{}, &NotSeller{}, &AuctionOpen{},
 		&MinimumIncrement{Increments: DefaultIncrementSchedule()}, g)
-	svc := NewService(auctions, store, chain, DefaultIncrementSchedule(), &recordingBus{}, discardLogger())
+	svc := NewService(auctions, store, chain, BuyNowChain(money.PlaceholderRates()), DefaultIncrementSchedule(), &recordingBus{}, discardLogger())
 	place := func(bidder string, done chan<- error) {
 		_, err := svc.Execute(ctx, PlaceBid{r.auctionID, verified(bidder), eur(5_000_00)})
 		done <- err
@@ -411,7 +419,7 @@ func TestFiftyConcurrentBidsStayConsistent(t *testing.T) {
 		}
 	}
 
-	stored, err := store.Book(ctx, r.auctionID)
+	stored, err := storedBook(ctx, store, r.auctionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +438,7 @@ func TestFiftyConcurrentBidsStayConsistent(t *testing.T) {
 	}
 	var outcome auction.Outcome
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		outcome, err = store.HighBid(ctx, tx, r.auctionID)
+		outcome, err = store.HighBid(ctx, db.Tx(tx), r.auctionID)
 		return err
 	})
 	if err != nil || outcome.HighBidderID != last.IssuedBy || outcome.HighBid != last.Amount {
@@ -462,7 +470,7 @@ func TestRetractionReopensBuyNow(t *testing.T) {
 	buyNow := int64(1_000_000)
 	r := startAuctionOf(t, tx, auctions, "buy_it_now", &buyNow)
 	ana, bob := verified(r.bidders[0]), verified(r.bidders[1])
-	nop := func(context.Context, dbgen.DBTX, auction.Locked) error { return nil }
+	nop := func(context.Context, uow.Tx, auction.Locked) error { return nil }
 
 	anas, err := svc.Execute(ctx, PlaceBid{r.auctionID, ana, eur(5_000_00)})
 	if err != nil {
@@ -488,5 +496,43 @@ func TestRetractionReopensBuyNow(t *testing.T) {
 	}
 	if d.BuyerID != r.bidders[2] || d.Price != eur(buyNow) {
 		t.Errorf("sold to %s at %s, want the buyer at the buy-now price", d.BuyerID, d.Price)
+	}
+}
+
+// TestBackedOutBuyerIsBanned: a buyer who backed out of one auction can't bid on or buy another
+// one, and never gets a second-chance offer. Their earlier bids stay. Others aren't affected.
+func TestBackedOutBuyerIsBanned(t *testing.T) {
+	tx := newTestTx(t)
+	ctx := context.Background()
+	svc, auctions, store := newServices(tx, &recordingBus{})
+	first := startAuction(t, tx, auctions)
+	ana, bob := verified(first.bidders[0]), verified(first.bidders[1])
+	buyNow := int64(1_000_000)
+	second := startAuctionOf(t, tx, auctions, "buy_it_now", &buyNow)
+	if _, err := svc.Execute(ctx, PlaceBid{first.auctionID, ana, eur(5_000_00)}); err != nil {
+		t.Fatalf("before the back-out: %v", err)
+	}
+	if _, err := svc.Execute(ctx, PlaceBid{first.auctionID, bob, eur(5_100_00)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO auction_backouts (auction_id, buyer_id, by_moderator, backed_out_at)
+		VALUES ($1, $2, false, now())`, first.auctionID, ana.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []Command{
+		PlaceBid{first.auctionID, ana, eur(5_200_00)},
+		PlaceBid{second.auctionID, ana, eur(5_000_00)},
+		BuyNow{second.auctionID, ana},
+	} {
+		if _, err := svc.Execute(ctx, cmd); !errors.Is(err, ErrBanned) {
+			t.Errorf("%T after the back-out: err = %v, want ErrBanned", cmd, err)
+		}
+	}
+	if _, err := svc.Execute(ctx, PlaceBid{second.auctionID, bob, eur(5_000_00)}); err != nil {
+		t.Errorf("another bidder: %v", err)
+	}
+	if o, err := store.NextBid(ctx, db.Tx(tx), first.auctionID, []string{bob.ID}); err != nil || o != (auction.Outcome{}) {
+		t.Errorf("NextBid = %+v, %v; want nobody (ana is banned)", o, err)
 	}
 }

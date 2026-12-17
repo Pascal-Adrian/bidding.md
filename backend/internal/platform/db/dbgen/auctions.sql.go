@@ -33,20 +33,56 @@ func (q *Queries) CreateAuction(ctx context.Context, arg CreateAuctionParams) (i
 	return result.RowsAffected(), nil
 }
 
+const createMissingAuctions = `-- name: CreateMissingAuctions :many
+INSERT INTO auctions (listing_id, starts_at, ends_at)
+SELECT l.id, greatest(l.auction_starts_at, $1::timestamptz),
+       l.auction_ends_at + (greatest(l.auction_starts_at, $1::timestamptz) - l.auction_starts_at)
+FROM listings l
+WHERE l.status = 'approved' AND l.auction_starts_at IS NOT NULL
+  AND coalesce(l.reviewed_at, l.updated_at) <= $2::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.listing_id = l.id)
+ON CONFLICT (listing_id) DO NOTHING
+RETURNING listing_id
+`
+
+type CreateMissingAuctionsParams struct {
+	Now            pgtype.Timestamptz
+	ApprovedBefore pgtype.Timestamptz
+}
+
+// The auctions of listings approved by @approved_before that have none: their ListingApproved
+// was lost. A window whose start has passed is moved to start at @now with the same length, so
+// the seller still gets the full time.
+func (q *Queries) CreateMissingAuctions(ctx context.Context, arg CreateMissingAuctionsParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, createMissingAuctions, arg.Now, arg.ApprovedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var listing_id pgtype.UUID
+		if err := rows.Scan(&listing_id); err != nil {
+			return nil, err
+		}
+		items = append(items, listing_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAuctionByID = `-- name: GetAuctionByID :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = $1
 `
 
 type GetAuctionByIDRow struct {
-	Auction      Auction
-	SellerID     pgtype.UUID
-	Currency     CurrencyCode
-	ReserveMinor pgtype.Int8
-	BuyNowMinor  pgtype.Int8
+	Auction Auction
+	Listing Listing
 }
 
 func (q *Queries) GetAuctionByID(ctx context.Context, id pgtype.UUID) (GetAuctionByIDRow, error) {
@@ -67,28 +103,40 @@ func (q *Queries) GetAuctionByID(ctx context.Context, id pgtype.UUID) (GetAuctio
 		&i.Auction.OfferMinor,
 		&i.Auction.OfferBy,
 		&i.Auction.DeadlineAt,
-		&i.SellerID,
-		&i.Currency,
-		&i.ReserveMinor,
-		&i.BuyNowMinor,
+		&i.Listing.ID,
+		&i.Listing.SellerID,
+		&i.Listing.CategoryID,
+		&i.Listing.Type,
+		&i.Listing.Title,
+		&i.Listing.Description,
+		&i.Listing.Currency,
+		&i.Listing.StartPriceMinor,
+		&i.Listing.ReserveMinor,
+		&i.Listing.BuyNowMinor,
+		&i.Listing.CreatedAt,
+		&i.Listing.Status,
+		&i.Listing.RejectionReason,
+		&i.Listing.SubmittedAt,
+		&i.Listing.ReviewedAt,
+		&i.Listing.ReviewedBy,
+		&i.Listing.UpdatedAt,
+		&i.Listing.PriceEurMinor,
+		&i.Listing.AuctionStartsAt,
+		&i.Listing.AuctionEndsAt,
 	)
 	return i, err
 }
 
 const getAuctionByListing = `-- name: GetAuctionByListing :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.listing_id = $1
 `
 
 type GetAuctionByListingRow struct {
-	Auction      Auction
-	SellerID     pgtype.UUID
-	Currency     CurrencyCode
-	ReserveMinor pgtype.Int8
-	BuyNowMinor  pgtype.Int8
+	Auction Auction
+	Listing Listing
 }
 
 func (q *Queries) GetAuctionByListing(ctx context.Context, listingID pgtype.UUID) (GetAuctionByListingRow, error) {
@@ -109,17 +157,32 @@ func (q *Queries) GetAuctionByListing(ctx context.Context, listingID pgtype.UUID
 		&i.Auction.OfferMinor,
 		&i.Auction.OfferBy,
 		&i.Auction.DeadlineAt,
-		&i.SellerID,
-		&i.Currency,
-		&i.ReserveMinor,
-		&i.BuyNowMinor,
+		&i.Listing.ID,
+		&i.Listing.SellerID,
+		&i.Listing.CategoryID,
+		&i.Listing.Type,
+		&i.Listing.Title,
+		&i.Listing.Description,
+		&i.Listing.Currency,
+		&i.Listing.StartPriceMinor,
+		&i.Listing.ReserveMinor,
+		&i.Listing.BuyNowMinor,
+		&i.Listing.CreatedAt,
+		&i.Listing.Status,
+		&i.Listing.RejectionReason,
+		&i.Listing.SubmittedAt,
+		&i.Listing.ReviewedAt,
+		&i.Listing.ReviewedBy,
+		&i.Listing.UpdatedAt,
+		&i.Listing.PriceEurMinor,
+		&i.Listing.AuctionStartsAt,
+		&i.Listing.AuctionEndsAt,
 	)
 	return i, err
 }
 
 const getAuctionForUpdate = `-- name: GetAuctionForUpdate :one
-SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.seller_id, listings.currency, listings.reserve_minor,
-       listings.buy_now_minor
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
 FROM auctions
 JOIN listings ON listings.id = auctions.listing_id
 WHERE auctions.id = $1
@@ -127,16 +190,13 @@ FOR UPDATE OF auctions
 `
 
 type GetAuctionForUpdateRow struct {
-	Auction      Auction
-	SellerID     pgtype.UUID
-	Currency     CurrencyCode
-	ReserveMinor pgtype.Int8
-	BuyNowMinor  pgtype.Int8
+	Auction Auction
+	Listing Listing
 }
 
 // Locks the auction row until the transaction ends. Every change of an auction (start, end,
 // a bid and its anti-sniping extension) takes this lock first, so they run one after another.
-// Seller, currency, the hidden reserve and the buy-now price are the listing's.
+// Seller, currency and sale terms (type, reserve, buy-now price) are the listing's.
 func (q *Queries) GetAuctionForUpdate(ctx context.Context, id pgtype.UUID) (GetAuctionForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getAuctionForUpdate, id)
 	var i GetAuctionForUpdateRow
@@ -155,10 +215,26 @@ func (q *Queries) GetAuctionForUpdate(ctx context.Context, id pgtype.UUID) (GetA
 		&i.Auction.OfferMinor,
 		&i.Auction.OfferBy,
 		&i.Auction.DeadlineAt,
-		&i.SellerID,
-		&i.Currency,
-		&i.ReserveMinor,
-		&i.BuyNowMinor,
+		&i.Listing.ID,
+		&i.Listing.SellerID,
+		&i.Listing.CategoryID,
+		&i.Listing.Type,
+		&i.Listing.Title,
+		&i.Listing.Description,
+		&i.Listing.Currency,
+		&i.Listing.StartPriceMinor,
+		&i.Listing.ReserveMinor,
+		&i.Listing.BuyNowMinor,
+		&i.Listing.CreatedAt,
+		&i.Listing.Status,
+		&i.Listing.RejectionReason,
+		&i.Listing.SubmittedAt,
+		&i.Listing.ReviewedAt,
+		&i.Listing.ReviewedBy,
+		&i.Listing.UpdatedAt,
+		&i.Listing.PriceEurMinor,
+		&i.Listing.AuctionStartsAt,
+		&i.Listing.AuctionEndsAt,
 	)
 	return i, err
 }
@@ -241,6 +317,116 @@ func (q *Queries) ListAuctionsDue(ctx context.Context, before pgtype.Timestamptz
 	for rows.Next() {
 		var i ListAuctionsDueRow
 		if err := rows.Scan(&i.ID, &i.DueAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEndedDeals = `-- name: ListEndedDeals :many
+SELECT a.id,
+       ARRAY(SELECT b.buyer_id FROM auction_backouts b WHERE b.auction_id = a.id)::uuid[] AS backed_out
+FROM auctions a
+WHERE a.id = ANY($1::uuid[])
+  AND a.state IN ('buyer_backed_out', 'second_chance_offer', 'unsold', 'relisted')
+  AND a.updated_at <= $2::timestamptz
+`
+
+type ListEndedDealsParams struct {
+	AuctionIds []pgtype.UUID
+	Before     pgtype.Timestamptz
+}
+
+type ListEndedDealsRow struct {
+	ID        pgtype.UUID
+	BackedOut []pgtype.UUID
+}
+
+// Which of these auctions have no deal to complete any more (the buyer backed out, or the car
+// stayed unsold), last changed at or before @before, and who backed out of each.
+func (q *Queries) ListEndedDeals(ctx context.Context, arg ListEndedDealsParams) ([]ListEndedDealsRow, error) {
+	rows, err := q.db.Query(ctx, listEndedDeals, arg.AuctionIds, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEndedDealsRow
+	for rows.Next() {
+		var i ListEndedDealsRow
+		if err := rows.Scan(&i.ID, &i.BackedOut); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenDeals = `-- name: ListOpenDeals :many
+SELECT auctions.id, auctions.listing_id, auctions.state, auctions.starts_at, auctions.ends_at, auctions.buyer_id, auctions.price_minor, auctions.reserve_met, auctions.created_at, auctions.updated_at, auctions.has_bids, auctions.offer_minor, auctions.offer_by, auctions.deadline_at, listings.id, listings.seller_id, listings.category_id, listings.type, listings.title, listings.description, listings.currency, listings.start_price_minor, listings.reserve_minor, listings.buy_now_minor, listings.created_at, listings.status, listings.rejection_reason, listings.submitted_at, listings.reviewed_at, listings.reviewed_by, listings.updated_at, listings.price_eur_minor, listings.auction_starts_at, listings.auction_ends_at
+FROM auctions
+JOIN listings ON listings.id = auctions.listing_id
+WHERE auctions.state IN ('negotiation', 'awaiting_completion') AND auctions.updated_at <= $1::timestamptz
+`
+
+type ListOpenDealsRow struct {
+	Auction Auction
+	Listing Listing
+}
+
+// Auctions with a buyer whose deal is still open: a negotiation, or a sale to complete. Only
+// those last changed at or before @before.
+func (q *Queries) ListOpenDeals(ctx context.Context, before pgtype.Timestamptz) ([]ListOpenDealsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenDeals, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenDealsRow
+	for rows.Next() {
+		var i ListOpenDealsRow
+		if err := rows.Scan(
+			&i.Auction.ID,
+			&i.Auction.ListingID,
+			&i.Auction.State,
+			&i.Auction.StartsAt,
+			&i.Auction.EndsAt,
+			&i.Auction.BuyerID,
+			&i.Auction.PriceMinor,
+			&i.Auction.ReserveMet,
+			&i.Auction.CreatedAt,
+			&i.Auction.UpdatedAt,
+			&i.Auction.HasBids,
+			&i.Auction.OfferMinor,
+			&i.Auction.OfferBy,
+			&i.Auction.DeadlineAt,
+			&i.Listing.ID,
+			&i.Listing.SellerID,
+			&i.Listing.CategoryID,
+			&i.Listing.Type,
+			&i.Listing.Title,
+			&i.Listing.Description,
+			&i.Listing.Currency,
+			&i.Listing.StartPriceMinor,
+			&i.Listing.ReserveMinor,
+			&i.Listing.BuyNowMinor,
+			&i.Listing.CreatedAt,
+			&i.Listing.Status,
+			&i.Listing.RejectionReason,
+			&i.Listing.SubmittedAt,
+			&i.Listing.ReviewedAt,
+			&i.Listing.ReviewedBy,
+			&i.Listing.UpdatedAt,
+			&i.Listing.PriceEurMinor,
+			&i.Listing.AuctionStartsAt,
+			&i.Listing.AuctionEndsAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

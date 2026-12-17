@@ -58,7 +58,8 @@ The forces are:
     answer doesn't tell strangers who is suspended. Without a session the user can neither bid
     nor post.
   - Warn is recorded and posted only.
-  - The permanent ban for buyers who back out stays a follow-up.
+  - Buyers who back out are banned from bidding by
+    [ADR 0019](0019-buyers-who-back-out-are-banned-from-bidding.md), added later.
 - **Close:** the moderator may also close from AwaitingCompletion (→ Unsold, reason
   `closed`); checkout cancels the open order on `AuctionUnsold`. **Extend:** a negotiation's
   deadline moves later by up to 7 days per action (`NegotiationExtended`).
@@ -91,4 +92,4 @@ The forces are:
 - A subscription to a thread is checked once. A user suspended afterwards keeps receiving that
   thread's messages until the socket closes. The next connection has no session.
 - Not done yet: notifications (email or in-app) for new messages, reports and actions; the admin
-  and messaging screens; the permanent ban.
+  and messaging screens.

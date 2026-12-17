@@ -64,6 +64,10 @@ func TestHandlersAlone(t *testing.T) {
 		{"verified", func() BidHandler { return &BidderVerified{} }, nil, nil},
 		{"not verified", func() BidHandler { return &BidderVerified{} }, func(b *BidAttempt) { b.Bidder.Verified = false }, ErrNotVerified},
 
+		// NotBackedOut
+		{"never backed out", func() BidHandler { return &NotBackedOut{} }, nil, nil},
+		{"backed out once", func() BidHandler { return &NotBackedOut{} }, func(b *BidAttempt) { b.Bidder.BackedOut = true }, ErrBanned},
+
 		// NotSeller
 		{"not the seller", func() BidHandler { return &NotSeller{} }, nil, nil},
 		{"the seller", func() BidHandler { return &NotSeller{} }, func(b *BidAttempt) { b.Bidder.ID = "seller" }, ErrOwnAuction},

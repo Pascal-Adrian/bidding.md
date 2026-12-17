@@ -37,7 +37,7 @@ func (s *Service) RequestPasswordReset(ctx context.Context, req PasswordResetCod
 	// returns, so the answer doesn't take longer for an existing account. Publish blocks while
 	// the subscriber's queue is full, so it gets only a short wait, and a failure is logged,
 	// not returned: a slow answer or a 500 would tell the caller the account exists.
-	ev := PasswordResetRequested{UserID: u.ID, Email: u.Email, RequestedAt: s.now().UTC()}
+	ev := PasswordResetRequested{UserID: u.ID, RequestedAt: s.now().UTC()}
 	pubCtx, cancel := context.WithTimeout(ctx, resetPublishTimeout)
 	defer cancel()
 	if err := s.events.Publish(pubCtx, ev); err != nil {
@@ -52,7 +52,7 @@ func (s *Service) SubscribePasswordReset(sub eventbus.Subscriber) error {
 	return eventbus.On(sub, "user.reset_code", func(ctx context.Context, e PasswordResetRequested) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // the bus gives no deadline
 		defer cancel()
-		return s.sendResetCode(ctx, e.UserID, e.Email)
+		return s.emailCode(ctx, e.UserID, s.sendResetCode)
 	})
 }
 

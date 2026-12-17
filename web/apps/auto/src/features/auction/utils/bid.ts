@@ -26,6 +26,7 @@ export function parseBid(text: string): number | undefined {
 const bidErrors: Record<string, MessageKey> = {
   unauthenticated: 'bid.error.unauthenticated',
   verification_required: 'bid.error.verificationRequired',
+  bidding_banned: 'bid.error.banned',
   own_auction: 'bid.error.ownAuction',
   bid_limit: 'bid.error.bidLimit',
   below_minimum: 'bid.error.belowMinimum',
@@ -36,11 +37,28 @@ const bidErrors: Record<string, MessageKey> = {
 // bidErrorKey maps a failed placeBid to its message: the API's stable error code
 // (ErrorResponse), or a generic message for network errors and anything unexpected.
 export function bidErrorKey(error: unknown): MessageKey {
+  return errorKey(error, bidErrors, 'bid.error.generic')
+}
+
+// The codes of POST /api/auctions/{id}/buy-now that read differently from a bid's.
+const buyNowErrors: Record<string, MessageKey> = {
+  ...bidErrors,
+  own_auction: 'buyNow.error.ownAuction',
+  bid_limit: 'buyNow.error.limit',
+  auction_not_open: 'buyNow.error.notOpen',
+  buy_now_closed: 'buyNow.error.closed',
+}
+
+export function buyNowErrorKey(error: unknown): MessageKey {
+  return errorKey(error, buyNowErrors, 'buyNow.error.generic')
+}
+
+function errorKey(error: unknown, keys: Record<string, MessageKey>, fallback: MessageKey): MessageKey {
   if (typeof error === 'object' && error !== null && 'data' in error) {
     const code = (error.data as { error?: { code?: string } } | undefined)?.error?.code
-    if (code && code in bidErrors) {
-      return bidErrors[code]
+    if (code && code in keys) {
+      return keys[code]
     }
   }
-  return 'bid.error.generic'
+  return fallback
 }

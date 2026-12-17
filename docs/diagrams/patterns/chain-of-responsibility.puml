@@ -1,7 +1,7 @@
 @startuml chain-of-responsibility
 ' Chain of Responsibility — bid validation (backend/internal/bidding/chain.go).
 ' Roles: Handler = BidHandler, successor link = link (embedded), ConcreteHandlers =
-' AuctionOpen, BidderVerified, NotSeller, MinimumIncrement, BidLimit; Client = bidding service.
+' AuctionOpen, BidderVerified, NotBackedOut, NotSeller, MinimumIncrement, BidLimit; Client = bidding service.
 ' Go → UML: interface → «interface», embedding → composition, package func → «func».
 skinparam classAttributeIconSize 0
 skinparam shadowing false
@@ -29,17 +29,20 @@ package "ConcreteHandlers (DefaultChain order)" {
   class "1. BidderVerified" as BV <<ConcreteHandler>> {
     +Handle() : email + phone verified
   }
-  class "2. NotSeller" as NS <<ConcreteHandler>> {
+  class "2. NotBackedOut" as NB <<ConcreteHandler>> {
+    +Handle() : never backed out of a won auction
+  }
+  class "3. NotSeller" as NS <<ConcreteHandler>> {
     +Handle() : bidder ≠ seller
   }
-  class "3. AuctionOpen" as AO <<ConcreteHandler>> {
+  class "4. AuctionOpen" as AO <<ConcreteHandler>> {
     +Handle() : active/extended, At < EndsAt
   }
-  class "4. MinimumIncrement" as MI <<ConcreteHandler>> {
+  class "5. MinimumIncrement" as MI <<ConcreteHandler>> {
     +Increments *IncrementSchedule
     +Handle() : same currency, ≥ MinimumBid
   }
-  class "5. BidLimit" as BL <<ConcreteHandler>> {
+  class "6. BidLimit" as BL <<ConcreteHandler>> {
     +Rates money.Rates
     +NewAccountMax money.Money
     +Handle() : new account ≤ €100 000 (in EUR)
@@ -53,28 +56,32 @@ class BidAttempt <<Request>> {
   +At time.Time
 }
 
-class "Chain / DefaultChain" as Builder <<func>> {
+class "Chain / DefaultChain / BuyNowChain" as Builder <<func>> {
   +Chain(handlers ...BidHandler) BidHandler
   +DefaultChain(increments, rates) BidHandler
+  +BuyNowChain(rates) BidHandler
 }
 
-class "PlaceBid.Execute (Command)" as Client <<Client>>
+class "PlaceBid.Execute, BuyNow.Execute (Commands)" as Client <<Client>>
 
 interface IncrementStrategy <<interface>> <<Strategy>>
 
 link o--> "0..1" BidHandler : next
 AO *-- link
 BV *-- link
+NB *-- link
 NS *-- link
 MI *-- link
 BL *-- link
 AO ..|> BidHandler
 BV ..|> BidHandler
+NB ..|> BidHandler
 NS ..|> BidHandler
 MI ..|> BidHandler
 BL ..|> BidHandler
 
-BV ..> NS : passOn
+BV ..> NB : passOn
+NB ..> NS : passOn
 NS ..> AO : passOn
 AO ..> MI : passOn
 MI ..> BL : passOn
@@ -83,6 +90,10 @@ MI ..> IncrementStrategy : MinimumBid
 Builder ..> BidHandler : links in order,\nreturns the first
 Client --> BidHandler : Handle(ctx, attempt)
 BidHandler ..> BidAttempt
+note bottom of Builder
+  BuyNowChain: the same handlers
+  without MinimumIncrement
+end note
 note bottom of BidAttempt
   read under the auction's row lock;
   passed by value: no handler can change

@@ -63,6 +63,15 @@ function renderPage() {
 }
 
 describe('DealPage', () => {
+  it.each([
+    ['refund_due', 'The platform fee (€438) is being refunded to you.'],
+    ['refunded', 'The platform fee (€438) was refunded to you.'],
+  ] as const)('tells the buyer of a closed deal about the fee: %s', async (status, text) => {
+    serve(order({ status: 'cancelled', fee: { status, amount: 43_800, currency: 'EUR' }, contact: null }))
+    renderPage()
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
   it('shows the buyer’s page: price, contact, checklist; confirm waits for step 4', async () => {
     const api = serve(order())
     const { user } = renderPage()
